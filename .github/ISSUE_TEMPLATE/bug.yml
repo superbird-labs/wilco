@@ -1,0 +1,42 @@
+name: Bug
+description: Something in Wilco does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what Wilco did instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it again
+      placeholder: |
+        1. Open the panel
+        2. Ask ...
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `wilco --version`.
+    validations:
+      required: true
+  - type: textarea
+    id: machine
+    attributes:
+      label: This computer
+      description: The output of `wilco machine`, your distribution and desktop (Omarchy, Hyprland, Sway, KDE...).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        The end of `~/.local/share/wilco/run/engine.log`, or what `wilco` printed in a terminal.
+        Leave out anything private: your questions, file names, and the key from `wilco key`.
+      render: text

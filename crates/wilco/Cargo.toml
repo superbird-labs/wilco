@@ -1,0 +1,26 @@
+[package]
+name = "wilco"
+version = "0.10.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+wilco-core = { path = "../wilco-core" }
+ctrlc = { version = "3", features = ["termination"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+tiny_http = "0.12"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+gtk = "0.18"
+gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
+dirs = "5"
+base64 = "0.22"
+serde_json = "1"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = "1"

@@ -1,0 +1,16 @@
+name: Feature
+description: Something Wilco could do
+labels: [feature]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to do
+      description: The job, in your own words, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
+      description: Optional. Everything in Wilco runs on this computer, so ideas that need a cloud service will not fit.

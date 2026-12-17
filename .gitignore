@@ -1,0 +1,26 @@
+target/
+node_modules/
+ui/test/node_modules/
+ui/test/test-results/
+ui/test/shots/
+
+# a linked node_modules is a file, not a folder
+node_modules
+
+# local working material, never published
+.local/
+.superpowers/
+docs/look/mockups/
+docs/superpowers/
+docs/design/
+docs/plans/
+docs/specs/
+*.bak.*
+
+# build and test leftovers
+*.part
+*.AppImage
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/wilco/
+packaging/arch/*.pkg.tar.*

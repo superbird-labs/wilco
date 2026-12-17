@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "superbirdlabs.wilco",
+  "name": "Wilco",
+  "version": "1.0.0",
+  "author": "superbirdlabs",
+  "description": "Wilco in the bar: click to ask, it moves while your computer works",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": { "displayName": "Wilco", "description": "Click to ask the AI on your own computer", "category": "Tools", "allowMultiple": false, "defaultSection": "right" }
+}

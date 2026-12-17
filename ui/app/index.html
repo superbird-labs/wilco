@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wilco</title>
+<meta name="description" content="What you asked, drew and wrote down on this computer, the pictures, and what this computer has.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-view="today">
+<div class="app">
+  <div class="grain"></div>
+  <nav class="rail" aria-label="Wilco">
+    <div class="brand"><b>Wilco</b></div>
+    <a class="nav" href="#today" data-page="today" data-ic="home">Today</a>
+    <a class="nav" href="#sessions" data-page="sessions" data-ic="history">Sessions<span class="n"></span></a>
+    <a class="nav" href="#pictures" data-page="pictures" data-ic="img">Pictures<span class="n"></span></a>
+    <p class="group">Your machine</p>
+    <a class="nav" href="#models" data-page="models" data-ic="boxes">Models<span class="n"></span></a>
+    <a class="nav" href="#roles" data-page="roles" data-ic="users">Roles</a>
+    <a class="nav" id="computer" href="#computer" data-page="computer" data-ic="cpu">This computer</a>
+    <div class="foot">
+      <a class="nav" href="#settings" data-page="settings" data-ic="gear">Settings</a>
+      <span class="gpu"></span>
+      <div class="meter" aria-hidden="true"><i class="other"></i><i class="ours"></i></div>
+      <p class="doing-now" aria-live="polite"></p>
+    </div>
+  </nav>
+
+  <main class="stage">
+    <section class="page today" aria-label="Today">
+      <div class="scroll">
+        <div class="hero"><img src="../look/art/scene-standby.webp" alt=""><div class="txt"><h2 class="echo" data-t="Standing by.">Standing by.</h2><p>Everything runs on this computer. Nothing leaves it.</p></div></div>
+        <div class="cols">
+          <section class="sec">
+            <h3>Today<a href="#sessions">All sessions</a></h3>
+            <p class="empty" hidden>Nothing yet. What you ask, draw and write down lands here.</p>
+            <ul class="today-list" aria-label="Today"></ul>
+            <h3 class="next">Pictures<a href="#pictures">All pictures</a></h3>
+            <div class="strip"></div>
+          </section>
+          <section class="sec">
+            <h3>Aboard<a href="#models">The crew</a></h3>
+            <div class="aboard"></div>
+            <div class="room"><p class="summary" hidden><a href="#computer"></a></p></div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <section class="page sessions-page" aria-labelledby="sessions-h">
+      <div class="lst">
+        <header><h1 id="sessions-h">Sessions</h1><span class="count"></span></header>
+        <label class="search"><span class="hidden">Search sessions</span><input id="search" type="search" placeholder="Find in what was said" spellcheck="false" autocomplete="off"></label>
+        <p class="empty" hidden>Nothing yet. What you ask, draw and write down lands here.</p>
+        <div class="list sessions" role="listbox" aria-label="Sessions, newest first"></div>
+        <p class="none" hidden>No session has those words.</p>
+      </div>
+      <article class="sheet" aria-live="polite">
+        <div class="sheet-h">
+          <i class="port" hidden></i>
+          <div class="grow"><h3 class="echo"></h3><p class="meta"></p></div>
+          <button id="copy" class="hb" type="button" aria-label="Copy the words" title="Copy the words"></button>
+          <button id="delete" class="hb" type="button" aria-label="Delete" title="Delete"></button>
+        </div>
+        <div class="confirm" role="alertdialog" aria-labelledby="confirm-q" hidden>
+          <p id="confirm-q">Delete this session? It is gone for good.</p>
+          <button id="yes" class="b-btn b-primary" type="button">Delete</button>
+          <button id="keep" class="b-btn b-quiet" type="button">Keep it</button>
+        </div>
+        <div class="wide"></div>
+        <div class="body"></div>
+        <aside class="side"></aside>
+      </article>
+    </section>
+
+    <section class="page pictures-page" aria-labelledby="pictures-h">
+      <header class="top"><h1 id="pictures-h">Pictures</h1><span class="muted count"></span></header>
+      <div class="scroll">
+        <div class="banner scene-photos"></div>
+        <h2 class="echo" data-t="Pictures.">Pictures.</h2>
+        <p class="lead">What Wilco drew and the photos you showed it. None of them leave this computer.</p>
+        <div class="bar2"><div class="seg" role="group" aria-label="Which pictures">
+          <button type="button" data-show="all" aria-pressed="true">All</button>
+          <button type="button" data-show="drew" aria-pressed="false">Wilco drew</button>
+          <button type="button" data-show="asked" aria-pressed="false">You asked about</button>
+        </div></div>
+        <p class="empty" hidden>Nothing yet. What you ask, draw and write down lands here.</p>
+        <div class="pics"></div>
+      </div>
+    </section>
+
+    <section class="page roles-page" aria-labelledby="roles-h">
+      <header class="top"><h1 id="roles-h">Roles</h1><span class="muted">Who does which job</span></header>
+      <div class="scroll">
+        <div class="banner scene-roles"></div>
+        <h2 class="echo" data-t="Who flies what.">Who flies what.</h2>
+        <p class="lead">Pick who does each job. Wilco wakes them when they are needed.</p>
+        <ul class="board" id="board-app" aria-label="Jobs, and the model doing each"></ul>
+        <p class="said" aria-live="polite"></p>
+      </div>
+    </section>
+    <section class="page machine" aria-labelledby="machine-h">
+      <header class="top"><h1 id="machine-h">This computer</h1></header>
+      <div class="scroll">
+        <div class="banner scene-device"></div>
+        <h2 class="echo" data-t="This computer.">This computer.</h2>
+        <p class="lead sub"></p>
+        <div class="gauges" aria-label="The graphics card and memory, and who is in them"></div>
+        <ul class="running" id="running-app" aria-label="Aboard"></ul>
+        <div class="vitals"><h3>Processor and power</h3><div class="in"></div></div>
+      </div>
+    </section>
+    <section class="page settings-page" aria-labelledby="settings-h">
+      <header class="top"><h1 id="settings-h">Settings</h1><span class="muted tab-name">General</span></header>
+      <div class="scroll">
+        <h2 class="echo" data-t="Settings.">Settings.</h2>
+        <div class="set">
+          <nav class="tabs" aria-label="Settings sections">
+            <a href="#settings/general" data-tab="general" data-ic="gear">General</a>
+            <a href="#settings/voice" data-tab="voice" data-ic="vol">Voice</a>
+            <a href="#settings/memory" data-tab="memory" data-ic="cpu">Memory</a>
+            <a href="#settings/pictures" data-tab="pictures" data-ic="img">Pictures</a>
+            <a href="#settings/privacy" data-tab="privacy" data-icl="shield">Privacy</a>
+            <a href="#settings/about" data-tab="about" data-icl="info">About</a>
+          </nav>
+
+          <div class="tab" data-tab="general">
+            <h3>Starting</h3>
+            <div class="box">
+              <div class="opt"><div><b id="auto-l">Start with the computer</b><span>The wing is in the bar when you log in. Models stay asleep until you ask.</span></div>
+                <button id="autostart" class="sw" type="button" role="switch" aria-checked="false" aria-labelledby="auto-l"></button></div>
+              <div class="opt"><div><b id="ask-l">Shortcut to ask</b><span>Opens the panel from anywhere</span></div>
+                <button class="keys" type="button" data-which="ask" aria-labelledby="ask-l"></button></div>
+              <div class="opt"><div><b id="talk-l">Shortcut to talk out loud</b><span>Starts a voice call straight away</span></div>
+                <button class="keys" type="button" data-which="talk" aria-labelledby="talk-l"></button></div>
+            </div>
+            <p class="hint keys-hint" hidden>Press the keys, with Super, Ctrl or Alt. Keys the desktop already uses may not reach Wilco: if nothing happens, try others. Backspace takes the shortcut away, Esc keeps it.</p>
+            <h3>Memory</h3>
+            <div class="box">
+              <div class="opt"><div><b id="sleep-l">Let models sleep after</b><span>A quiet model gives its memory back on its own</span></div>
+                <select id="sleep" aria-labelledby="sleep-l"><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="0">Never</option></select></div>
+              <div class="opt"><div><b id="once-l">Models at once</b><span>How many can be awake together</span></div>
+                <select id="at-once" aria-labelledby="once-l"><option>1</option><option>2</option><option>3</option></select></div>
+            </div>
+            <p class="hint engine-hint" hidden>Takes effect when Wilco is idle.</p>
+            <h3>Wilco</h3>
+            <div class="box">
+              <div class="opt"><div><b>Quit Wilco</b><span>Stops Wilco and its engine and gives back all the memory. The wing leaves the bar until you start it again.</span></div>
+                <button id="quit" class="dz" type="button" data-icl="x">Quit</button></div>
+            </div>
+          </div>
+
+          <div class="tab" data-tab="voice">
+            <h3>Pick a voice</h3>
+            <p class="lead">For Read aloud and typed chats.</p>
+            <ul class="voice-list" role="radiogroup" aria-label="Voice"></ul>
+            <p class="voice-none lead" hidden>No voice with speakers is chosen yet. Choose one under Roles.</p>
+          </div>
+
+          <div class="tab" data-tab="memory">
+            <h3>In memory now</h3>
+            <div class="box">
+              <div class="opt"><div><b class="mem-now">Finding out what is in memory…</b><span>A model wakes again when it is asked. <a href="#computer">This computer</a> shows each one.</span></div>
+                <button id="unload-all" class="b-btn b-secondary" type="button" data-icl="power">Unload all models</button></div>
+            </div>
+            <p class="hint">How soon models sleep, and how many are awake at once, are under <a href="#settings/general">General</a>.</p>
+          </div>
+
+          <div class="tab" data-tab="pictures">
+            <h3>Where pictures go</h3>
+            <div class="box">
+              <div class="opt"><div><b class="pics-dir"></b><span>Every picture Wilco draws is saved here too.</span></div>
+                <button id="pick-dir" class="b-btn b-secondary" type="button">Choose a folder</button></div>
+              <div class="opt old-pics" hidden><div><b>Move my old pictures here</b><span class="old-dir"></span></div>
+                <button id="move-old" class="b-btn b-secondary" type="button">Move them</button></div>
+            </div>
+          </div>
+
+          <div class="tab" data-tab="privacy">
+            <h3>What is kept</h3>
+            <p class="hint">Everything stays on this computer. Nothing you type, say or draw leaves it.</p>
+            <div class="box">
+              <div class="opt"><div><b>Sessions</b><span class="kept-sessions"></span></div>
+                <button id="clear" class="dz" type="button">Clear sessions</button></div>
+              <div class="clear-confirm" role="alertdialog" aria-labelledby="clear-q" hidden>
+                <p id="clear-q"></p>
+                <button id="clear-yes" class="b-btn b-primary" type="button">Delete them</button>
+                <button id="clear-keep" class="b-btn b-quiet" type="button">Keep them</button>
+              </div>
+              <div class="opt"><div><b>Pictures</b><span class="kept-pictures"></span></div></div>
+              <div class="opt"><div><b>Recordings</b><span>Not kept. What you say is written down, then the sound is thrown away.</span></div></div>
+            </div>
+            <h3>Where the files live</h3>
+            <dl class="box where"></dl>
+          </div>
+
+          <div class="tab" data-tab="about">
+            <h3 class="version"></h3>
+            <p class="hint">Every kind of AI on this computer, from the bar. Made by Superbird Labs.</p>
+            <div class="box">
+              <div class="opt"><div><b>Archivo</b><span>The typeface. SIL Open Font License 1.1.</span></div></div>
+              <div class="opt"><div><b>Lucide</b><span>The icons. ISC License.</span></div></div>
+              <div class="opt"><div><b>llama.cpp and stable-diffusion.cpp</b><span>The engines. MIT License.</span></div></div>
+              <div class="opt"><div><b>The models</b><span>Each model comes with its own licence, on its page where it was downloaded.</span></div></div>
+            </div>
+            <div class="links"><button class="b-btn b-secondary" type="button" data-link="source">Source code</button><button class="b-btn b-quiet" type="button" data-link="issues">Report a problem</button></div>
+          </div>
+        </div>
+        <p class="said" aria-live="polite"></p>
+      </div>
+    </section>
+    <section class="page crew-page" aria-labelledby="crew-h" data-show="board">
+      <header class="top"><h1 id="crew-h">Models</h1><span class="muted"></span><span class="grow"></span>
+        <div class="seg" role="group" aria-label="Show the crew as">
+          <button type="button" data-show="board" aria-pressed="true">Board</button>
+          <button type="button" data-show="list" aria-pressed="false">List</button>
+        </div>
+        <a class="b-btn b-primary" href="#models/add" data-ic="plus">Add a model</a>
+      </header>
+      <div class="scroll">
+        <h2 class="echo" data-t="The crew.">The crew.</h2>
+        <p class="lead">Wilco wakes whoever the job needs and lets the rest sleep. Here is who is aboard right now.</p>
+        <div class="bay" aria-label="The graphics card and memory, and who is in them"></div>
+        <p class="key">Hatched is free, or used by other apps.</p>
+        <p class="said" aria-live="polite"></p>
+        <div class="board-view">
+          <div class="tools">
+            <div class="seg" role="group" aria-label="Which of the crew">
+              <button type="button" data-kind="all" aria-pressed="true">All</button>
+              <button type="button" data-kind="text" aria-pressed="false">Text</button>
+              <button type="button" data-kind="pictures" aria-pressed="false">Pictures</button>
+              <button type="button" data-kind="voice" aria-pressed="false">Voice</button>
+              <button type="button" data-kind="drawing" aria-pressed="false">Drawing</button>
+            </div>
+            <label class="search"><span class="hidden">Search the crew</span><input id="crew-search" type="search" placeholder="Search the crew" spellcheck="false" autocomplete="off" aria-keyshortcuts="/"><kbd>/</kbd></label>
+          </div>
+          <div class="crew" aria-label="The crew"></div>
+          <p class="nobody" hidden>No one in the crew matches.</p>
+        </div>
+        <div class="list-view">
+          <table class="models" aria-labelledby="crew-h">
+            <thead><tr><th>Model</th><th>Size</th><th>Can</th><th>Used for</th><th>How it fits</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <p class="legend"><span>Solid: on the graphics card, fast</span><span>Hatched: spills into memory, slower</span></p>
+          <p class="legend">Remove from list takes a model out of this list and out of the engine. Its files stay in the models folder.</p>
+          <div class="off-list" hidden>
+            <h3 id="off-h" class="tasks-title">Off the list</h3>
+            <ul aria-labelledby="off-h"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page dossier-page" aria-labelledby="dossier-h">
+      <header class="top">
+        <a class="b-btn b-quiet back" href="#models" data-ic="chev">Crew</a><span class="grow"></span>
+        <button id="remove" class="b-btn b-quiet" type="button" data-ic="trash">Remove from list</button>
+      </header>
+      <div class="dos">
+        <div class="left">
+          <div class="big"></div>
+          <div class="can">
+            <h4>Facts</h4>
+            <div class="does-list"></div>
+            <h4>Jobs it flies</h4>
+            <div class="chips"></div>
+          </div>
+        </div>
+        <div class="r">
+          <h2 class="echo" id="dossier-h"></h2>
+          <p class="who"></p>
+          <p class="meta"></p>
+          <div class="card flight" aria-live="polite">
+            <div class="hd"><b>Test flight</b><span class="st"></span><span class="grow"></span><button id="fly" class="b-btn b-secondary" type="button">Test flight</button></div>
+            <p class="q">In two sentences, what does a radio operator mean by wilco?</p>
+            <p class="ans"></p>
+            <div class="read" hidden><b></b><span></span><span></span><span></span></div>
+            <p class="how" hidden>The same question every flight. While it flies, the speed counts the pieces as they come; once it lands, it is the engine's own count.</p>
+          </div>
+          <div class="card mini">
+            <div class="hd">Where it sits<span></span></div>
+            <div class="bay"></div>
+            <p></p>
+          </div>
+          <div class="acts3"><button id="load-now" class="b-btn b-primary" type="button" data-ic="download">Load now</button><button id="unload" class="b-btn b-secondary" type="button">Unload</button><span class="note">Testing wakes it; it sleeps again after ten quiet minutes.</span></div>
+          <p class="said" aria-live="polite"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="page add-page" aria-labelledby="add-h">
+      <header class="top"><h1 id="add-h">Add a model</h1><span class="muted">From Hugging Face</span><span class="grow"></span>
+        <a class="b-btn b-quiet" href="#models" data-ic="close">Close</a></header>
+      <div class="scroll">
+        <div class="banner scene-addmodel"></div>
+        <h2 class="echo" data-t="New recruit.">New recruit.</h2>
+        <p class="lead">Search for a model. Each result says how it would run here before you download it.</p>
+        <form class="find" autocomplete="off">
+          <label class="search"><span class="hidden">Find a model on Hugging Face</span><input id="find" type="search" placeholder="Find a model on Hugging Face" spellcheck="false" aria-keyshortcuts="/"><span class="hint"></span></label>
+        </form>
+        <ul class="more" aria-label="Found on Hugging Face"></ul>
+      </div>
+    </section>
+  </main>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

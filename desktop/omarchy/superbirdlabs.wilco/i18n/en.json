@@ -1,0 +1,16 @@
+{
+  "tooltip.rest": "Wilco: click to ask, right-click for the menu",
+  "tooltip.work": "Wilco: working. Right-click for the menu",
+  "tooltip.off": "Wilco: click to start",
+  "tooltip.hint": "Click to ask, right-click for the menu",
+  "menu.ready": "Standing by.",
+  "menu.off": "Not running. Ask starts it.",
+  "menu.ask": "Ask",
+  "menu.open": "Open Wilco",
+  "menu.talk": "Talk out loud",
+  "menu.unload": "Unload all models",
+  "menu.autostart": "Start with the computer",
+  "menu.settings": "Settings",
+  "menu.quit": "Quit Wilco",
+  "menu.quit.frees": "Frees everything"
+}

@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/wilco-core", "crates/wilco"]
+
+# the turn model's features are 64 million multiplications: unoptimised, a spoken turn would wait seconds for them
+[profile.dev.package.wilco-core]
+opt-level = 3

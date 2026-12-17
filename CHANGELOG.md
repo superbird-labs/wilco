@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to Wilco are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.10.0] - Unreleased
+
+Super Power Horse is now Wilco, with a new look.
+
+### Added
+
+- The night look: Archivo, the wing, the red Echo on one headline per view, a star field and grain, red only on what is live, and Lucide icons. The wing lifts and flies in the bar and the panel while Wilco works.
+- The crew: every known model has a portrait, a name and a line (MiniCPM5 the marshal, Qwen3.6 the old sheriff, LFM3 the courier, Kokoro the singer, and more). The face of the model that answers heads each answer, and small faces appear wherever a model is named.
+- The panel at rest: "Standing by.", three jobs (Talk it through, Draw, Write it down) and today's sessions.
+- The trail: each step of an answer as a tile with its own icon (read the question, load the model, think, write), the live one in red, the model's thoughts as they come, folding into one line when done. A failed step says why; when the graphics card is full it offers to unload the biggest other model and go on.
+- Answer actions (Read aloud, Copy, Again) and a log line with the model and the time taken.
+- Load and unload: the model picker in the panel lists who is aboard and who is asleep, with Load, Unload and Stop on every row and Unload all. The model that is answering cannot be unloaded from under it.
+- The machine popover: graphics card and memory, heat and power, and the models in them.
+- The full app: Today (today's sessions, recent pictures, and who is aboard with Stop, Unload and Load one), Sessions grouped by day, Pictures, the Models crew board with the bay (the graphics card and memory drawn as two holds, with the loaded models in them by size), a dossier per model with a test flight, Add a model, Roles with the crew, This computer and Settings.
+- The measured speed of each answer.
+- The live call: Ctrl+Space or the round button calls the model. Its face fills the panel; your words land on the tape as you say them, and the answer fills in word by word as it is spoken, the word in the air in red. Talk over it to cut in: the tape marks where, and only what was said is remembered. Mute, Hang up and Words. After hang up the call stays in the panel as a card (face, length, who talked when, the last three lines, Open and Copy), and the model remembers it for the next question.
+- Sessions per kind: every row has the crew face, a tile for its kind, the model and the length, and each kind opens as its own page. A call is its tape (a strip of who talked when, each line with its time, a cut answer faint after the cut), a picture is the drawing with what the painter was given, a recording is the clerk's page with its strip and the words with their times. Search finds what was said in a call and what a drawing was given.
+- The memory view: the cargo hold in the panel and This computer show the graphics card and the memory, a row per model with its face beside its own bar, the one loading in red with the room still to come outlined, the desktop and other programs, and the free room. This computer heads it with a gauge per memory, each model's arc as long as its share.
+- Model facts: each dossier says what the model can do (talk, think, see pictures, use tools), its languages, context, size, quantisation, licence and maker, read from its file and its model card, and its speed here once a test flight has measured it.
+- Settings: General (start with the computer, the shortcuts to ask and to talk, how long models stay awake, how many at once, Quit), Voice, Memory, Pictures (the folder, and moving the old pictures), Privacy (what is kept, Clear sessions) and About.
+- `wilco talk`, `wilco unload-all`, `wilco autostart on|off` and `wilco open settings`.
+- `tools/check-no-horse.sh`, which fails if the old name is left anywhere a person can see it.
+
+### Changed
+
+- The command is `wilco`, with every subcommand as before. `horse` still works for this release, as a link to `wilco`.
+- Settings and data move on the first start: `~/.config/super-power-horse` becomes `~/.config/wilco` and `~/.local/share/super-power-horse` becomes `~/.local/share/wilco`, renamed in place, never copied. If both exist, the new one is used and nothing is deleted; if the old one is on another disk it stays where it is, is used there, and the log says so. Settings that pointed into the old data folder are pointed into the new one. The key is kept, so apps already set up keep working.
+- New pictures go to `~/Pictures/Wilco`; the old ones stay in `~/Pictures/Super Power Horse` and still open.
+- An older version still running is found by its own pid file: `wilco quit` stops it, and Wilco does not start beside it.
+- The package is `wilco` (it replaces `super-power-horse`), with `wilco.desktop`, the `wilco` icon and the AppImage `Wilco`. The Omarchy bar widget is `superbirdlabs.wilco`, installed in `/usr/share/wilco/omarchy`; `tools/migrate-desktop.sh` swaps the old widget and the autostart line, with backups.
+- `wilco connect` prints setups that name the provider `wilco`.
+- The field holds every tool: "+" and "/" open what can be added or done, Draw is a toggle (Tab), and the buttons are icons with a label on hover.
+
+## 0.9.0 (unreleased)
+
+Packages, so it installs like any other program.
+
+- An Arch package: `packaging/arch/PKGBUILD` builds `horse` from a tagged release and installs it with its launcher entry, icon, licence and the Omarchy bar widget (linked in by hand, see the install message).
+- An AppImage for other Linux, built by `tools/check-package.sh`.
+- `horse --version` (also `-V`) says which version this is.
+- Models is a board you read at a glance: what fills the graphics card now, with Unload, then one line per job with its model, whether it is in memory, asleep or loading, its size, and the job in use lit; a line opens only the models that can do that job, with where each runs and whether it fits now. Missing jobs say so on their own line. Getting more, and every model on disk (with Remove from list, files kept), moved to This computer in the full app.
+- Everything from slices 1 to 8 so far: the local address, the dropdown, Draw, recordings into words, Read aloud, Talk, your models, first run and the full app with every sheet.

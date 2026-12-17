@@ -1,0 +1,20 @@
+post_install() {
+  cat <<'MSG'
+Wilco: run `wilco` (or open it from the launcher).
+The first run downloads the llama.cpp engine (about 650 MB) and asks before
+fetching any model. Nothing leaves this computer except downloads you start.
+
+On Omarchy, to put Wilco in the bar itself:
+  mkdir -p ~/.config/omarchy/plugins
+  ln -s /usr/share/wilco/omarchy/superbirdlabs.wilco ~/.config/omarchy/plugins/
+  omarchy plugin enable superbirdlabs.wilco --section right
+Coming from Super Power Horse: run tools/migrate-desktop.sh from the source,
+or by hand: omarchy plugin disable superpowerhorse.horse, remove
+~/.config/omarchy/plugins/superpowerhorse.horse, and start `wilco` instead of
+`horse` in ~/.config/hypr/autostart.lua. `horse` still works for this release.
+MSG
+}
+
+post_upgrade() {
+  echo "Wilco $1: run 'wilco quit' and start wilco again to use the new version."
+}

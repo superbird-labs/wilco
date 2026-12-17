@@ -1,0 +1,24 @@
+[package]
+name = "wilco-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+dirs = "5"
+libc = "0.2"
+tiny_http = "0.12"
+getrandom = "0.3"
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+# ONNX Runtime linked in at build time, for the two small models that hear when a turn is over
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31"] }
+tempfile = "3"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+

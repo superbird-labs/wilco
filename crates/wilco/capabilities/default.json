@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The panel's page and the full app's page may call the app's own commands.",
+  "windows": ["panel", "sheets"],
+  "permissions": ["core:default"]
+}

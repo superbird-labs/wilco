@@ -1,0 +1,27 @@
+//! Wilco core: everything below the UI.
+pub mod anthropic;
+pub mod ask;
+pub mod card;
+pub mod catalog;
+pub mod config;
+pub mod draw;
+pub mod ears;
+pub mod echo;
+pub mod engines;
+pub mod folders;
+pub mod gateway;
+pub mod gguf;
+pub mod hub;
+pub mod listen;
+pub mod live;
+pub mod machine;
+pub mod models;
+pub mod realtime;
+pub mod roles;
+pub mod router;
+pub mod scanner;
+pub mod sheets;
+pub mod speak;
+pub mod status;
+pub mod talk;
+pub mod voices;

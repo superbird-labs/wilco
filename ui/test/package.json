@@ -1,0 +1,7 @@
+{
+  "name": "wilco-ui-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test --test-concurrency=1 guess.spec.mjs look.spec.mjs dropdown.spec.mjs app.spec.mjs" },
+  "devDependencies": { "playwright-core": "1.66.0" }
+}

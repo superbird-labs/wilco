@@ -1,0 +1,210 @@
+//! The panel under the bar: a Wayland layer surface that holds Tauri's web view.
+//! Three rules learned in spikes/layer-shell:
+//! 1. Tauri's window is realized before setup runs and cannot become a layer,
+//!    so its contents move into a fresh GTK window that is a layer from the start.
+//! 2. Hyprland moves keyboard focus with the pointer, so the panel covers the
+//!    output, holds the keyboard, and the page closes it on Esc or a click
+//!    outside the card.
+//! 3. GTK is touched only on the main thread.
+use gtk::prelude::*;
+use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use std::cell::RefCell;
+
+thread_local! {
+    static PANEL: RefCell<Option<gtk::Window>> = const { RefCell::new(None) };
+    static PAGE: RefCell<Option<tauri::WebviewWindow>> = const { RefCell::new(None) };
+}
+
+pub fn install(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let vbox = tw.default_vbox()?;
+    tw.gtk_window()?.remove(&vbox);
+    let gw = gtk::Window::new(gtk::WindowType::Toplevel);
+    if let Some(v) = GtkWindowExt::screen(&gw).and_then(|s| s.rgba_visual()) {
+        gw.set_visual(Some(&v));
+    }
+    gw.set_app_paintable(true);
+    gw.init_layer_shell();
+    gw.set_namespace("wilco");
+    gw.set_layer(Layer::Overlay);
+    for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        gw.set_anchor(e, true);
+    }
+    gw.set_exclusive_zone(-1);
+    gw.set_keyboard_mode(KeyboardMode::Exclusive);
+    gw.add(&vbox);
+    PANEL.with(|p| *p.borrow_mut() = Some(gw));
+    PAGE.with(|p| *p.borrow_mut() = Some(tw.clone()));
+    Ok(())
+}
+
+/// The panel is open, for threads that cannot touch GTK.
+pub static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_open(open: bool) {
+    OPEN.store(open, std::sync::atomic::Ordering::SeqCst);
+    wilco_core::status::board().poke();
+    PANEL.with(|p| {
+        if let Some(w) = p.borrow().as_ref() {
+            if open {
+                w.show_all();
+                w.present();
+            } else {
+                w.hide();
+                // the page cannot see a layer surface hide: it turns its microphone off on this
+                PAGE.with(|p| {
+                    if let Some(page) = p.borrow().as_ref() {
+                        let _ = tauri::Emitter::emit(page, "panel-hidden", ());
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// A Talk out loud asked for and not yet taken by the panel's page.
+pub static TALK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The page takes the request once, when it is ready (or told by `talk-now`).
+#[tauri::command]
+pub fn take_talk() -> bool {
+    TALK.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Opens the panel and tells its page to listen: `wilco talk`, the menu's Talk out loud.
+/// The request is kept until the page takes it, so a page not loaded yet still gets it.
+pub fn talk() {
+    TALK.store(true, std::sync::atomic::Ordering::SeqCst);
+    set_open(true);
+    PAGE.with(|p| {
+        if let Some(page) = p.borrow().as_ref() {
+            let _ = tauri::Emitter::emit(page, "talk-now", ());
+        }
+    });
+}
+
+/// Opens the panel and tells its page Sessions handed it something (see `take_pick_up`).
+pub fn pick_up() {
+    set_open(true);
+    PAGE.with(|p| {
+        if let Some(page) = p.borrow().as_ref() {
+            let _ = tauri::Emitter::emit(page, "pick-up", ());
+        }
+    });
+}
+
+pub fn is_open() -> bool {
+    PANEL.with(|p| p.borrow().as_ref().is_some_and(|w| w.is_visible()))
+}
+
+pub fn toggle() {
+    set_open(!is_open());
+}
+
+/// Where the card goes, in the screen's own points: just under the bar, and
+/// under the pointer when the panel was opened from the bar.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Place {
+    /// The bar's height; 0 when unknown.
+    pub bar: f64,
+    /// The pointer's x on its screen, when it is on the bar.
+    pub x: Option<f64>,
+}
+
+/// From `hyprctl -j cursorpos` and `hyprctl -j monitors`.
+fn place_from(cursor: &str, monitors: &str) -> Place {
+    let none = Place { bar: 0.0, x: None };
+    let (Ok(c), Ok(serde_json::Value::Array(ms))) = (
+        serde_json::from_str::<serde_json::Value>(cursor),
+        serde_json::from_str::<serde_json::Value>(monitors),
+    ) else {
+        return none;
+    };
+    let (cx, cy) = (
+        c["x"].as_f64().unwrap_or(0.0),
+        c["y"].as_f64().unwrap_or(0.0),
+    );
+    let f = |m: &serde_json::Value, k: &str| m[k].as_f64().unwrap_or(0.0);
+    let holds = |m: &&serde_json::Value| {
+        let scale = f(m, "scale").max(0.1);
+        cx >= f(m, "x")
+            && cx < f(m, "x") + f(m, "width") / scale
+            && cy >= f(m, "y")
+            && cy < f(m, "y") + f(m, "height") / scale
+    };
+    let Some(m) = ms
+        .iter()
+        .find(holds)
+        .or(ms.iter().find(|m| m["focused"] == true))
+    else {
+        return none;
+    };
+    let bar = m["reserved"][1].as_f64().unwrap_or(0.0);
+    let on_bar = cy - f(m, "y") <= bar + 4.0;
+    Place {
+        bar,
+        x: on_bar.then(|| cx - f(m, "x")),
+    }
+}
+
+/// Asked by the page each time it opens. Best effort: other desktops get no place.
+#[tauri::command]
+pub fn panel_place() -> Place {
+    let run = |what: &str| {
+        std::process::Command::new("hyprctl")
+            .args(["-j", what])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default()
+    };
+    place_from(&run("cursorpos"), &run("monitors"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_talk_request_is_taken_once() {
+        TALK.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(take_talk());
+        assert!(!take_talk());
+    }
+
+    const MONITORS: &str = r#"[{"name":"eDP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.5,"reserved":[0,22,0,0],"focused":true}]"#;
+
+    #[test]
+    fn opens_under_the_bar_where_it_was_clicked() {
+        let p = place_from(r#"{"x":1210,"y":10}"#, MONITORS);
+        assert_eq!(
+            p,
+            Place {
+                bar: 22.0,
+                x: Some(1210.0)
+            }
+        );
+    }
+
+    #[test]
+    fn opened_from_a_key_it_has_no_place_to_follow() {
+        let p = place_from(r#"{"x":484,"y":265}"#, MONITORS);
+        assert_eq!(p, Place { bar: 22.0, x: None });
+    }
+
+    #[test]
+    fn a_second_screen_counts_from_its_own_corner() {
+        let two = r#"[{"x":0,"y":0,"width":1920,"height":1080,"scale":1.5,"reserved":[0,22,0,0],"focused":false},
+                      {"x":1280,"y":0,"width":2560,"height":1440,"scale":1.0,"reserved":[0,30,0,0],"focused":true}]"#;
+        assert_eq!(
+            place_from(r#"{"x":1500,"y":12}"#, two),
+            Place {
+                bar: 30.0,
+                x: Some(220.0)
+            }
+        );
+    }
+
+    #[test]
+    fn without_hyprland_the_page_keeps_its_own_guess() {
+        assert_eq!(place_from("", ""), Place { bar: 0.0, x: None });
+    }
+}

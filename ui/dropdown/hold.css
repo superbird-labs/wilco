@@ -1,0 +1,36 @@
+/* What is in memory (s14 B, the cargo hold), the panel's and the full app's: per memory a heading and a thin
+   total line, then a row per thing in it, its face beside its own bar against the whole hold, never inside one. */
+.cargo { display: grid; gap: 2px; }
+.cargo + .cargo { margin-top: 10px; }
+.cargo .hh { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.cargo .hh b { font-weight: 600; }
+.cargo .hh span { color: var(--t60); font-size: 13px; white-space: nowrap; }
+.cargo .hh em { font-style: normal; color: var(--ink); font-weight: 500; font-size: inherit; }
+.cargo .ttl { display: flex; gap: 2px; height: 4px; margin: 6px 0 2px; }
+.cargo .ttl i { display: block; flex: none; min-width: 2px; border-radius: 2px; background: var(--t60); }
+.cargo .ttl i.o { background: var(--t35); }
+.cargo .ttl i.l { background: var(--red); }
+.cargo .ttl i.f { flex: 1; background: var(--stone2); }
+.cr { display: grid; grid-template-columns: 28px minmax(0, 1fr) 28px; gap: 4px 10px; align-items: center; padding: 6px 0; }
+.cr > :is(img, i.crew, .fc) { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; flex: none; }
+.cr > .wing { width: 24px; height: 20px; justify-self: center; }
+.cr.live > :is(img, i.crew) { box-shadow: 0 0 0 1.5px var(--red); }
+.cr .fc.other { display: grid; place-items: center; background: var(--stone2); color: var(--t60); }
+.cr .fc.other .ic { width: 55%; height: 55%; fill: none; stroke: currentColor; stroke-width: 1.75; }
+.cr .stack { min-width: 0; }
+.cr .top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; line-height: 1.3; }
+.cr .top b { min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cr .top b span { margin-left: 6px; color: var(--t50); font-size: 12.5px; font-weight: 400; }
+.cr .top .gb { flex: none; color: var(--t75); font-size: 13px; font-feature-settings: "tnum" 1; }
+.cr.live .top span { color: var(--red); }
+.cr .lane { position: relative; height: 8px; margin-top: 4px; border-radius: 3px; background: var(--stone2); }
+.cr .lane i { position: absolute; top: 0; bottom: 0; left: 0; min-width: 2px; border-radius: 3px; background: var(--t75); }
+.cr.oth .lane i { background: var(--t35); }
+.cr.live .lane i { background: var(--red); }
+.cr.live .lane i.res { background: none; box-shadow: inset 0 0 0 1px var(--red); opacity: .7; }
+.cr.fr .top b { color: var(--t60); font-weight: 400; }
+.cr.fr .lane i { background: none; box-shadow: inset 0 0 0 1px var(--t35); }
+.cr .act { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; color: var(--t60); background: none; }
+.cr .act:hover { color: var(--ink); background: var(--stone); }
+.cr.live .act { color: var(--red); }
+.cr .act .ic { width: 15px; height: 15px; }

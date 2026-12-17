@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Wilco
+GenericName=Local AI
+Comment=Local AI in your Omarchy bar
+Exec=wilco
+Icon=wilco
+Terminal=false
+Categories=Utility;
+Keywords=AI;LLM;llama;chat;speech;
+StartupNotify=false
+Actions=open;
+
+[Desktop Action open]
+Name=All sheets
+Exec=wilco open

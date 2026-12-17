@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wilco</title>
+<meta name="description" content="Ask your own computer anything; the answer is written onto the sheet while Wilco works.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="card" data-state="rest" data-view="ask" data-mode="ask" aria-label="Wilco">
+  <div class="stars" aria-hidden="true"></div>
+  <div class="grain" aria-hidden="true"></div>
+  <header class="h">
+    <b class="mark">Wilco</b>
+    <button id="pick" class="sel" type="button" title="The model that answers what you type" hidden></button>
+    <span class="grow"></span>
+    <button id="models" class="hb" type="button"></button>
+    <button id="full" class="hb" type="button"></button>
+  </header>
+  <div class="pop pick-pop" role="group" aria-label="Models that answer" hidden></div>
+  <div class="pop machine-pop" role="group" aria-label="This computer" hidden></div>
+  <section class="call" aria-label="Talk out loud">
+    <div class="whois"><img alt=""><span class="disc"></span><div class="nm"><h3 class="echo"></h3><span class="line"></span></div><time>0:00</time></div>
+    <div class="tape" aria-label="What was said"></div>
+    <div class="strands"></div>
+    <div><p class="now" aria-live="polite"></p><p class="say"></p></div>
+    <div class="vctl">
+      <button id="mute" class="vb" type="button" aria-pressed="false"><span class="o"></span>Mute</button>
+      <button id="hangup" class="vb end" type="button"><span class="o"></span>Hang up</button>
+      <button id="peek" class="vb" type="button" aria-pressed="false"><span class="o"></span>Words</button>
+    </div>
+  </section>
+  <section class="start" aria-label="Start">
+    <div class="scene scene-standby" aria-hidden="true"></div>
+    <div class="hi">
+      <h3 class="echo" data-t="Standing by.">Standing by.</h3>
+      <p>Everything runs on this computer. Nothing leaves it.</p>
+    </div>
+    <ul class="jobs">
+      <li><button class="job scene-listen" type="button" data-job="talk"><i></i><span><b>Talk it through</b><span>Ctrl Space</span></span></button></li>
+      <li><button class="job scene-draw" type="button" data-job="draw"><i></i><span><b>Draw</b><span>From a few words</span></span></button></li>
+      <li><button class="job scene-write" type="button" data-job="write"><i></i><span><b>Write it down</b><span>Calls and voice notes</span></span></button></li>
+    </ul>
+    <p class="day" hidden>Today</p>
+    <ul class="today" aria-label="Today"></ul>
+  </section>
+  <section class="sheet" aria-live="polite">
+    <canvas id="trace" aria-hidden="true"></canvas>
+    <div class="past"></div>
+    <div class="turn">
+      <p class="me"></p>
+      <div class="who" hidden></div>
+      <button class="done" type="button" aria-expanded="false" hidden></button>
+      <ol class="trail"></ol>
+      <div class="answer"></div>
+      <p class="by"></p>
+      <figure class="drawing" hidden>
+        <canvas id="hatch" aria-hidden="true"></canvas>
+      </figure>
+      <div class="acts">
+        <button class="aloud" type="button" hidden><span>Read aloud</span></button>
+        <button class="copy" type="button" hidden><span>Copy</span></button>
+        <button id="again" type="button"><span>Again</span></button>
+        <span class="grow"></span>
+        <span class="log"></span>
+      </div>
+      <p class="later" hidden></p>
+    </div>
+    <button id="newest" class="act newest" type="button"><span>Newest</span></button>
+  </section>
+  <form class="ask" autocomplete="off">
+    <label class="hidden" for="q">Your question</label>
+    <p class="who hear" hidden><b>Go ahead.</b> I'm listening<span class="grow"></span><time>0:00</time></p>
+    <canvas id="live" aria-hidden="true"></canvas>
+    <div id="tools" class="menu" role="listbox" aria-label="Add or do" hidden></div>
+    <div class="field">
+      <textarea id="q" rows="1" placeholder="Ask anything" spellcheck="false" aria-controls="tools" aria-expanded="false"></textarea>
+      <div class="row3">
+        <button id="add" class="tb" type="button" aria-haspopup="listbox" aria-expanded="false"></button>
+        <span class="sep" aria-hidden="true"></span>
+        <button id="draw" class="tb" type="button" aria-pressed="false"></button>
+        <span class="chip" hidden><span class="what"></span><button class="x" type="button"></button></span>
+        <span class="grow"></span>
+        <button id="mic" class="tb mic" type="button" aria-pressed="false"></button>
+        <button id="voice" class="send" type="button"></button>
+        <button id="send" class="send" type="submit" disabled></button>
+        <button id="stop" class="send stop" type="button"></button>
+      </div>
+    </div>
+    <p class="heard"></p>
+  </form>
+  <section class="shelf" aria-label="Models">
+    <header class="shelf-head">
+      <button id="back" class="hb back" type="button"></button>
+      <h2 class="shelf-title">Models</h2>
+      <span class="grow"></span>
+      <button id="shelf-full" class="hb" type="button"></button>
+    </header>
+    <section class="now-strip" aria-label="In memory now">
+      <div class="mem-strip" hidden></div>
+      <ul class="running" aria-label="Running now"></ul>
+    </section>
+    <div class="board-scroll">
+      <ul id="board" class="board" aria-label="Jobs and the model doing each"></ul>
+    </div>
+  </section>
+  <section class="first" aria-label="Getting started">
+    <h2 class="first-title">Getting started</h2>
+    <p class="can"></p>
+    <ul class="found" aria-label="Models already on this computer" hidden></ul>
+    <div class="choices">
+      <button id="starter" class="go" type="button"><span class="label">Get the starter pack</span><span class="cost"></span></button>
+      <button id="talk-only" class="act" type="button"><span class="label">Just talk for now</span><span class="cost"></span></button>
+    </div>
+    <div class="getting">
+      <p class="doing" aria-live="polite"></p>
+      <button class="ib halt" type="button"></button>
+    </div>
+    <div class="bar"></div>
+    <ul class="licences" aria-label="Licences"></ul>
+  </section>
+  <footer class="foot">
+    <p class="ready" hidden><img class="face" alt=""><span class="disc"></span><span class="line"></span></p>
+    <p class="status"><span class="state">Getting ready</span><span class="detail"></span></p>
+    <button id="open" class="ib" type="button"></button>
+    <button id="sheets" class="ib" type="button"></button>
+    <button id="fresh" class="ib" type="button"></button>
+  </footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

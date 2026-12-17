@@ -1,0 +1,57 @@
+# Maintainer: superbird labs <hello@superbirdlabs.com>
+pkgname=wilco
+pkgver=0.10.0
+pkgrel=1
+pkgdesc='Local AI in your Omarchy bar: ask, draw, write out recordings, read aloud, talk'
+arch=('x86_64')
+url='https://github.com/superbird-labs/wilco'
+license=('MIT')
+# libayatana-appindicator is loaded at run time for the tray icon
+depends=('webkit2gtk-4.1' 'gtk3' 'gtk-layer-shell' 'libayatana-appindicator'
+         'cairo' 'gdk-pixbuf2' 'glib2' 'libsoup3' 'dbus' 'gcc-libs' 'glibc')
+makedepends=('cargo' 'git')
+optdepends=('ffmpeg: recordings and videos into words'
+            'pipewire-audio: Read aloud and Talk (pw-play)'
+            'xdg-utils: open pictures and folders'
+            'nvidia-utils: find an NVIDIA graphics card'
+            'omarchy: Wilco in the Omarchy bar (see the install message)')
+# the old name: this package takes its place and its `horse` command
+conflicts=('super-power-horse')
+replaces=('super-power-horse')
+install=wilco.install
+options=('!lto')
+source=("$pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  # custom-protocol: the release build, as `cargo tauri build` makes it
+  cargo build --frozen --release -p wilco --features tauri/custom-protocol
+}
+
+check() {
+  cd "$pkgname"
+  [ "$(target/release/wilco --version)" = "wilco $pkgver" ]
+}
+
+package() {
+  cd "$pkgname"
+  # the dropdown and full app pages are built into the binary
+  install -Dm755 target/release/wilco "$pkgdir/usr/bin/wilco"
+  # shortcut: the old command name, for one release (0.10.x); drop it in 0.11
+  ln -s wilco "$pkgdir/usr/bin/horse"
+  install -Dm644 packaging/wilco.desktop "$pkgdir/usr/share/applications/wilco.desktop"
+  install -Dm644 packaging/wilco.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/wilco.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md CHANGELOG.md -t "$pkgdir/usr/share/doc/$pkgname"
+  # the Omarchy bar widget, linked into ~/.config/omarchy/plugins by whoever wants it
+  install -d "$pkgdir/usr/share/$pkgname/omarchy"
+  cp -r desktop/omarchy/superbirdlabs.wilco "$pkgdir/usr/share/$pkgname/omarchy/"
+}

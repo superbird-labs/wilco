@@ -1,0 +1,320 @@
+# Wilco
+
+A fully local AI app in your Omarchy top bar.
+
+Click the wing in the bar and a panel drops down. Ask a question, draw a picture from a few words, have a recording written out, have an answer read aloud, or call a model and talk it through out loud. Every model runs on your own graphics card or processor. Nothing you type, say or draw leaves the computer.
+
+<p align="center">
+<img src="docs/screens/panel.png" width="420" alt="The panel at rest: Standing by, three jobs (Talk it through, Draw, Write it down) and the field to ask in">
+<img src="docs/screens/call.png" width="420" alt="A live call with MiniCPM5: the question on the tape, the answer filling word by word as it is said, the word in the air in red, and Mute, Hang up and Words">
+</p>
+
+## Contents
+
+- [What it does](#what-it-does)
+- [The crew](#the-crew)
+- [Screens](#screens)
+- [Requirements](#requirements)
+- [Install](#install)
+- [First run](#first-run)
+- [Using it](#using-it)
+- [Privacy](#privacy)
+- [Use it from other apps](#use-it-from-other-apps)
+- [Troubleshooting](#troubleshooting)
+- [Building and testing](#building-and-testing)
+- [Project layout](#project-layout)
+- [Coming from Super Power Horse](#coming-from-super-power-horse)
+- [Contributing](#contributing)
+- [Licence and credits](#licence-and-credits)
+- [Contact](#contact)
+
+## What it does
+
+- **Ask.** Type and press Enter. The answer streams in under the face of the model that wrote it, with each step shown as it happens: reading the question, loading the model, thinking, writing. Paste a photo or a screenshot and the model that reads pictures looks at it.
+- **Draw.** Press Tab, describe a picture, press Enter. It is drawn on your graphics card with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and saved in `~/Pictures/Wilco`.
+- **Write it down.** Drop a recording or a video on the panel, or paste its path. The words come back as text, piece by piece, with their times.
+- **Read aloud.** Any answer can be read aloud with a local voice.
+- **Call.** Press Ctrl+Space, or the round button, and talk. The model's face fills the panel, your words land on the tape as you say them, and the answer fills in word by word as it is spoken. Talk over it to cut in. Hang up and the call stays in the panel as a card, and in Sessions as a tape you can read back.
+- **Dictate.** The microphone in the field types what you say, for you to send.
+- **One address for other apps.** Wilco serves your models at `http://127.0.0.1:4321` with the OpenAI API and the Messages API.
+
+## The crew
+
+Every model Wilco knows is a member of the crew, with a portrait, a name and a line:
+
+| Crew member | Model | Job |
+|---|---|---|
+| The marshal | MiniCPM5 15B-A2.5B | The everyday model, the one you ask first |
+| The old sheriff | Qwen3.6 35B-A3B | Slow and careful; reads pictures |
+| The tracker | Gemma 4 26B | Reads a photo down to the small print |
+| The mapmaker | Inkling 2 Mini | Sees, then reasons it out |
+| The courier | LFM3 1.7B | Quick, short answers |
+| The stable hand | Nanbeige 3B | Quick, and always ready |
+| The saloon keeper | Gemma 4 E2B | Easy to talk to |
+| The telegraph clerk | Cohere Transcribe | Writes down speech |
+| The singer | Kokoro 82M | Reads aloud |
+| The painter | FLUX | Draws |
+| The robot | LFM3 Omni | Hears you and answers aloud |
+
+You do not need all of them. Wilco picks a starter set that fits your machine, shows the size and licence of each model before anything is downloaded, loads whoever the job needs and lets the rest sleep. Any GGUF model [llama.cpp](https://github.com/ggml-org/llama.cpp) can run works too; a model you add yourself gets the plain wing in place of a portrait.
+
+![The crew: a portrait card per model, lit while in memory, with the graphics card and memory drawn as two holds holding the loaded models by size](docs/screens/crew.png)
+
+## Screens
+
+<p align="center">
+<img src="docs/screens/call-card.png" width="420" alt="After hang up: the call card with the face, the length, who talked when, the last three lines, Open and Copy">
+<img src="docs/screens/memory.png" width="420" alt="The cargo hold: the graphics card and the memory, a row per model with its face and its own bar, the one loading in red, the free room, heat and power">
+</p>
+
+The panel after a call, and the cargo hold: what sits in the graphics card and the memory right now, with Unload and Stop on every row.
+
+![Sessions: every conversation, call, picture, recording and spoken text, each with its crew face and a tile for its kind](docs/screens/sessions.png)
+
+Sessions keeps everything, grouped by day. Each kind opens as its own page. A call opens as its tape: who talked when, every line with its time, and where you cut in.
+
+![A voice call kept as a session: the portrait, a strip of who talked when, and each line with its time, a cut answer faint after the cut](docs/screens/session-call.png)
+
+This computer shows a gauge for the graphics card and one for the memory, each model's share of it, and what is free.
+
+![This computer: two gauges, the graphics card and the memory, with each model's arc, its face and size, and the rows under them](docs/screens/computer.png)
+
+Each model has a dossier: what it can do, its context, size, licence and maker, the jobs it does, where it would sit in memory, and a test flight that measures its speed on this machine.
+
+![The dossier of Qwen3.6: the portrait, the facts, a finished test flight at 21.4 tokens a second, and where it would sit](docs/screens/dossier.png)
+
+![Settings: start with the computer, the shortcuts to ask and to talk, how long models stay awake, how many at once, and Quit](docs/screens/settings.png)
+
+## Requirements
+
+- **Linux on x86-64.** Wilco is made for Arch and Omarchy with Hyprland. The panel uses layer-shell, so other wlroots desktops (Sway, for one) and KDE work too; the bar widget is Omarchy's, and other desktops get a tray icon.
+- **A graphics card helps a lot.** NVIDIA cards get the CUDA build of llama.cpp (CUDA 13 or 12, picked by the driver; `nvidia-utils` lets Wilco find the card). AMD and other cards get the Vulkan build. Without a card everything runs on the processor, slower. A 4 GB laptop card is enough for the everyday models, one heavy model at a time.
+- **Disk.** The program is small. The engine it fetches on first start is about 650 MB with CUDA (less for Vulkan or the processor). Models take the room: the smallest set (one quick model) is 1.7 GB, the full starter pack for a 4 GB card about 34 GB.
+- **For some jobs:** `ffmpeg` (recordings and videos into words), `pipewire-audio` (reading aloud and calls, through `pw-play`), `xdg-utils` (opening pictures and folders).
+
+## Install
+
+### Arch and Omarchy (AUR)
+
+```sh
+yay -S wilco          # or any AUR helper
+```
+
+Until the package is on the AUR, build it from the PKGBUILD in this repository. It builds the tagged release:
+
+```sh
+git clone https://github.com/superbird-labs/wilco
+cd wilco/packaging/arch
+makepkg -si
+```
+
+This installs `/usr/bin/wilco`, the launcher entry, the icon and the Omarchy bar widget in `/usr/share/wilco/omarchy`.
+
+### From source
+
+You need [Rust](https://rustup.rs) (stable) and the WebKitGTK, GTK and layer-shell libraries:
+
+```sh
+sudo pacman -S --needed base-devel webkit2gtk-4.1 gtk3 gtk-layer-shell libayatana-appindicator
+git clone https://github.com/superbird-labs/wilco
+cd wilco
+cargo build --release -p wilco --features tauri/custom-protocol
+install -Dm755 target/release/wilco ~/.local/bin/wilco
+wilco --version
+```
+
+The panel and the full app (`ui/`) are built into the binary, so there is nothing else to copy. The first build fetches ONNX Runtime for the small listening models, so it needs the network once.
+
+### The bar widget (Omarchy)
+
+```sh
+mkdir -p ~/.config/omarchy/plugins
+ln -s /usr/share/wilco/omarchy/superbirdlabs.wilco ~/.config/omarchy/plugins/
+omarchy plugin enable superbirdlabs.wilco --section right
+```
+
+Built from source? Link `desktop/omarchy/superbirdlabs.wilco` from your checkout instead.
+
+To start Wilco with the desktop, turn on **Start with the computer** in Settings (or run `wilco autostart on`). To open the panel from a key, set the shortcut in Settings or bind `wilco toggle` in your Hyprland bindings; `wilco talk` opens it straight into a call.
+
+## First run
+
+Run `wilco`. The wing appears in the bar.
+
+1. Wilco reads the machine: graphics cards, memory, and what other programs hold on the card.
+2. It downloads the official llama.cpp build for that machine into `~/.local/share/wilco/engines` and checks it against the sha256 GitHub publishes.
+3. It looks for models you already have (`~/models`, `~/Downloads`, and the LM Studio, llama.cpp and Hugging Face folders) and uses them where they are.
+4. With no model yet, the panel offers **Get the starter pack** for your machine or **Just talk for now** (one 1.7 GB model), with the size, the time and each model's licence shown before anything is fetched.
+
+The drawing engine comes the first time you draw, the voice (about 270 MB) the first time something is read aloud, and the two small listening models (11 MB) the first time you call. Every download is checked, carries on where it stopped, and never replaces a file you already have.
+
+## Using it
+
+### The panel
+
+| Key | What it does |
+|---|---|
+| Enter | Send, or draw when Draw is on |
+| Shift+Enter | A new line |
+| Tab | Draw on or off |
+| `/` or `+` | What can be added or done: a photo or screenshot, a recording to write out, Draw, Talk out loud |
+| Ctrl+V | Paste a screenshot for the model that reads pictures |
+| Ctrl+Space | Start a call |
+| Ctrl+N | A new conversation |
+| Esc | Close a menu, hang up, or put the panel away |
+
+The header has the model picker, the cargo hold (what is in memory, with Unload and Stop) and Open the full app. The footer says who is ready and has History and New conversation.
+
+### The full app
+
+`wilco open`, or the expand button in the panel.
+
+- **Today:** today's sessions, recent pictures, and who is aboard.
+- **Sessions:** every conversation, call, picture, recording and spoken text, grouped by day, each opening as its own page. Search finds what was said.
+- **Pictures:** what Wilco drew and the photos you asked about.
+- **Models:** the crew, the holds, a dossier per model with a test flight, and **Add a model**, which searches Hugging Face, says how each model fits this computer and downloads the right size.
+- **Roles:** which model does which job, and the voice.
+- **This computer:** the graphics card and memory gauges, the processor, heat and power.
+- **Settings:** General (start with the computer, shortcuts, sleep, models at once, Quit), Voice, Memory, Pictures, Privacy and About.
+
+### The command line
+
+| Command | What it does |
+|---|---|
+| `wilco` | Start Wilco in the bar |
+| `wilco toggle` | Open or close the panel |
+| `wilco talk` | Open the panel in a call |
+| `wilco open [settings]` | Open the full app, or its Settings |
+| `wilco unload-all` | Give back the memory every model holds |
+| `wilco autostart on\|off` | Start Wilco with the computer, or not |
+| `wilco quit` | Stop Wilco and its engine |
+| `wilco machine` | What this computer has |
+| `wilco models` | The models here and the names you can call them by |
+| `wilco key` | The key other apps need |
+| `wilco connect [tool]` | Setups to paste for coding tools, opencode, Zed or any OpenAI app |
+| `wilco serve` | Run the models without the app, until Ctrl+C |
+| `wilco draw <words>` | Draw a picture into `~/Pictures/Wilco` and print where |
+| `wilco listen <file>` | Print the words spoken in a recording or video |
+| `wilco speak <words>` | Say the words out loud; `-o out.wav` writes them to a sound file instead |
+| `wilco --version` | Which version this is |
+
+### Models
+
+Models live in `~/models` (set `models_dir` in `~/.config/wilco/config.json` to use another folder); voices go in `~/models/voices`. If you already have `~/.config/llama/models.ini`, its models and settings are read, never changed. Idle models leave memory after ten quiet minutes (change it in Settings).
+
+Ask for a model by its job and the name keeps working when a better model lands:
+
+| Name | Job |
+|---|---|
+| `talk` | The everyday model (the default when `model` is left out) |
+| `talk-careful` | Slower, more careful |
+| `see` | Reads pictures |
+| `quick` | Short answers, fast |
+
+Real model ids work too.
+
+## Privacy
+
+- Everything runs on this computer. The address, the engine and the voice listen on `127.0.0.1` only.
+- The only network traffic is downloads you start (models, voices) and the engines and listening models fetched the first time they are needed. Engines are checked against GitHub's published sha256 and models against Hugging Face's before they are used.
+- No account, no telemetry.
+- What is kept, and where:
+  - Settings and the key: `~/.config/wilco/config.json`, readable only by you.
+  - Sessions: `~/.local/share/wilco/sheets`, one folder per conversation or call. Delete removes the folder; Settings, Privacy clears them all.
+  - Pictures: `~/Pictures/Wilco`, or the folder you pick.
+  - Engines and the engine's log: `~/.local/share/wilco/engines`, `~/.local/share/wilco/run`.
+  - A recording you write down is never copied; only its words are kept.
+
+## Use it from other apps
+
+`wilco connect` prints the address, the key and setups to paste. Anything that speaks the OpenAI API works:
+
+```sh
+curl http://127.0.0.1:4321/v1/chat/completions \
+  -H "Authorization: Bearer $(wilco key)" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "talk", "messages": [{"role": "user", "content": "Why is the sky orange at sunset?"}]}'
+```
+
+```sh
+export OPENAI_BASE_URL=http://127.0.0.1:4321/v1
+export OPENAI_API_KEY=$(wilco key)
+```
+
+The address answers `/v1/chat/completions`, `/v1/messages` (streaming, pictures and tools), `/v1/models`, `/v1/audio/speech` and `/v1/audio/transcriptions`. Coding tools that use `/v1/messages` are set up with `wilco connect`; model names they send on their own are answered by `talk`. The port is `gateway_port` in `~/.config/wilco/config.json` (4321 unless changed).
+
+## Troubleshooting
+
+- **Nothing in the bar.** Check the widget is linked and enabled (`omarchy plugin enable superbirdlabs.wilco --section right`) and that `wilco` is running.
+- **It says the engine did not start.** Read `~/.local/share/wilco/run/engine.log`. On NVIDIA, check `nvidia-smi` works; without it Wilco falls back to Vulkan or the processor.
+- **"No room on the graphics card".** Wilco offers to unload the biggest other model and go on. You can also unload one from the cargo hold, or pick a smaller model.
+- **Reading aloud or a call is silent.** Install `pipewire-audio`.
+- **A recording will not open.** Install `ffmpeg`.
+- **Another app gets 401.** Use the key from `wilco key`; it is kept across updates.
+- **The settings file is damaged.** Wilco says so and does not replace it, so the key your apps use is not lost. Fix or delete `~/.config/wilco/config.json`.
+- **An older Wilco is still running.** `wilco quit`, then start it again.
+
+## Building and testing
+
+```sh
+cargo build
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                        # no network, no graphics card needed
+(cd ui/test && npm ci && npm test)            # the panel and the full app in headless Chromium
+tools/check-no-horse.sh                       # the old name is gone from the product
+```
+
+The UI tests drive the real pages in Chromium through `playwright-core`, with the app's commands stubbed. They need a Chromium for Playwright (`npx playwright-core install chromium`).
+
+The `tools/check-*.sh` scripts run the real app headless in a private sway with its own runtime folder, data folder and sound server, so they never touch your desktop, microphone, speakers or pictures. Most need a built binary and a folder for screenshots, and some need real models:
+
+```sh
+cargo build
+tools/check-desktop.sh target/debug/wilco /tmp/shots       # the panel in an invisible sway
+tools/check-end-to-end.sh target/debug/wilco /tmp/shots    # a real question, start to quit
+tools/check-draw.sh target/debug/wilco /tmp/shots "a lighthouse at dusk"
+tools/check-speak.sh target/debug/wilco                    # spoken words heard back, never out loud
+tools/check-connect.sh target/debug/wilco                  # /v1/messages for real
+tools/check-package.sh                                     # builds the Arch package and runs it headless
+```
+
+The comment at the top of each script says what it needs.
+
+## Project layout
+
+```
+crates/wilco-core   machine, engines, models and the catalog, router, gateway, listening, speech, drawing, config
+crates/wilco        the app and the wilco command: tray, panel, full app, engine thread, sessions, pictures, settings
+ui/dropdown         the panel: plain HTML, CSS and JS; look/ holds the fonts, icons, crew and art
+ui/app              the full app's pages
+ui/test             the UI tests (node:test and playwright-core)
+desktop/omarchy     the Omarchy bar widget
+assets/wing         the wing mark and its tray icons
+packaging           the Arch PKGBUILD, desktop entry and icon
+tools               headless checks, the desktop migration and the wing builder
+docs/screens        the pictures in this README
+```
+
+## Coming from Super Power Horse
+
+Wilco is the same app under a new name. On its first start it moves `~/.config/super-power-horse` and `~/.local/share/super-power-horse` to `~/.config/wilco` and `~/.local/share/wilco` (renamed in place, never copied), so your key, models, voices, engines and sessions come along. Old pictures stay in `~/Pictures/Super Power Horse` and still open, and Settings can move them. The `horse` command works for this release. On Omarchy, `tools/migrate-desktop.sh` swaps the bar widget and the autostart line, backing up what it changes (`--dry-run` shows what it would do).
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, the tests and the rules of the product, and [SECURITY.md](SECURITY.md) to report a security problem privately. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Licence and credits
+
+Wilco is MIT licensed, see [LICENSE](LICENSE).
+
+- [Archivo](https://github.com/Omnibus-Type/Archivo), SIL Open Font License 1.1 (`ui/dropdown/look/fonts/OFL-Archivo.txt`).
+- [Lucide](https://lucide.dev) icons, ISC (`ui/dropdown/look/LICENSE-lucide.txt`).
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) runs the models and the voices; [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT) draws. Both are fetched as their official builds, not bundled.
+- [ONNX Runtime](https://github.com/microsoft/onnxruntime) through the [ort](https://github.com/pykeio/ort) crate (MIT), with [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) and [Smart Turn v3](https://github.com/pipecat-ai/smart-turn) (BSD 2-Clause) to hear when you have finished talking.
+- [Tauri](https://tauri.app) (MIT or Apache-2.0) for the window and the tray.
+- The models keep their own licences. Wilco lists each one in plain words before it downloads anything.
+
+## Contact
+
+superbird labs, [hello@superbirdlabs.com](mailto:hello@superbirdlabs.com).
