@@ -15,7 +15,7 @@ jobs:
     # Ubuntu 24.04: an older glibc than Arch's, so the binary runs on both
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: System libraries for Tauri and layer-shell
         run: |
           sudo apt-get update
