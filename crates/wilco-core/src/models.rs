@@ -1,6 +1,6 @@
 //! The models this computer already has: read from a llama.cpp router preset
 //! (`models.ini`) and from a models folder, plus the friendly names
-//! (`talk`, `talk-careful`, `see`, `quick`, `listen`) the gateway answers to.
+//! (`talk`, `talk-careful`, `work`, `see`, `quick`, `listen`) the gateway answers to.
 use crate::machine::MachineClass;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -122,9 +122,10 @@ pub fn is_transcriber(m: &LocalModel) -> bool {
 /// maps to a model that reads pictures).
 pub fn default_aliases(class: MachineClass, models: &[LocalModel]) -> BTreeMap<String, String> {
     const CAREFUL: &[&str] = &["qwen3.6-35b-a3b-fast", "qwen3.6-35b-a3b", "gemma-4-26b-a4b"];
-    let prefs: [(&str, &[&str], bool); 4] = [
+    let prefs: [(&str, &[&str], bool); 5] = [
         ("talk", &["minicpm5-15b-a2.5b", "lfm3-1.7b"], false),
         ("talk-careful", CAREFUL, false),
+        ("work", CAREFUL, false),
         ("see", CAREFUL, true),
         ("quick", &["lfm3-1.7b", "nanbeige-3b"], false),
     ];
@@ -219,6 +220,12 @@ mod tests {
         assert_eq!(a["talk-careful"], "qwen3.6-35b-a3b-fast");
         assert_eq!(a["see"], "qwen3.6-35b-a3b-fast");
         assert_eq!(a["quick"], "lfm3-1.7b");
+    }
+
+    #[test]
+    fn work_defaults_to_qwen() {
+        let a = default_aliases(MachineClass::Gpu4, &parse_preset(INI));
+        assert_eq!(a["work"], "qwen3.6-35b-a3b-fast");
     }
 
     #[test]

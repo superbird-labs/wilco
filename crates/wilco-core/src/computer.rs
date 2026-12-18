@@ -1,0 +1,2638 @@
+//! Use this computer, first part: the private desk, the grid, looking and listing windows.
+//! Everything here reaches only the private desk's own compositor: a nested sway
+//! with its own runtime folder, named by an absolute socket path.
+use crate::docs::clean_name;
+use crate::glyphs;
+use crate::pointer::Button;
+use crate::work::{Answer, Approval, Tool};
+use image::{imageops, Rgba, RgbaImage};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
+use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+    zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+};
+
+pub const COLS: u32 = 16;
+pub const ROWS: u32 = 9;
+/// The time a screenshot may take.
+pub const SHOT: Duration = Duration::from_secs(3);
+/// The picture the model sees is at most this wide.
+const WIDE: u32 = 1280;
+/// A closer look is enlarged until its longer side is about this.
+const CLOSE: u32 = 800;
+const SCALE: u32 = 2;
+const LABEL_PAD: u32 = 2;
+const BOX: [u8; 4] = [20, 20, 20, 255];
+const LINE: [u8; 4] = [255, 0, 255, 255];
+const INK: [u8; 4] = [255, 255, 255, 255];
+const FINE: [char; 4] = ['a', 'b', 'c', 'd'];
+const RED: [u8; 4] = [230, 30, 30, 255];
+
+const STOPPED: &str = "Stopped";
+const NO_CELL: &str = "Name a cell from A1 to P9, like F4.";
+
+pub struct Desk {
+    /// The desk's Wayland socket, an absolute path.
+    pub display: PathBuf,
+    pub swaysock: PathBuf,
+    pub size: (u32, u32),
+    /// The session bus the desk's apps use, and AT-SPI with them: the desk's own when this
+    /// desk started it, else the one in DBUS_SESSION_BUS_ADDRESS (the checks' own).
+    pub bus: Option<String>,
+    /// The nested sway, when this desk started it.
+    sway: Option<Child>,
+    /// The desk's bus and accessibility registry, when this desk started them.
+    helpers: Vec<Child>,
+    /// Ends sway when Wilco goes, however it goes (see `guard`).
+    guard: Option<Child>,
+    /// The last look, for the next click's approval: in memory only, never kept.
+    last: Mutex<Option<Seen>>,
+    /// One virtual keyboard for as long as the desk lives: a seat without any
+    /// keyboard leaves every window unfocused, and then nothing can tell what has
+    /// the focus between actions.
+    /// It also types: see `type_text`.
+    keyboard: Mutex<(Connection, ZwpVirtualKeyboardV1)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Window {
+    pub id: i64,
+    pub app: String,
+    pub title: String,
+    pub focused: bool,
+}
+
+impl Desk {
+    /// shortcut: neither starting nor the keyboard's roundtrip can be stopped, and the
+    /// roundtrip has no time limit (start gives up after 10 s); the app waits for it on a
+    /// thread of its own with a deadline. Upgrade if a desk is ever started inside a job.
+    /// The desk gets a session bus of its own (see `private_bus`), never the person's.
+    /// Starts the private desk: a nested sway shown as a window on the person's
+    /// desktop, with `runtime` (made 0700) as its own runtime folder. It dies with
+    /// Wilco; call this from a long-lived thread (see `router::spawn_tied`).
+    pub fn start(runtime: &Path) -> Result<Desk, String> {
+        let host = std::env::var_os("WAYLAND_DISPLAY").filter(|d| !d.is_empty());
+        let host = host.ok_or("The private desk needs a Wayland desktop.")?;
+        let host = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join(host); // an absolute WAYLAND_DISPLAY stays as it is
+        let runtime = &claim_folder(runtime, &host)?;
+        let cant = |e: std::io::Error| format!("Could not make the private desk's folder: {e}");
+        clear_stale(runtime);
+        // a live desk's socket stays; this desk's is the one that was not there before
+        let before: Vec<PathBuf> = sockets_in(runtime).collect();
+        let conf = runtime.join("sway.conf");
+        std::fs::write(&conf, "output * resolution 1280x800\n").map_err(cant)?;
+        let log = std::fs::File::create(runtime.join("sway.log")).map_err(cant)?;
+        let bus = format!("unix:path={}", runtime.join("bus").display());
+        let mut cmd = Command::new("sway");
+        cmd.arg("-c")
+            .arg(&conf)
+            .env("XDG_RUNTIME_DIR", runtime)
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus)
+            // the desk's apps find AT-SPI through the desk's bus, never another one
+            .env_remove("AT_SPI_BUS_ADDRESS")
+            .env_remove("NO_AT_BRIDGE")
+            .env("WAYLAND_DISPLAY", &host)
+            .env("WLR_BACKENDS", "wayland")
+            .env_remove("SWAYSOCK")
+            .env_remove("I3SOCK")
+            .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+            .env_remove("DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().map_err(cant)?)
+            .stderr(log);
+        let mut sway = crate::router::spawn_tied(&mut cmd).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                "The private desk needs sway. Install sway and try again.".to_string()
+            }
+            _ => format!("Could not start the private desk: {e}"),
+        })?;
+        let mut guard = guard(sway.id());
+        // a desk that never came up: the guard goes before sway is reaped
+        let end_guard = |g: &mut Option<Child>| {
+            if let Some(mut g) = g.take() {
+                let _ = g.kill();
+                let _ = g.wait();
+            }
+        };
+        let uid = unsafe { libc::getuid() };
+        let swaysock = runtime.join(format!("sway-ipc.{uid}.{}.sock", sway.id()));
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut last = String::new();
+        while Instant::now() < until {
+            if matches!(sway.try_wait(), Ok(Some(_))) {
+                end_guard(&mut guard);
+                return Err(format!(
+                    "The private desk closed as it started. Its log: {}",
+                    runtime.join("sway.log").display()
+                ));
+            }
+            let display = sockets_in(runtime).find(|s| !before.contains(s));
+            if let (Some(display), true) = (display, swaysock.exists()) {
+                match Desk::attach(display, swaysock.clone()) {
+                    Ok(mut desk) => {
+                        desk.sway = Some(sway);
+                        desk.guard = guard.take();
+                        desk.bus = Some(bus);
+                        desk.helpers = desk.private_bus(runtime);
+                        return Ok(desk);
+                    }
+                    Err(e) => last = e,
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        end_guard(&mut guard);
+        let _ = sway.kill();
+        let _ = sway.wait();
+        Err(format!(
+            "The private desk did not come up in 10 seconds. {last}"
+        ))
+    }
+
+    /// A desk that is already running (the checks use their headless sway).
+    pub fn attach(display: PathBuf, swaysock: PathBuf) -> Result<Desk, String> {
+        if !display.is_absolute() {
+            return Err("The desk's socket must be an absolute path.".into());
+        }
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+        let host = env("WAYLAND_DISPLAY").map(|d| {
+            real(
+                &env("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_default()
+                    .join(d),
+            )
+        });
+        let desktop = env("HYPRLAND_INSTANCE_SIGNATURE").is_some() || env("SWAYSOCK").is_some();
+        let their_sock = env("SWAYSOCK").map(|s| real(Path::new(&s)));
+        not_the_persons(
+            &real(&display),
+            &real(&swaysock),
+            host.as_deref(),
+            desktop,
+            their_sock.as_deref(),
+        )?;
+        let mut desk = Desk {
+            keyboard: Mutex::new(keyboard(&display)?),
+            display,
+            swaysock,
+            size: (0, 0),
+            bus: env("DBUS_SESSION_BUS_ADDRESS").map(|b| b.to_string_lossy().into_owned()),
+            sway: None,
+            helpers: vec![],
+            guard: None,
+            last: Mutex::new(None),
+        };
+        desk.size = desk.screen(&AtomicBool::new(false))?;
+        Ok(desk)
+    }
+
+    pub fn stop(self) {}
+
+    /// The screen's size now, in the desk's own (logical) units: the person's desktop may
+    /// have resized the desk's window.
+    pub fn screen(&self, stop: &AtomicBool) -> Result<(u32, u32), String> {
+        let outputs = self.sway_json("get_outputs", stop)?;
+        let screen = outputs
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|o| o["active"] == true);
+        let rect = |k: &str| screen.and_then(|o| o["rect"][k].as_u64()).unwrap_or(0) as u32;
+        match (rect("width"), rect("height")) {
+            (0, _) | (_, 0) => Err("The desk has no screen yet.".into()),
+            size => Ok(size),
+        }
+    }
+
+    /// `bin`, aimed at this desk only.
+    fn command(&self, bin: &str) -> Command {
+        let mut cmd = Command::new(bin);
+        cmd.env("WAYLAND_DISPLAY", &self.display)
+            .env("SWAYSOCK", &self.swaysock)
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("AT_SPI_BUS_ADDRESS")
+            .env_remove("NO_AT_BRIDGE")
+            .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+            .env_remove("DISPLAY");
+        if let Some(dir) = self.display.parent() {
+            cmd.env("XDG_RUNTIME_DIR", dir);
+        }
+        if let Some(bus) = &self.bus {
+            cmd.env("DBUS_SESSION_BUS_ADDRESS", bus);
+        }
+        cmd
+    }
+
+    /// Opens an app on this desk for the person (never for the model): `argv` as an app's
+    /// entry gives it (see `apps`), run straight, without a shell, from their home folder.
+    pub fn open(&self, argv: &[String]) -> Result<(), String> {
+        let (bin, args) = argv.split_first().ok_or("This app has nothing to run.")?;
+        let mut cmd = self.command(bin);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(home) = std::env::var_os("HOME") {
+            cmd.current_dir(home);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Could not open {}: {e}", clean_name(bin)))?;
+        // reaped when it ends; it goes with the desk's display
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    }
+
+    /// Types `text` with the desk's own keyboard, one character at a time; `go(i)` is asked
+    /// before character `i`, and once more after the last, and stops the typing with its error.
+    fn type_text(
+        &self,
+        text: &str,
+        mut go: impl FnMut(usize) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use std::os::fd::AsFd;
+        let no = |e: String| format!("The desk would not take the typing: {e}");
+        let mut chars: Vec<char> = text.chars().collect();
+        chars.sort_unstable();
+        chars.dedup();
+        // a keymap with one key for each character the text needs
+        let keys: String = (0..chars.len())
+            .map(|i| format!("<K{i}> = {};", i + 9))
+            .collect();
+        let syms: String = chars
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("key <K{i}> {{ [ U{:04X} ] }};", *c as u32))
+            .collect();
+        let map = format!(
+            "xkb_keymap {{ xkb_keycodes \"w\" {{ minimum = 8; maximum = 255; {keys} }}; \
+             xkb_types \"w\" {{ include \"complete\" }}; xkb_compat \"w\" {{ include \"complete\" }}; \
+             xkb_symbols \"w\" {{ {syms} }}; }};\n\0"
+        );
+        let kb = self.keyboard.lock().unwrap();
+        let (conn, kb) = (&kb.0, &kb.1);
+        let mut q = conn.new_event_queue::<Kb>();
+        let mut file = tempfile::tempfile().map_err(|e| no(e.to_string()))?;
+        file.write_all(map.as_bytes())
+            .map_err(|e| no(e.to_string()))?;
+        kb.keymap(1, file.as_fd(), map.len() as u32);
+        q.roundtrip(&mut Kb).map_err(|e| no(e.to_string()))?;
+        std::thread::sleep(Duration::from_millis(50));
+        let born = Instant::now();
+        for (i, c) in text.chars().enumerate() {
+            go(i)?;
+            let key = chars.binary_search(&c).unwrap_or(0) as u32 + 1;
+            for state in [1, 0] {
+                kb.key(born.elapsed().as_millis() as u32, key, state);
+                q.roundtrip(&mut Kb).map_err(|e| no(e.to_string()))?;
+            }
+            // the app takes the key before the next check asks it about the focus
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        go(text.chars().count())
+    }
+
+    /// The desk's own session bus (at `runtime`/bus) and accessibility registry. Apps on the
+    /// desk then never reach the person's session bus: a second copy of an app opens on the
+    /// desk rather than as a window of the copy the person has open, services they start see
+    /// only the desk, and AT-SPI lists only the desk's apps (so the password guard never reads
+    /// the person's own focused field). Without dbus-daemon or AT-SPI the desk still works and
+    /// every Type says Wilco cannot tell whether it is a password field.
+    fn private_bus(&self, runtime: &Path) -> Vec<Child> {
+        let mut up = vec![];
+        let socket = runtime.join("bus");
+        let _ = std::fs::remove_file(&socket);
+        let mut start = |mut cmd: Command| {
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            match crate::router::spawn_tied(&mut cmd) {
+                Ok(c) => {
+                    up.push(c);
+                    true
+                }
+                Err(e) => {
+                    eprintln!("desk: {:?} did not start: {e}", cmd.get_program());
+                    false
+                }
+            }
+        };
+        let mut bus = self.command("dbus-daemon");
+        bus.args(["--session", "--nofork", "--nopidfile"])
+            .arg(format!("--address=unix:path={}", socket.display()));
+        if !start(bus) || !until(Duration::from_secs(2), || socket.exists()) {
+            return up;
+        }
+        // the registry is started here: the accessibility bus would start it through systemd
+        for (bin, args) in [
+            ("at-spi-bus-launcher", &["--launch-immediately"][..]),
+            ("at-spi2-registryd", &[][..]),
+        ] {
+            let Some(path) = atspi_bin(bin) else {
+                eprintln!("desk: no {bin}, so Wilco cannot tell password fields by their role");
+                break;
+            };
+            let mut cmd = self.command(path.to_str().unwrap_or(bin));
+            cmd.args(args);
+            if !start(cmd) {
+                break;
+            }
+            if bin == "at-spi-bus-launcher" {
+                let bus = self.bus.clone().unwrap_or_default();
+                until(Duration::from_secs(3), || a11y_owned(&bus));
+            }
+        }
+        up
+    }
+
+    /// No place is planned any more: the tray's picture loses its outline.
+    fn unplan(&self) {
+        if let Some(s) = self.last.lock().unwrap().as_mut() {
+            s.planned = None;
+        }
+    }
+
+    /// Empties the desk's clipboard and primary selection.
+    /// `doing` names what is not done if it cannot ("click").
+    fn clear_clipboard(&self, doing: &str, stop: &AtomicBool) -> Result<(), String> {
+        for which in [&["--clear"][..], &["--primary", "--clear"][..]] {
+            let mut cmd = self.command("wl-copy");
+            cmd.args(which);
+            output_in(&mut cmd, None, stop, Some(Instant::now() + SHOT)).map_err(|e| {
+                if e == STOPPED {
+                    e
+                } else {
+                    format!(
+                        "Wilco could not empty the desk's clipboard, so it did not {doing}: {e}"
+                    )
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    fn sway_json(&self, what: &str, stop: &AtomicBool) -> Result<Value, String> {
+        self.sway_json_until(what, stop, Instant::now() + SHOT)
+    }
+
+    fn sway_json_until(
+        &self,
+        what: &str,
+        stop: &AtomicBool,
+        until: Instant,
+    ) -> Result<Value, String> {
+        let mut cmd = self.command("swaymsg");
+        cmd.arg("-s").arg(&self.swaysock).args(["-r", "-t", what]);
+        let out = output_in(&mut cmd, None, stop, Some(until))?;
+        serde_json::from_slice(&out)
+            .map_err(|_| "The desk gave an answer Wilco could not read.".into())
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        // the guard first: its kill must never reach a pid sway no longer holds
+        if let Some(g) = &mut self.guard {
+            let _ = g.kill();
+            let _ = g.wait();
+        }
+        // the apps go with sway, then the desk's bus
+        for child in self.sway.iter_mut().chain(self.helpers.iter_mut().rev()) {
+            // asked first, so it takes its sockets away; killed if it will not go
+            unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+            until(Duration::from_secs(2), || {
+                !matches!(child.try_wait(), Ok(None))
+            });
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// A watcher that sends sway SIGTERM once its stdin closes, which happens when Wilco
+/// exits in any way. Sway is installed with a file capability (cap_sys_nice), so the
+/// kernel drops the parent-death signal `spawn_tied` gives it, and it would outlive Wilco
+/// as a window on the person's desktop. The watcher has no capability and needs none.
+/// Sway stays Wilco's unreaped child until the desk ends, so its pid is never reused first.
+fn guard(sway: u32) -> Option<Child> {
+    Command::new("sh")
+        .args([
+            "-c",
+            "read _ || true; kill -TERM \"$0\" 2>/dev/null",
+            &sway.to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| eprintln!("desk: no guard for sway, it may outlive Wilco: {e}"))
+        .ok()
+}
+
+/// Waits up to `limit` for `ok`; whether it came.
+fn until(limit: Duration, mut ok: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ok()
+}
+
+pub const NEEDS_DESKTOP: &str = "Needs a Wayland desktop with Hyprland or sway";
+pub const NEEDS_BINS: &str = "Needs sway, grim and wtype";
+pub const NEEDS_CLIP: &str = "Needs wl-clipboard";
+
+/// What this computer lacks for the private desk, in one line; none when it has it all.
+pub fn desk_missing() -> Option<&'static str> {
+    let set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty());
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let has = |bin: &str| std::env::split_paths(&path).any(|d| d.join(bin).is_file());
+    missing(
+        set("WAYLAND_DISPLAY"),
+        set("HYPRLAND_INSTANCE_SIGNATURE") || set("SWAYSOCK"),
+        has,
+    )
+}
+
+fn missing(wayland: bool, desktop: bool, has: impl Fn(&str) -> bool) -> Option<&'static str> {
+    if !wayland || !desktop {
+        Some(NEEDS_DESKTOP)
+    } else if !["sway", "grim", "wtype"].into_iter().all(&has) {
+        Some(NEEDS_BINS)
+    } else if !has("wl-copy") {
+        // every click empties the desk's clipboard first
+        Some(NEEDS_CLIP)
+    } else {
+        None
+    }
+}
+
+/// An AT-SPI program: on PATH, else where distributions keep them.
+fn atspi_bin(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::env::split_paths(&path).chain(
+        [
+            "/usr/lib",
+            "/usr/libexec",
+            "/usr/lib/at-spi2-core",
+            "/usr/lib/at-spi2",
+        ]
+        .map(PathBuf::from),
+    );
+    dirs.map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// Whether the accessibility bus has come up on the session bus at `bus`.
+fn a11y_owned(bus: &str) -> bool {
+    use atspi::zbus;
+    zbus::block_on(async {
+        let conn = zbus::connection::Builder::address(bus)
+            .ok()?
+            .build()
+            .await
+            .ok()?;
+        let dbus = zbus::fdo::DBusProxy::new(&conn).await.ok()?;
+        let name = zbus::names::BusName::try_from("org.a11y.Bus").ok()?;
+        dbus.name_has_owner(name).await.ok()
+    })
+    .unwrap_or(false)
+}
+
+/// One look at AT-SPI at a time: a walk that hangs blocks no more than itself.
+static WALK: Mutex<()> = Mutex::new(());
+
+/// What a field shows now: whether it has the focus and shows, and its text's length and
+/// caret, when it has text.
+type FieldNow = (bool, Option<(i32, i32)>);
+
+/// The focused field of the app with process `pid`, followed while this lives.
+struct Field {
+    role: String,
+    ask: std::sync::mpsc::Sender<()>,
+    said: std::sync::mpsc::Receiver<FieldNow>,
+}
+
+impl Field {
+    /// The field now, or `None` when AT-SPI does not say.
+    fn now(&self) -> Option<FieldNow> {
+        self.ask.send(()).ok()?;
+        self.said.recv_timeout(Duration::from_millis(500)).ok()
+    }
+}
+
+/// The focused, showing field under the active frame of the app with process `pid`, on the
+/// session bus at `bus`; `None` when AT-SPI does not say within a second (or another look
+/// still runs).
+fn field(bus: &str, pid: i64) -> Option<Field> {
+    use std::sync::mpsc::channel;
+    let (tell, role) = channel();
+    let (ask, asked) = channel::<()>();
+    let (say, said) = channel();
+    let bus = bus.to_string();
+    std::thread::spawn(move || {
+        let Ok(_one) = WALK.try_lock() else { return };
+        follow(&bus, pid, tell, asked, say);
+    });
+    let role = role.recv_timeout(Duration::from_secs(1)).ok()?;
+    Some(Field { role, ask, said })
+}
+
+fn follow(
+    bus: &str,
+    pid: i64,
+    tell: std::sync::mpsc::Sender<String>,
+    asked: std::sync::mpsc::Receiver<()>,
+    say: std::sync::mpsc::Sender<FieldNow>,
+) -> Option<()> {
+    use atspi::proxy::accessible::{AccessibleProxy, ObjectRefExt};
+    use atspi::proxy::proxy_ext::ProxyExt;
+    use atspi::{zbus, AccessibilityConnection, State};
+    let shows = |s: &atspi::StateSet| s.contains(State::Focused) && s.contains(State::Showing);
+    zbus::block_on(async {
+        let session = zbus::connection::Builder::address(bus)
+            .ok()?
+            .build()
+            .await
+            .ok()?;
+        let proxy = atspi::proxy::bus::BusProxy::new(&session).await.ok()?;
+        let a11y = proxy.get_address().await.ok()?.parse().ok()?;
+        let a11y = AccessibilityConnection::from_address(a11y).await.ok()?;
+        let conn = a11y.connection();
+        let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
+        let root = a11y.root_accessible_on_registry().await.ok()?;
+        // only the app that owns the window in front
+        let mut app = None;
+        for child in root.get_children().await.ok()? {
+            let Some(name) = child.name_as_str().map(String::from) else {
+                continue;
+            };
+            let Ok(name) = zbus::names::BusName::try_from(name) else {
+                continue;
+            };
+            if dbus.get_connection_unix_process_id(name).await.ok() == Some(pid as u32) {
+                app = child.into_accessible_proxy(conn).await.ok();
+                break;
+            }
+        }
+        // only under its active frame
+        let mut todo: Vec<AccessibleProxy> = vec![];
+        for frame in app?.get_children().await.ok()? {
+            let Ok(f) = frame.into_accessible_proxy(conn).await else {
+                continue;
+            };
+            if f.get_state()
+                .await
+                .unwrap_or_default()
+                .contains(State::Active)
+            {
+                todo.push(f);
+            }
+        }
+        let mut found = None;
+        for _ in 0..5000 {
+            let node = todo.pop()?;
+            if shows(&node.get_state().await.unwrap_or_default()) {
+                found = Some(node);
+                break;
+            }
+            for child in node.get_children().await.unwrap_or_default() {
+                if let Ok(p) = child.into_accessible_proxy(conn).await {
+                    todo.push(p);
+                }
+            }
+        }
+        let node = found?;
+        tell.send(node.get_role_name().await.ok()?).ok()?;
+        let text = match node.proxies().await {
+            Ok(p) => p.text().await.ok(),
+            Err(_) => None,
+        };
+        while asked.recv().is_ok() {
+            let focused = shows(&node.get_state().await.unwrap_or_default());
+            let typed = match &text {
+                Some(t) => match (t.character_count().await, t.caret_offset().await) {
+                    (Ok(n), Ok(at)) => Some((n, at)),
+                    _ => None,
+                },
+                None => None,
+            };
+            say.send((focused, typed)).ok()?;
+        }
+        Some(())
+    })
+}
+
+/// The AT-SPI role of the focused field in the window in front ("password text", "text"...),
+/// or `None` when AT-SPI does not say within a second. Only the desk's own bus is asked.
+pub fn focused_role(desk: &Desk) -> Option<String> {
+    let (_, pid, _) = front(desk)?;
+    Some(field(desk.bus.as_deref()?, pid)?.role)
+}
+
+const THEIRS: &str = "The private desk needs a folder of its own.";
+const NOT_YOURS: &str = "Wilco looks and acts only on its private desk, never on your own desktop.";
+
+/// Makes `runtime` (0700) and returns it canonical. Old sockets are cleared from it,
+/// so it must not be, hold, or sit right in the person's runtime folder, nor be a link.
+fn claim_folder(runtime: &Path, host: &Path) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let plain = runtime.is_absolute()
+        && runtime
+            .components()
+            .all(|c| !matches!(c, Component::ParentDir | Component::CurDir));
+    let link = std::fs::symlink_metadata(runtime).is_ok_and(|m| m.file_type().is_symlink());
+    if !plain || link {
+        return Err(THEIRS.into());
+    }
+    let person = host.parent().and_then(|p| p.canonicalize().ok());
+    let person = person.ok_or("The private desk needs a Wayland desktop.")?;
+    let cant = |e: std::io::Error| format!("Could not make the private desk's folder: {e}");
+    std::fs::create_dir_all(runtime).map_err(cant)?;
+    let own = runtime.canonicalize().map_err(cant)?;
+    if person.starts_with(&own) || own.parent() == Some(person.as_path()) {
+        return Err(THEIRS.into());
+    }
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700)).map_err(cant)?;
+    Ok(own)
+}
+
+/// Refuses the person's own desktop: its socket while a desktop runs (`desktop`:
+/// Hyprland or sway named in the environment), and its sway IPC socket. Paths canonical.
+fn not_the_persons(
+    display: &Path,
+    swaysock: &Path,
+    host: Option<&Path>,
+    desktop: bool,
+    their_sock: Option<&Path>,
+) -> Result<(), String> {
+    if (desktop && host == Some(display)) || their_sock == Some(swaysock) {
+        return Err(NOT_YOURS.into());
+    }
+    Ok(())
+}
+
+/// Removes `wayland-N` sockets (and their locks) that no compositor holds any more.
+fn clear_stale(dir: &Path) {
+    use std::os::fd::AsRawFd;
+    for socket in sockets_in(dir).collect::<Vec<_>>() {
+        let lock = socket.with_file_name(format!(
+            "{}.lock",
+            socket.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let free = match std::fs::File::open(&lock) {
+            Ok(f) => unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 },
+            Err(_) => true,
+        };
+        if free {
+            let _ = std::fs::remove_file(&socket);
+            let _ = std::fs::remove_file(&lock);
+        }
+    }
+}
+
+/// The compositor sockets in a runtime folder: `wayland-N`, not their locks.
+fn sockets_in(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let n = p.file_name().unwrap_or_default().to_string_lossy();
+            n.starts_with("wayland-") && !n.ends_with(".lock")
+        })
+}
+
+struct Kb;
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Kb {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+delegate_noop!(Kb: ignore WlSeat);
+delegate_noop!(Kb: ZwpVirtualKeyboardManagerV1);
+delegate_noop!(Kb: ZwpVirtualKeyboardV1);
+
+const KEYMAP: &str = "xkb_keymap {
+  xkb_keycodes { include \"evdev+aliases(qwerty)\" };
+  xkb_types { include \"complete\" };
+  xkb_compat { include \"complete\" };
+  xkb_symbols { include \"pc+us+inet(evdev)\" };
+};\n\0";
+
+/// A virtual keyboard on the desk at `display`, alive while the connection is.
+/// shortcut: nothing reads this connection's events afterwards; the desk sends it
+/// almost none (only screens coming and going), upgrade if desks start dropping it.
+fn keyboard(display: &Path) -> Result<(Connection, ZwpVirtualKeyboardV1), String> {
+    let no = |e: String| format!("The desk would not take a virtual keyboard: {e}");
+    let stream = UnixStream::connect(display).map_err(|e| no(e.to_string()))?;
+    let conn = Connection::from_socket(stream).map_err(|e| no(e.to_string()))?;
+    let (globals, mut q) = registry_queue_init::<Kb>(&conn).map_err(|e| no(e.to_string()))?;
+    let qh = q.handle();
+    let seat: WlSeat = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(|e| no(e.to_string()))?;
+    let manager: ZwpVirtualKeyboardManagerV1 = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(|e| no(e.to_string()))?;
+    let kb = manager.create_virtual_keyboard(&seat, &qh, ());
+    let mut map = tempfile::tempfile().map_err(|e| no(e.to_string()))?;
+    map.write_all(KEYMAP.as_bytes())
+        .map_err(|e| no(e.to_string()))?;
+    use std::os::fd::AsFd;
+    const XKB_V1: u32 = 1;
+    kb.keymap(XKB_V1, map.as_fd(), KEYMAP.len() as u32);
+    q.roundtrip(&mut Kb).map_err(|e| no(e.to_string()))?;
+    Ok((conn, kb))
+}
+
+/// Runs `cmd` and returns what it printed; kills it when `stop` is raised.
+fn output(cmd: &mut Command, stop: &AtomicBool) -> Result<Vec<u8>, String> {
+    output_in(cmd, None, stop, None)
+}
+
+/// [`output`], with `input` on its stdin.
+fn output_in(
+    cmd: &mut Command,
+    input: Option<&[u8]>,
+    stop: &AtomicBool,
+    until: Option<Instant>,
+) -> Result<Vec<u8>, String> {
+    let bin = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => format!("This needs {bin}. Install it and try again."),
+            _ => format!("Could not run {bin}: {e}"),
+        })?;
+    if let (Some(input), Some(mut si)) = (input, child.stdin.take()) {
+        let input = input.to_vec();
+        // dropped at the end, so the child sees the input end
+        std::thread::spawn(move || si.write_all(&input));
+    }
+    let mut so = child.stdout.take().expect("piped");
+    let out = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = so.read_to_end(&mut v);
+        v
+    });
+    let mut se = child.stderr.take().expect("piped");
+    let err = std::thread::spawn(move || {
+        // only the end is kept: that is where tools say what failed
+        let (mut tail, mut buf) = (Vec::new(), [0u8; 4096]);
+        while let Ok(n @ 1..) = se.read(&mut buf) {
+            tail.extend_from_slice(&buf[..n]);
+            let cut = tail.len().saturating_sub(400);
+            tail.drain(..cut);
+        }
+        tail
+    });
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+        if stop.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(STOPPED.into());
+        }
+        if until.is_some_and(|u| Instant::now() >= u) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{bin} did not answer in time on the desk."));
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    let out = out.join().unwrap_or_default();
+    if !status.success() {
+        let err = String::from_utf8_lossy(&err.join().unwrap_or_default())
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>();
+        return Err(format!(
+            "{bin} stopped with an error on the desk: {}",
+            err.trim()
+        ));
+    }
+    Ok(out)
+}
+
+/// "F4" → (5, 3): column A–P and row 1–9, counted from 0. Case does not matter.
+pub fn cell(name: &str) -> Option<(u32, u32)> {
+    let mut ch = name.trim().chars();
+    let (col, row) = (ch.next()?.to_ascii_uppercase(), ch.next()?);
+    if ch.next().is_some() || !col.is_ascii_uppercase() {
+        return None;
+    }
+    let c = col as u32 - 'A' as u32;
+    let r = row.to_digit(10)?.checked_sub(1)?;
+    (c < COLS && r < ROWS).then_some((c, r))
+}
+
+/// A cell's name again: (5, 3) → "F4".
+fn cell_name((c, r): (u32, u32)) -> String {
+    format!("{}{}", char::from(b'A' + c as u8), r + 1)
+}
+
+/// The middle of a cell on a desk of `size`.
+pub fn centre((c, r): (u32, u32), (w, h): (u32, u32)) -> (u32, u32) {
+    ((2 * c + 1) * w / (2 * COLS), (2 * r + 1) * h / (2 * ROWS))
+}
+
+/// (x, y, width, height) of the 3×3 cells around `cell`, moved inward at the edges.
+fn block((c, r): (u32, u32), (w, h): (u32, u32)) -> (u32, u32, u32, u32) {
+    let (bc, br) = (c.clamp(1, COLS - 2) - 1, r.clamp(1, ROWS - 2) - 1);
+    let (x0, y0) = (bc * w / COLS, br * h / ROWS);
+    (x0, y0, (bc + 3) * w / COLS - x0, (br + 3) * h / ROWS - y0)
+}
+
+/// The middle of a finer cell ("a1" to "d4") of the block around `cell`.
+pub fn fine_centre(cell: (u32, u32), fine: &str, size: (u32, u32)) -> Option<(u32, u32)> {
+    let (i, j) = fine_cell(fine)?;
+    let (x0, y0, w, h) = block(cell, size);
+    Some((x0 + (2 * i + 1) * w / 8, y0 + (2 * j + 1) * h / 8))
+}
+
+/// Draws `cols` × `rows` cells: 1 px lines and each cell's name on a dark box.
+fn draw_grid(img: &mut RgbaImage, cols: u32, rows: u32, name: impl Fn(u32, u32) -> String) {
+    let (w, h) = img.dimensions();
+    for c in 1..cols {
+        for y in 0..h {
+            img.put_pixel(c * w / cols, y, Rgba(LINE));
+        }
+    }
+    for r in 1..rows {
+        for x in 0..w {
+            img.put_pixel(x, r * h / rows, Rgba(LINE));
+        }
+    }
+    for c in 0..cols {
+        for r in 0..rows {
+            let text = name(c, r);
+            let n = text.chars().count() as u32;
+            let (x0, y0) = (c * w / cols + 1, r * h / rows + 1);
+            let bw = n * (glyphs::WIDTH + 1) * SCALE - SCALE + 2 * LABEL_PAD;
+            let bh = glyphs::HEIGHT * SCALE + 2 * LABEL_PAD;
+            for x in x0..(x0 + bw).min(w) {
+                for y in y0..(y0 + bh).min(h) {
+                    img.put_pixel(x, y, Rgba(BOX));
+                }
+            }
+            for (k, ch) in text.chars().enumerate() {
+                let Some(g) = glyphs::glyph(ch) else { continue };
+                let gx = x0 + LABEL_PAD + k as u32 * (glyphs::WIDTH + 1) * SCALE;
+                for (gy, bits) in g.iter().enumerate() {
+                    for bit in 0..glyphs::WIDTH {
+                        if bits >> (glyphs::WIDTH - 1 - bit) & 1 == 1 {
+                            for (dx, dy) in (0..SCALE).flat_map(|a| (0..SCALE).map(move |b| (a, b)))
+                            {
+                                let (x, y) = (
+                                    gx + bit * SCALE + dx,
+                                    y0 + LABEL_PAD + gy as u32 * SCALE + dy,
+                                );
+                                if x < w && y < h {
+                                    img.put_pixel(x, y, Rgba(INK));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn png(img: &RgbaImage) -> Vec<u8> {
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("a PNG in memory");
+    out
+}
+
+/// The whole screen as the model sees it: at most 1280 wide, cells A1 to P9.
+fn grid_png(img: RgbaImage) -> Vec<u8> {
+    png(&grid_img(img))
+}
+
+/// The last look as the model saw it, with the place it plans to act on outlined in red,
+/// for the panel's tray: in memory only.
+/// Drawn outside the lock: a look or an approval never waits for it.
+pub fn seen(desk: &Desk) -> Option<Vec<u8>> {
+    let (img, planned) = {
+        let last = desk.last.lock().unwrap();
+        let s = last.as_ref()?;
+        (s.img.clone(), s.planned.clone())
+    };
+    Some(seen_png(img, planned.as_deref()))
+}
+
+fn seen_png(img: RgbaImage, planned: Option<&str>) -> Vec<u8> {
+    let mut img = grid_img(img);
+    if let Some((c, fine)) = planned.and_then(place) {
+        let size = img.dimensions();
+        outline(&mut img, place_rect(c, fine, size));
+    }
+    png(&img)
+}
+
+/// A 2 px red frame at (x, y, width, height).
+fn outline(img: &mut RgbaImage, (x, y, w, h): (u32, u32, u32, u32)) {
+    let (iw, ih) = img.dimensions();
+    for px in x..(x + w).min(iw) {
+        for py in y..(y + h).min(ih) {
+            if px < x + 2 || py < y + 2 || px + 2 >= x + w || py + 2 >= y + h {
+                img.put_pixel(px, py, Rgba(RED));
+            }
+        }
+    }
+}
+
+fn grid_img(img: RgbaImage) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let mut img = if w > WIDE {
+        imageops::resize(
+            &img,
+            WIDE,
+            (h * WIDE / w).max(1),
+            imageops::FilterType::Triangle,
+        )
+    } else {
+        img
+    };
+    draw_grid(&mut img, COLS, ROWS, |c, r| cell_name((c, r)));
+    img
+}
+
+/// A block of 3×3 cells, enlarged, with the finer cells a1 to d4.
+fn fine_png(img: RgbaImage) -> Vec<u8> {
+    let (w, h) = img.dimensions();
+    let k = CLOSE as f64 / w.max(h).max(1) as f64;
+    let mut img = if k > 1.0 {
+        let (nw, nh) = ((w as f64 * k) as u32, (h as f64 * k) as u32);
+        imageops::resize(&img, nw, nh, imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    draw_grid(&mut img, 4, 4, |c, r| {
+        format!("{}{}", FINE[c as usize], r + 1)
+    });
+    png(&img)
+}
+
+fn shot(desk: &Desk, geometry: Option<String>, stop: &AtomicBool) -> Result<RgbaImage, String> {
+    let mut cmd = desk.command("grim");
+    if let Some(g) = geometry {
+        cmd.arg("-g").arg(g);
+    }
+    cmd.args(["-t", "png", "-"]);
+    let out = output(&mut cmd, stop)?;
+    image::load_from_memory(&out)
+        .map(|i| i.to_rgba8())
+        .map_err(|_| "The picture of the desk could not be read.".into())
+}
+
+/// A picture of the whole desk with the grid on it, and the one line it
+/// becomes later ("looked at the screen: Firefox, Downloads").
+pub fn look(desk: &Desk, stop: &AtomicBool) -> Result<(Vec<u8>, String), String> {
+    let img = shot(desk, None, stop)?;
+    let size = desk.screen(stop)?;
+    let tree = desk.sway_json("get_tree", stop)?;
+    let node = nodes(&tree).find(|n| n["focused"] == true && n["pid"].is_i64());
+    let focused = node.map(window_of);
+    let rect = node.map(rect);
+    let summary = match &focused {
+        Some(w) => format!("looked at the screen: {}", named(w)),
+        None => "looked at the screen".into(),
+    };
+    *desk.last.lock().unwrap() = Some(Seen {
+        img: img.clone(),
+        focused,
+        size,
+        rect,
+        planned: None,
+    });
+    Ok((grid_png(img), summary))
+}
+
+/// The cells around `cell`, enlarged, with the finer grid.
+/// The block is in the desk's logical units, as `grim -g` and the virtual pointer take
+/// them, so a scaled screen still lines up; the picture's own pixels are only cut in
+/// proportion. shortcut: one screen at 0,0, as the nested sway has; add the output's
+/// offset if a desk ever has more.
+pub fn look_closer(desk: &Desk, cell_: &str, stop: &AtomicBool) -> Result<Vec<u8>, String> {
+    let c = cell(cell_).ok_or(NO_CELL)?;
+    let (x, y, w, h) = block(c, desk.screen(stop)?);
+    Ok(fine_png(shot(
+        desk,
+        Some(format!("{x},{y} {w}x{h}")),
+        stop,
+    )?))
+}
+
+/// The windows on the desk: apps and titles only.
+pub fn windows(desk: &Desk, stop: &AtomicBool) -> Result<Vec<Window>, String> {
+    Ok(parse_windows(&desk.sway_json("get_tree", stop)?))
+}
+
+fn parse_windows(tree: &Value) -> Vec<Window> {
+    nodes(tree)
+        .filter(|n| n["pid"].is_i64() && matches!(n["type"].as_str(), Some("con" | "floating_con")))
+        .map(window_of)
+        .collect()
+}
+
+/// Every node of a sway tree, in the tree's order.
+fn nodes(tree: &Value) -> impl Iterator<Item = &Value> {
+    let mut todo = vec![tree];
+    std::iter::from_fn(move || {
+        let n = todo.pop()?;
+        // children pushed last-first, so the walk keeps the tree's order
+        let kids = ["floating_nodes", "nodes"].map(|k| n[k].as_array().into_iter().flatten());
+        let [floating, tiled] = kids;
+        let mut kids: Vec<&Value> = tiled.chain(floating).collect();
+        kids.reverse();
+        todo.extend(kids);
+        Some(n)
+    })
+}
+
+fn window_of(n: &Value) -> Window {
+    let app = n["app_id"]
+        .as_str()
+        .or(n["window_properties"]["class"].as_str());
+    Window {
+        id: n["id"].as_i64().unwrap_or(0),
+        app: clean_name(app.unwrap_or("")),
+        title: clean_name(n["name"].as_str().unwrap_or("")),
+        focused: n["focused"] == true,
+    }
+}
+
+/// "app, title", or the title alone when the window names no app.
+fn named(w: &Window) -> String {
+    if w.app.is_empty() {
+        w.title.clone()
+    } else {
+        format!("{}, {}", w.app, w.title)
+    }
+}
+
+fn listed(ws: &[Window]) -> String {
+    if ws.is_empty() {
+        return "No windows are open.".into();
+    }
+    let line = |w: &Window| {
+        let f = if w.focused { " (has the focus)" } else { "" };
+        format!("[{}] {}{f}", w.id, named(w))
+    };
+    ws.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// `look()`: the whole desk with the grid. Never asks.
+pub struct Look(pub Arc<Desk>);
+/// `look_closer(cell)`: the cells around one cell, finer. Never asks.
+pub struct LookCloser(pub Arc<Desk>);
+/// `windows()`: the open windows, apps and titles. Never asks.
+pub struct Windows(pub Arc<Desk>);
+
+fn no_args() -> Value {
+    json!({"type": "object", "properties": {}})
+}
+
+impl Tool for Look {
+    fn name(&self) -> &'static str {
+        "look"
+    }
+    fn spec(&self) -> Value {
+        json!({"type": "function", "function": {
+            "name": self.name(),
+            "description": "Takes a picture of the screen with a grid on it: columns A to P, rows 1 to 9. Name a place by its cell, like F4.",
+            "parameters": no_args(),
+        }})
+    }
+    fn icon(&self) -> &'static str {
+        "eye"
+    }
+    fn says(&self, _: &Value) -> (String, String) {
+        (
+            "Looking at the private desk".into(),
+            "Looked at the screen".into(),
+        )
+    }
+    fn asks(&self, _: &Value) -> Option<Approval> {
+        None
+    }
+    fn limit(&self) -> Duration {
+        SHOT
+    }
+    fn acts(&self) -> bool {
+        false
+    }
+    fn run(&self, _: &Value, stop: &AtomicBool) -> Result<Answer, String> {
+        let (picture, short) = look(&self.0, stop)?;
+        let front = short
+            .strip_prefix("looked at the screen: ")
+            .map_or("No window has the focus.".into(), |f| {
+                format!("In front: {f}.")
+            });
+        Ok(Answer {
+            text: format!("The screen with a grid: columns A to P, rows 1 to 9. {front} For a small target, look_closer at its cell."),
+            short,
+            picture: Some(picture),
+        })
+    }
+}
+
+fn cell_arg(args: &Value) -> Option<(u32, u32)> {
+    cell(args["cell"].as_str().unwrap_or(""))
+}
+
+impl Tool for LookCloser {
+    fn name(&self) -> &'static str {
+        "look_closer"
+    }
+    fn spec(&self) -> Value {
+        json!({"type": "function", "function": {
+            "name": self.name(),
+            "description": "Shows one cell of the screen's grid and the cells around it, larger, split into a finer grid: columns a to d, rows 1 to 4.",
+            "parameters": {"type": "object", "properties": {
+                "cell": {"type": "string", "description": "A cell from the last look, like F4."},
+            }, "required": ["cell"]},
+        }})
+    }
+    fn icon(&self) -> &'static str {
+        "eye"
+    }
+    fn says(&self, args: &Value) -> (String, String) {
+        let c = cell_arg(args).map_or("?".into(), cell_name);
+        (
+            format!("Looking closer at {c}"),
+            format!("Looked closer at {c}"),
+        )
+    }
+    fn asks(&self, _: &Value) -> Option<Approval> {
+        None
+    }
+    fn limit(&self) -> Duration {
+        SHOT
+    }
+    fn acts(&self) -> bool {
+        false
+    }
+    fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
+        let c = cell_name(cell_arg(args).ok_or(NO_CELL)?);
+        let picture = look_closer(&self.0, &c, stop)?;
+        Ok(Answer {
+            text: format!("{c} and the cells around it, split into a finer grid: columns a to d, rows 1 to 4. Name a place by both, like {c} b2."),
+            short: format!("looked closer at {c}"),
+            picture: Some(picture),
+        })
+    }
+}
+
+impl Tool for Windows {
+    fn name(&self) -> &'static str {
+        "windows"
+    }
+    fn spec(&self) -> Value {
+        json!({"type": "function", "function": {
+            "name": self.name(),
+            "description": "Lists the open windows: app, title, and which one has the focus.",
+            "parameters": no_args(),
+        }})
+    }
+    fn icon(&self) -> &'static str {
+        "monitor"
+    }
+    fn says(&self, _: &Value) -> (String, String) {
+        ("Listing the windows".into(), "Listed the windows".into())
+    }
+    fn asks(&self, _: &Value) -> Option<Approval> {
+        None
+    }
+    fn limit(&self) -> Duration {
+        SHOT
+    }
+    fn acts(&self) -> bool {
+        false
+    }
+    fn run(&self, _: &Value, stop: &AtomicBool) -> Result<Answer, String> {
+        let ws = windows(&self.0, stop)?;
+        Ok(Answer {
+            text: listed(&ws),
+            short: format!("listed {} windows", ws.len()),
+            picture: None,
+        })
+    }
+}
+
+/// The time one action may take.
+pub const ACTION: Duration = Duration::from_secs(5);
+/// The most one `type` step types: each character is checked as it goes.
+pub const MOST_TYPED: usize = 100;
+const NO_PLACE: &str = "Name a place like F4, or F4 b2 after a closer look.";
+const LOOK_FIRST: &str = "Look at the screen first, then name a place on it.";
+const LOOK_AGAIN: &str = "The screen changed since the last look. Look again.";
+const NO_FRONT: &str = "No window is in front. List the windows, then focus one.";
+const NO_PASTE: &str =
+    "Wilco does not paste where it cannot tell whether the field is a password field.";
+
+/// The tools for a job on `desk`: looking, then acting, each action with the person's yes.
+pub fn tools(desk: Arc<Desk>) -> Vec<Box<dyn Tool>> {
+    vec![
+        Box::new(Look(desk.clone())),
+        Box::new(LookCloser(desk.clone())),
+        Box::new(Windows(desk.clone())),
+        Box::new(Focus(desk.clone())),
+        Box::new(Click(desk.clone())),
+        Box::new(Type {
+            desk: desk.clone(),
+            pinned: Mutex::new(None),
+        }),
+        Box::new(Keys {
+            desk: desk.clone(),
+            pinned: Mutex::new(None),
+        }),
+        Box::new(Scroll(desk)),
+    ]
+}
+
+/// The window in front now, with its app's process and where it is; asked within `SHOT`.
+fn front(desk: &Desk) -> Option<(Window, i64, [i64; 4])> {
+    let tree = desk
+        .sway_json_until("get_tree", &AtomicBool::new(false), Instant::now() + SHOT)
+        .ok()?;
+    let n = nodes(&tree).find(|n| n["focused"] == true && n["pid"].is_i64())?;
+    Some((window_of(n), n["pid"].as_i64()?, rect(n)))
+}
+
+/// Where window `id` is now.
+fn rect_now(desk: &Desk, id: i64, stop: &AtomicBool) -> Result<Option<[i64; 4]>, String> {
+    let tree = desk.sway_json("get_tree", stop)?;
+    let r = nodes(&tree).find(|n| n["id"] == id).map(rect);
+    Ok(r)
+}
+
+fn rect(n: &Value) -> [i64; 4] {
+    ["x", "y", "width", "height"].map(|k| n["rect"][k].as_i64().unwrap_or(0))
+}
+
+/// What the password guard says about the window in front and its focused field now.
+/// The guard's word: refused, or a note for the approval (none when it is a plain field).
+type Verdict = Result<Option<String>, String>;
+
+fn verdict_now(desk: &Desk) -> Option<(Window, Verdict, Option<Field>)> {
+    let (w, pid, _) = front(desk)?;
+    let field = desk.bus.as_deref().and_then(|bus| field(bus, pid));
+    let role = field.as_ref().map(|f| f.role.as_str());
+    let verdict = typing_refused(role, &w.title, &w.app);
+    Some((w, verdict, field))
+}
+
+/// A window as an approval names it: its title (else its app), with nothing hidden in it.
+fn title_or_desk(w: Option<&Window>) -> String {
+    w.map_or("the desk".into(), |w| {
+        clean_name(if w.title.is_empty() { &w.app } else { &w.title })
+    })
+}
+
+fn checked(stop: &AtomicBool) -> Result<(), String> {
+    if stop.load(Ordering::SeqCst) {
+        return Err(STOPPED.into());
+    }
+    Ok(())
+}
+
+/// Gives window `id` the focus; it must still be open.
+fn focus(desk: &Desk, id: i64, stop: &AtomicBool) -> Result<Window, String> {
+    let w = windows(desk, stop)?.into_iter().find(|w| w.id == id);
+    let w = w.ok_or("That window is not open any more. List the windows again.")?;
+    let mut cmd = desk.command("swaymsg");
+    cmd.arg("-s")
+        .arg(&desk.swaysock)
+        .arg(format!("[con_id={id}] focus"));
+    output(&mut cmd, stop)?;
+    Ok(w)
+}
+
+/// The window the person approved, in front again (focused when another came forward).
+fn pinned_front(desk: &Desk, pinned: Option<i64>, stop: &AtomicBool) -> Result<Window, String> {
+    checked(stop)?;
+    let id = pinned.ok_or("This step was not shown to you first, so it did not run.")?;
+    match front(desk) {
+        Some((w, _, _)) if w.id == id => Ok(w),
+        _ => focus(desk, id, stop),
+    }
+}
+
+/// The window of the last look, focused again, and the place on the screen as it is now.
+/// Refused when the screen or that window changed since the look: the place would be wrong.
+fn aim_now(desk: &Desk, target: &str, stop: &AtomicBool) -> Result<(u32, u32, (u32, u32)), String> {
+    let (front, size, was) = {
+        let last = desk.last.lock().unwrap();
+        let seen = last.as_ref().ok_or(LOOK_FIRST)?;
+        (seen.focused.clone(), seen.size, seen.rect)
+    };
+    checked(stop)?;
+    if let Some(w) = &front {
+        focus(desk, w.id, stop)?;
+        if rect_now(desk, w.id, stop)? != was {
+            return Err(LOOK_AGAIN.into());
+        }
+    }
+    let now = desk.screen(stop)?;
+    if now != size {
+        return Err(LOOK_AGAIN.into());
+    }
+    let (x, y) = aim(target, now).ok_or(NO_PLACE)?;
+    checked(stop)?;
+    Ok((x, y, now))
+}
+
+/// An approval at `target` on the last look, or none when there is no place to ask about.
+fn ask_at(desk: &Desk, target: &str, what: impl FnOnce(&str) -> String) -> Option<Approval> {
+    place(target)?;
+    let mut last = desk.last.lock().unwrap();
+    let seen = last.as_mut()?;
+    seen.planned = Some(target.into());
+    let what = what(&title_or_desk(seen.focused.as_ref()));
+    Some(act_approval(what, Some(seen), target))
+}
+
+/// Why a click or scroll at `target` cannot be asked about.
+fn why_not_at(desk: &Desk, target: &str) -> String {
+    if place(target).is_none() {
+        NO_PLACE.into()
+    } else if desk.last.lock().unwrap().is_none() {
+        LOOK_FIRST.into()
+    } else {
+        "This step could not be shown to you first, so it did not run.".into()
+    }
+}
+
+fn target_of(args: &Value) -> String {
+    args["cell"].as_str().unwrap_or("").trim().to_string()
+}
+
+fn text_arg(args: &Value, key: &str) -> String {
+    args[key].as_str().unwrap_or("").to_string()
+}
+
+/// `focus(window)`: brings a window to the front. Asks.
+pub struct Focus(pub Arc<Desk>);
+/// `click(cell, button)`: one click at a place of the last look. Asks, with the place shown.
+pub struct Click(pub Arc<Desk>);
+/// `type(text)`: types into the window in front. Asks, with the text; never into a password field.
+pub struct Type {
+    desk: Arc<Desk>,
+    /// The window the person said yes to typing in.
+    pinned: Mutex<Option<i64>>,
+}
+/// `keys(combo)`: presses a key, with modifiers. Asks; never in a password field.
+pub struct Keys {
+    desk: Arc<Desk>,
+    /// The window the person said yes to pressing keys in.
+    pinned: Mutex<Option<i64>>,
+}
+/// `scroll(cell, direction)`: scrolls at a place of the last look. Asks, with the place shown.
+pub struct Scroll(pub Arc<Desk>);
+
+const NO_MIDDLE: &str = "Wilco does not middle-click: it pastes into the field under the pointer.";
+
+fn button_of(args: &Value) -> Result<Button, String> {
+    match args["button"].as_str().unwrap_or("left") {
+        "left" => Ok(Button::Left),
+        "right" => Ok(Button::Right),
+        "middle" => Err(NO_MIDDLE.into()),
+        _ => Err("The button is left or right.".into()),
+    }
+}
+
+fn place_param() -> Value {
+    json!({"type": "string", "description": "A cell of the last look, like F4, or a finer cell after look_closer, like F4 b2."})
+}
+
+/// Plain text only: keys like Return and Tab go through `keys`, where the guard sees them.
+pub fn text_refused(text: &str) -> Result<(), String> {
+    if text.is_empty() {
+        return Err("There is nothing to type.".into());
+    }
+    if text.chars().any(char::is_control) {
+        return Err("Type plain text only. Press Return, Tab and other keys with keys.".into());
+    }
+    // what the card would not show: direction marks, zero-width and other format characters
+    if text.chars().any(crate::docs::invisible) {
+        return Err("Type plain text only, without hidden characters.".into());
+    }
+    if text.chars().count() > MOST_TYPED {
+        return Err(format!(
+            "Type at most {MOST_TYPED} characters at a time, then the rest in another step."
+        ));
+    }
+    Ok(())
+}
+
+/// A combination that pastes: what it pastes could be anything, a password too.
+fn pastes(k: &Combo) -> bool {
+    (k.key == "v" && k.mods.contains(&"ctrl")) || (k.key == "Insert" && k.mods.contains(&"shift"))
+}
+
+/// Whether `keys` may press `k` where the guard said `verdict`: nothing in a password
+/// field, and no paste where it cannot tell.
+fn keys_allowed(k: &Combo, verdict: &Result<Option<String>, String>) -> Result<(), String> {
+    match verdict {
+        Err(e) => Err(e.clone()),
+        Ok(Some(_)) if pastes(k) => Err(NO_PASTE.into()),
+        _ => Ok(()),
+    }
+}
+
+impl Tool for Focus {
+    fn name(&self) -> &'static str {
+        "focus"
+    }
+    fn spec(&self) -> Value {
+        json!({"type": "function", "function": {
+            "name": self.name(),
+            "description": "Brings a window to the front, by its number from windows().",
+            "parameters": {"type": "object", "properties": {
+                "window": {"type": "integer", "description": "The window's number, like 5."},
+            }, "required": ["window"]},
+        }})
+    }
+    fn icon(&self) -> &'static str {
+        "monitor"
+    }
+    fn says(&self, _: &Value) -> (String, String) {
+        ("Switching windows".into(), "Switched windows".into())
+    }
+    fn asks(&self, args: &Value) -> Option<Approval> {
+        let id = args["window"].as_i64()?;
+        let tree = self
+            .0
+            .sway_json_until("get_tree", &AtomicBool::new(false), Instant::now() + SHOT)
+            .ok()?;
+        let w = parse_windows(&tree).into_iter().find(|w| w.id == id)?;
+        Some(Approval {
+            what: format!("Switch to {}", title_or_desk(Some(&w))),
+            typed: None,
+            note: None,
+            picture: None,
+        })
+    }
+    fn why_not(&self, args: &Value) -> String {
+        match args["window"].as_i64() {
+            None => "Name a window by its number from windows().".into(),
+            Some(_) => "That window is not open. List the windows again.".into(),
+        }
+    }
+    fn limit(&self) -> Duration {
+        ACTION
+    }
+    fn acts(&self) -> bool {
+        true
+    }
+    fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
+        let id = args["window"]
+            .as_i64()
+            .ok_or("Name a window by its number from windows().")?;
+        checked(stop)?;
+        let w = focus(&self.0, id, stop)?;
+        let t = title_or_desk(Some(&w));
+        Ok(Answer {
+            text: format!("Switched to {t}. Look again to see it."),
+            short: format!("switched to {t}"),
+            picture: None,
+        })
+    }
+}
+
+impl Tool for Click {
+    fn name(&self) -> &'static str {
+        "click"
+    }
+    fn spec(&self) -> Value {
+        json!({"type": "function", "function": {
+            "name": self.name(),
+            "description": "Clicks once at a place on the screen of the last look.",
+            "parameters": {"type": "object", "properties": {
+                "cell": place_param(),
+                "button": {"type": "string", "enum": ["left", "right"], "description": "Left unless said otherwise."},
+            }, "required": ["cell"]},
+        }})
+    }
+    fn icon(&self) -> &'static str {
+        "monitor"
+    }
+    fn says(&self, args: &Value) -> (String, String) {
+        let t = target_of(args);
+        (format!("Clicking {t}"), format!("Clicked {t}"))
+    }
+    fn asks(&self, args: &Value) -> Option<Approval> {
+        let how = match button_of(args).ok()? {
+            Button::Left => "Click",
+            Button::Right => "Right-click",
+        };
+        let t = target_of(args);
+        ask_at(&self.0, &t, |front| format!("{how} {t} in {front}"))
+    }
+    fn said_no(&self) {
+        self.0.unplan();
+    }
+    fn why_not(&self, args: &Value) -> String {
+        match button_of(args) {
+            Err(e) => e,
+            Ok(_) => why_not_at(&self.0, &target_of(args)),
+        }
+    }
+    fn limit(&self) -> Duration {
+        ACTION
+    }
+    fn acts(&self) -> bool {
+        true
+    }
+    fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
+        let button = button_of(args)?;
+        let t = target_of(args);
+        place(&t).ok_or(NO_PLACE)?;
+        let (x, y, size) = aim_now(&self.0, &t, stop)?;
+        // a menu's Paste would bypass every check: nothing is left to paste
+        self.0.clear_clipboard("click", stop)?;
+        crate::pointer::connect(&self.0.display)?.click(x, y, size, button)?;
+        Ok(Answer {
+            text: format!("Clicked {t}. Look again to see what changed."),
+            short: format!("clicked {t}"),
+            picture: None,
+        })
+    }
+}
+
+impl Tool for Type {
+    fn name(&self) -> &'static str {
+        "type"
+    }
+    fn spec(&self) -> Value {
+        json!({"type": "function", "function": {
+            "name": self.name(),
+            "description": format!("Types plain text (at most {MOST_TYPED} characters) into the window in front, where its cursor is. Never into password fields. Press Return or Tab with keys."),
+            "parameters": {"type": "object", "properties": {
+                "text": {"type": "string", "description": "The text to type."},
+            }, "required": ["text"]},
+        }})
+    }
+    fn icon(&self) -> &'static str {
+        "monitor"
+    }
+    fn says(&self, _: &Value) -> (String, String) {
+        ("Typing".into(), "Typed".into())
+    }
+    fn asks(&self, args: &Value) -> Option<Approval> {
+        *self.pinned.lock().unwrap() = None;
+        self.desk.unplan();
+        let text = text_arg(args, "text");
+        text_refused(&text).ok()?;
+        let (front, verdict, _) = verdict_now(&self.desk)?;
+        let note = verdict.ok()?;
+        *self.pinned.lock().unwrap() = Some(front.id);
+        Some(Approval {
+            what: format!("Type in {}", title_or_desk(Some(&front))),
+            typed: Some(text),
+            note,
+            picture: None,
+        })
+    }
+    fn why_not(&self, args: &Value) -> String {
+        if let Err(e) = text_refused(&text_arg(args, "text")) {
+            return e;
+        }
+        match verdict_now(&self.desk) {
+            None => NO_FRONT.into(),
+            Some((_, Err(e), _)) => e,
+            Some(_) => "This step could not be shown to you first, so it did not run.".into(),
+        }
+    }
+    fn limit(&self) -> Duration {
+        ACTION
+    }
+    fn acts(&self) -> bool {
+        true
+    }
+    fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
+        let text = text_arg(args, "text");
+        text_refused(&text)?;
+        let pinned = self.pinned.lock().unwrap().take();
+        let w = pinned_front(&self.desk, pinned, stop)?;
+        // the field may have changed while the person read the approval
+        let (front, verdict, field) = verdict_now(&self.desk).ok_or(NO_FRONT)?;
+        verdict?;
+        if front.id != w.id {
+            return Err(MOVED.into());
+        }
+        let total = text.chars().count();
+        let moved = |i| {
+            format!("Stopped typing after {i} of {total} characters: the focus moved. Look again.")
+        };
+        // the field's text length and caret after the last character
+        let mut was = None;
+        self.desk.type_text(&text, |i| {
+            if i < total {
+                checked(stop)?;
+            }
+            // the window every 8 characters
+            if i % 8 == 0 && i > 0 && front_id(&self.desk) != Some(w.id) {
+                return Err(moved(i));
+            }
+            let Some(field) = &field else { return Ok(()) };
+            // keys and AT-SPI travel apart: the last character must show up in the field
+            // before the next is sent, else it went somewhere else
+            let end = Instant::now() + ARRIVES;
+            loop {
+                let (focused, now) = field.now().ok_or_else(|| moved(i))?;
+                let now = now.ok_or(NO_TEXT)?;
+                let arrived = i == 0 || was != Some(now);
+                if arrived {
+                    was = Some(now);
+                }
+                // the next character goes nowhere but the approved field
+                if !focused && (i < total || !arrived) {
+                    return Err(moved(i));
+                }
+                if arrived {
+                    return Ok(());
+                }
+                if Instant::now() >= end {
+                    return Err(format!(
+                        "Stopped typing: character {i} of {total} did not show up in the field. Look again."
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })?;
+        let t = title_or_desk(Some(&w));
+        Ok(Answer {
+            text: format!("Typed it into {t}."),
+            short: format!("typed into {t}"),
+            picture: None,
+        })
+    }
+}
+
+const MOVED: &str = "The focus moved before typing began. Look again.";
+const NO_TEXT: &str = "Wilco cannot see what arrives in this field, so it does not type there.";
+/// How long a typed character has to show up in the field.
+const ARRIVES: Duration = Duration::from_millis(300);
+
+fn front_id(desk: &Desk) -> Option<i64> {
+    front(desk).map(|(w, _, _)| w.id)
+}
+
+/// A combination `keys` may press: a character key is text unless Ctrl, Alt or Super is
+/// held, and text goes through `type`, past its checks.
+fn pressable(combo: &str) -> Result<Combo, String> {
+    let k = keys(combo)?;
+    let command = k.mods.iter().any(|m| matches!(*m, "ctrl" | "alt" | "logo"));
+    if k.key.chars().count() == 1 && !command {
+        return Err("Type text with type, not keys.".into());
+    }
+    Ok(k)
+}
+
+impl Tool for Keys {
+    fn name(&self) -> &'static str {
+        "keys"
+    }
+    fn spec(&self) -> Value {
+        json!({"type": "function", "function": {
+            "name": self.name(),
+            "description": "Presses a key, with modifiers if any, in the window in front.",
+            "parameters": {"type": "object", "properties": {
+                "keys": {"type": "string", "description": "Like ctrl+l, Return, shift+Tab or f5."},
+            }, "required": ["keys"]},
+        }})
+    }
+    fn icon(&self) -> &'static str {
+        "monitor"
+    }
+    fn says(&self, args: &Value) -> (String, String) {
+        let k = keys(&text_arg(args, "keys")).map_or("keys".into(), |k| k.said());
+        (format!("Pressing {k}"), format!("Pressed {k}"))
+    }
+    fn asks(&self, args: &Value) -> Option<Approval> {
+        *self.pinned.lock().unwrap() = None;
+        self.desk.unplan();
+        let k = pressable(&text_arg(args, "keys")).ok()?;
+        let (front, verdict, _) = verdict_now(&self.desk)?;
+        keys_allowed(&k, &verdict).ok()?;
+        *self.pinned.lock().unwrap() = Some(front.id);
+        Some(Approval {
+            what: format!("Press {}", k.said()),
+            typed: None,
+            note: None,
+            picture: None,
+        })
+    }
+    fn why_not(&self, args: &Value) -> String {
+        let k = match pressable(&text_arg(args, "keys")) {
+            Ok(k) => k,
+            Err(e) => return e,
+        };
+        match verdict_now(&self.desk) {
+            None => NO_FRONT.into(),
+            Some((_, v, _)) => keys_allowed(&k, &v).err().unwrap_or_else(|| {
+                "This step could not be shown to you first, so it did not run.".into()
+            }),
+        }
+    }
+    fn limit(&self) -> Duration {
+        ACTION
+    }
+    fn acts(&self) -> bool {
+        true
+    }
+    fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
+        let k = pressable(&text_arg(args, "keys"))?;
+        let pinned = self.pinned.lock().unwrap().take();
+        pinned_front(&self.desk, pinned, stop)?;
+        let (_, verdict, _) = verdict_now(&self.desk).ok_or(NO_FRONT)?;
+        keys_allowed(&k, &verdict)?;
+        // shift+F10 and arrows can reach a menu's Paste where AT-SPI cannot tell the field;
+        // a paste key itself is guarded above and keeps what it pastes
+        if !pastes(&k) {
+            self.desk.clear_clipboard("press the keys", stop)?;
+        }
+        checked(stop)?;
+        let mut cmd = self.desk.command("wtype");
+        cmd.args(k.args());
+        output(&mut cmd, stop)?;
+        Ok(Answer {
+            text: format!("Pressed {}.", k.said()),
+            short: format!("pressed {}", k.said()),
+            picture: None,
+        })
+    }
+}
+
+fn down_of(args: &Value) -> Option<bool> {
+    match args["direction"].as_str()? {
+        "down" => Some(true),
+        "up" => Some(false),
+        _ => None,
+    }
+}
+
+impl Tool for Scroll {
+    fn name(&self) -> &'static str {
+        "scroll"
+    }
+    fn spec(&self) -> Value {
+        json!({"type": "function", "function": {
+            "name": self.name(),
+            "description": "Scrolls up or down at a place on the screen of the last look.",
+            "parameters": {"type": "object", "properties": {
+                "cell": place_param(),
+                "direction": {"type": "string", "enum": ["up", "down"]},
+            }, "required": ["cell", "direction"]},
+        }})
+    }
+    fn icon(&self) -> &'static str {
+        "monitor"
+    }
+    fn says(&self, args: &Value) -> (String, String) {
+        let t = target_of(args);
+        (format!("Scrolling at {t}"), format!("Scrolled at {t}"))
+    }
+    fn asks(&self, args: &Value) -> Option<Approval> {
+        let way = if down_of(args)? { "down" } else { "up" };
+        let t = target_of(args);
+        ask_at(&self.0, &t, |front| {
+            format!("Scroll {way} at {t} in {front}")
+        })
+    }
+    fn said_no(&self) {
+        self.0.unplan();
+    }
+    fn why_not(&self, args: &Value) -> String {
+        match down_of(args) {
+            None => "The direction is up or down.".into(),
+            Some(_) => why_not_at(&self.0, &target_of(args)),
+        }
+    }
+    fn limit(&self) -> Duration {
+        ACTION
+    }
+    fn acts(&self) -> bool {
+        true
+    }
+    fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
+        let down = down_of(args).ok_or("The direction is up or down.")?;
+        let t = target_of(args);
+        place(&t).ok_or(NO_PLACE)?;
+        let (x, y, size) = aim_now(&self.0, &t, stop)?;
+        crate::pointer::connect(&self.0.display)?.scroll(x, y, size, down)?;
+        Ok(Answer {
+            text: format!("Scrolled at {t}. Look again to see what changed."),
+            short: format!("scrolled at {t}"),
+            picture: None,
+        })
+    }
+}
+
+const NO_PASSWORDS: &str = "Wilco does not type into password fields.";
+const CANNOT_TELL: &str = "Wilco cannot tell whether this is a password field";
+/// Words in a window's title or app that mean it asks for a secret.
+const SECRET_WINDOWS: [&str; 10] = [
+    "login",
+    "sign in",
+    "password",
+    "passphrase",
+    "sudo",
+    "polkit",
+    "pinentry",
+    "1password",
+    "bitwarden",
+    "keepassxc",
+];
+/// Whole words that mean a lock screen; "Clock" or "Blocklist" are not one.
+const LOCK_WORDS: [&str; 7] = [
+    "lock",
+    "locked",
+    "lockscreen",
+    "swaylock",
+    "hyprlock",
+    "gtklock",
+    "i3lock",
+];
+
+/// Why Wilco will not type here: `Err` for a password field (by its AT-SPI role, or the
+/// window's title or app), `Ok(Some(note))` when it cannot tell, `Ok(None)` when it is not one.
+pub fn typing_refused(
+    role: Option<&str>,
+    title: &str,
+    app: &str,
+) -> Result<Option<String>, String> {
+    let secret = |s: &str| {
+        let s = s.to_lowercase();
+        SECRET_WINDOWS.iter().any(|w| s.contains(w))
+            || s.split(|c: char| !c.is_alphanumeric())
+                .any(|w| LOCK_WORDS.contains(&w))
+    };
+    if role == Some("password text") || secret(title) || secret(app) {
+        return Err(NO_PASSWORDS.into());
+    }
+    Ok(role.is_none().then(|| CANNOT_TELL.into()))
+}
+
+/// A key combination for wtype: modifiers (wtype's names) and the key (an xkb name).
+#[derive(Debug, PartialEq)]
+pub struct Combo {
+    pub mods: Vec<&'static str>,
+    pub key: String,
+}
+
+/// Named keys as the model may write them (lower case), and their xkb names.
+const NAMED_KEYS: [(&str, &str); 20] = [
+    ("return", "Return"),
+    ("enter", "Return"),
+    ("tab", "Tab"),
+    ("escape", "Escape"),
+    ("esc", "Escape"),
+    ("backspace", "BackSpace"),
+    ("delete", "Delete"),
+    ("del", "Delete"),
+    ("insert", "Insert"),
+    ("space", "space"),
+    ("home", "Home"),
+    ("end", "End"),
+    ("pageup", "Page_Up"),
+    ("page_up", "Page_Up"),
+    ("pagedown", "Page_Down"),
+    ("page_down", "Page_Down"),
+    ("up", "Up"),
+    ("down", "Down"),
+    ("left", "Left"),
+    ("right", "Right"),
+];
+
+/// "ctrl+shift+t", "Return", "f5".
+pub fn keys(combo: &str) -> Result<Combo, String> {
+    let bad = || {
+        format!(
+            "Wilco does not know the keys \"{}\". Name them like ctrl+l, Return or f5.",
+            combo.trim()
+        )
+    };
+    let parts: Vec<String> = combo.split('+').map(|p| p.trim().to_lowercase()).collect();
+    let (key, mods) = parts.split_last().ok_or_else(bad)?;
+    let mods = mods
+        .iter()
+        .map(|m| match m.as_str() {
+            "ctrl" | "control" => Some("ctrl"),
+            "shift" => Some("shift"),
+            "alt" => Some("alt"),
+            "altgr" => Some("altgr"),
+            "super" | "logo" | "win" | "meta" => Some("logo"),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(bad)?;
+    let mut ch = key.chars();
+    let key = match (ch.next(), ch.next()) {
+        (Some(c), None) if c.is_ascii_alphanumeric() => c.to_string(),
+        _ => match key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
+            Some(n @ 1..=12) => format!("F{n}"),
+            _ => NAMED_KEYS
+                .iter()
+                .find(|(n, _)| n == key)
+                .map(|(_, x)| x.to_string())
+                .ok_or_else(bad)?,
+        },
+    };
+    Ok(Combo { mods, key })
+}
+
+impl Combo {
+    /// As the person reads it: "Ctrl Shift T".
+    pub fn said(&self) -> String {
+        let mods = self.mods.iter().map(|m| match *m {
+            "ctrl" => "Ctrl",
+            "shift" => "Shift",
+            "alt" => "Alt",
+            "altgr" => "AltGr",
+            _ => "Super",
+        });
+        let key = self.key.to_uppercase();
+        let key = if self.key.len() == 1 {
+            key
+        } else {
+            self.key.replace('_', " ")
+        };
+        mods.map(String::from)
+            .chain([key])
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// wtype's arguments: press the modifiers, type the key, let the modifiers go.
+    fn args(&self) -> Vec<String> {
+        let mut a: Vec<String> = vec!["-s".into(), "200".into()]; // a new keyboard loses its first key
+        for m in &self.mods {
+            a.extend(["-M".into(), m.to_string()]);
+        }
+        a.extend(["-k".into(), self.key.clone()]);
+        for m in self.mods.iter().rev() {
+            a.extend(["-m".into(), m.to_string()]);
+        }
+        a
+    }
+}
+
+/// The last look: the screen as grim gave it, and the window that had the focus.
+pub struct Seen {
+    pub img: RgbaImage,
+    pub focused: Option<Window>,
+    /// The screen's logical size then, and where the focused window was.
+    pub size: (u32, u32),
+    pub rect: Option<[i64; 4]>,
+    /// The place the newest approval asks to act on, for the tray.
+    pub planned: Option<String>,
+}
+
+/// Where "F4" or "F4 b2" is: the cell, and the finer cell inside its block.
+/// A cell, or a finer cell: (column, row) counted from 0.
+type Spot = (u32, u32);
+
+fn place(target: &str) -> Option<(Spot, Option<Spot>)> {
+    let mut it = target.split_whitespace();
+    let c = cell(it.next()?)?;
+    let fine = match it.next() {
+        Some(f) => Some(fine_cell(f)?),
+        None => None,
+    };
+    it.next().is_none().then_some((c, fine))
+}
+
+/// "b2" → (1, 1): column a–d and row 1–4, counted from 0.
+fn fine_cell(fine: &str) -> Option<(u32, u32)> {
+    let mut ch = fine.chars();
+    let (col, row) = (ch.next()?.to_ascii_lowercase(), ch.next()?);
+    if ch.next().is_some() {
+        return None;
+    }
+    let i = FINE.iter().position(|&f| f == col)? as u32;
+    let j = row.to_digit(10).filter(|j| (1..=4).contains(j))? - 1;
+    Some((i, j))
+}
+
+/// (x, y, width, height) of the place on a screen of `size`.
+fn place_rect(
+    (c, r): (u32, u32),
+    fine: Option<(u32, u32)>,
+    (w, h): (u32, u32),
+) -> (u32, u32, u32, u32) {
+    let Some((i, j)) = fine else {
+        let (x0, y0) = (c * w / COLS, r * h / ROWS);
+        return (x0, y0, (c + 1) * w / COLS - x0, (r + 1) * h / ROWS - y0);
+    };
+    let (bx, by, bw, bh) = block((c, r), (w, h));
+    let (x0, y0) = (bx + i * bw / 4, by + j * bh / 4);
+    (
+        x0,
+        y0,
+        bx + (i + 1) * bw / 4 - x0,
+        by + (j + 1) * bh / 4 - y0,
+    )
+}
+
+/// The middle of the place, on a desk of `size` in its own units.
+fn aim(target: &str, size: (u32, u32)) -> Option<(u32, u32)> {
+    let (c, _) = place(target)?;
+    match target.split_whitespace().nth(1) {
+        Some(f) => fine_centre(c, f, size),
+        None => Some(centre(c, size)),
+    }
+}
+
+/// The cells around the place, from the screen as it was seen, the place outlined in red.
+fn crop(img: &RgbaImage, target: &str) -> Option<Vec<u8>> {
+    let (c, fine) = place(target)?;
+    let size = img.dimensions();
+    let (bx, by, bw, bh) = block(c, size);
+    let (x, y, w, h) = place_rect(c, fine, size);
+    let mut out = imageops::crop_imm(img, bx, by, bw, bh).to_image();
+    outline(&mut out, (x - bx, y - by, w, h));
+    Some(png(&out))
+}
+
+/// The approval for a click or a scroll at `target` ("F4" or "F4 b2"): the last screenshot
+/// cropped to the cells around it, the place outlined in red.
+fn act_approval(what: String, seen: Option<&Seen>, target: &str) -> Approval {
+    Approval {
+        what,
+        typed: None,
+        note: None,
+        picture: seen.and_then(|s| crop(&s.img, target)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_refused_by_role_and_by_title() {
+        let no = Err("Wilco does not type into password fields.".to_string());
+        assert_eq!(
+            typing_refused(Some("password text"), "Fields", "python3"),
+            no
+        );
+        assert_eq!(
+            typing_refused(Some("text"), "Sign In - Linia", "firefox"),
+            no
+        );
+        assert_eq!(
+            typing_refused(Some("text"), "Notes", "org.keepassxc.KeePassXC"),
+            no
+        );
+        for t in [
+            "Login",
+            "PASSWORD",
+            "Enter passphrase",
+            "sudo",
+            "Polkit",
+            "pinentry",
+            "1Password",
+            "Bitwarden",
+            "Screen lock",
+        ] {
+            assert_eq!(typing_refused(Some("text"), t, ""), no, "{t}");
+        }
+        assert_eq!(
+            typing_refused(Some("text"), "Notes", "org.linia.Notes"),
+            Ok(None)
+        );
+        assert_eq!(
+            typing_refused(Some("entry"), "lease-2026.pdf", "firefox"),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn lock_is_a_whole_word() {
+        let no = Err("Wilco does not type into password fields.".to_string());
+        for t in [
+            "Lock",
+            "Screen lock",
+            "lock screen",
+            "Session locked",
+            "swaylock",
+        ] {
+            assert_eq!(typing_refused(Some("text"), t, ""), no, "{t}");
+        }
+        for t in [
+            "Clock",
+            "Blocklist",
+            "Blocks",
+            "Padlock tutorial",
+            "Unlocked notes",
+        ] {
+            assert_eq!(typing_refused(Some("text"), t, ""), Ok(None), "{t}");
+        }
+    }
+
+    #[test]
+    fn approval_lines_and_typed_text_carry_no_hidden_characters() {
+        let w = Window {
+            id: 1,
+            title: "Notes\u{202E}txt.exe\n".into(),
+            app: "org.linia.Notes".into(),
+            focused: true,
+        };
+        assert_eq!(title_or_desk(Some(&w)), "Notestxt.exe");
+        for bad in [
+            "abc\u{202E}def",
+            "a\u{2066}b",
+            "zero\u{200B}width",
+            "x\u{FEFF}",
+        ] {
+            assert!(text_refused(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(text_refused("Bună ziua, Linia"), Ok(()));
+    }
+
+    #[test]
+    fn unknown_role_asks_with_a_note() {
+        assert_eq!(
+            typing_refused(None, "Notes", "org.linia.Notes"),
+            Ok(Some(
+                "Wilco cannot tell whether this is a password field".into()
+            ))
+        );
+        // the title still refuses without a role
+        assert!(typing_refused(None, "Sign in", "").is_err());
+    }
+
+    #[test]
+    fn keys_parse() {
+        let k = keys("ctrl+shift+t").unwrap();
+        assert_eq!(
+            k,
+            Combo {
+                mods: vec!["ctrl", "shift"],
+                key: "t".into()
+            }
+        );
+        assert_eq!(k.said(), "Ctrl Shift T");
+        let k = keys("Return").unwrap();
+        assert_eq!(
+            k,
+            Combo {
+                mods: vec![],
+                key: "Return".into()
+            }
+        );
+        assert_eq!(k.said(), "Return");
+        assert_eq!(keys("f5").unwrap().key, "F5");
+        assert_eq!(keys("Ctrl + L").unwrap().said(), "Ctrl L");
+        assert_eq!(keys("alt+F4").unwrap().mods, vec!["alt"]);
+        assert_eq!(
+            keys("super+enter").unwrap(),
+            Combo {
+                mods: vec!["logo"],
+                key: "Return".into()
+            }
+        );
+        assert_eq!(keys("escape").unwrap().key, "Escape");
+        assert_eq!(keys("pagedown").unwrap().key, "Page_Down");
+        // a letter is text: it goes through type and its password guard
+        assert!(pressable("a").is_err() && pressable("shift+a").is_err());
+        assert!(pressable("ctrl+a").is_ok() && pressable("Return").is_ok());
+        for bad in [
+            "",
+            "ctrl+",
+            "ctrl",
+            "ctrl+banana",
+            "f13",
+            "a+b",
+            "ctrl+shift",
+        ] {
+            assert!(keys(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn type_takes_plain_text_only() {
+        assert_eq!(text_refused("hello, Linia"), Ok(()));
+        for bad in ["linia\thunter2", "a\nb", "a\rb", "\u{1b}[A", ""] {
+            assert!(text_refused(bad).is_err(), "{bad:?}");
+        }
+        assert!(text_refused(&"x".repeat(MOST_TYPED)).is_ok());
+        assert!(text_refused(&"x".repeat(MOST_TYPED + 1)).is_err());
+    }
+
+    #[test]
+    fn keys_never_type_text_or_paste_blind() {
+        // a letter is text unless ctrl, alt or super is held
+        for text in ["a", "shift+a", "altgr+q", "7"] {
+            assert!(pressable(text).is_err(), "{text}");
+        }
+        for not in ["ctrl+a", "alt+f", "super+a", "Return", "f5"] {
+            assert!(pressable(not).is_ok(), "{not}");
+        }
+        let fine: Result<Option<String>, String> = Ok(None);
+        let unsure: Result<Option<String>, String> = Ok(Some(CANNOT_TELL.into()));
+        let secret: Result<Option<String>, String> = Err(NO_PASSWORDS.into());
+        let k = |c: &str| pressable(c).unwrap();
+        for paste in ["ctrl+v", "ctrl+shift+v", "shift+Insert", "Ctrl+V"] {
+            assert!(pastes(&k(paste)), "{paste}");
+            assert_eq!(keys_allowed(&k(paste), &fine), Ok(()));
+            assert!(keys_allowed(&k(paste), &unsure).is_err(), "{paste}");
+            assert!(keys_allowed(&k(paste), &secret).is_err(), "{paste}");
+        }
+        assert!(!pastes(&k("ctrl+c")));
+        assert_eq!(keys_allowed(&k("ctrl+c"), &unsure), Ok(()));
+        // no key at all goes to a password field
+        assert!(keys_allowed(&k("Return"), &secret).is_err());
+    }
+
+    #[test]
+    fn middle_click_is_never_made() {
+        // it pastes into the field under the pointer, focused or not
+        assert_eq!(
+            button_of(&json!({"button": "middle"})),
+            Err(NO_MIDDLE.into())
+        );
+        assert_eq!(button_of(&json!({})), Ok(Button::Left));
+        assert_eq!(button_of(&json!({"button": "right"})), Ok(Button::Right));
+        assert!(button_of(&json!({"button": "side"})).is_err());
+    }
+
+    #[test]
+    fn the_desk_needs_its_programs() {
+        let all = |_: &str| true;
+        assert_eq!(missing(true, true, all), None);
+        assert_eq!(missing(false, true, all), Some(NEEDS_DESKTOP));
+        assert_eq!(missing(true, false, all), Some(NEEDS_DESKTOP));
+        for bin in ["sway", "grim", "wtype"] {
+            assert_eq!(missing(true, true, |b| b != bin), Some(NEEDS_BINS), "{bin}");
+        }
+        assert_eq!(missing(true, true, |b| b != "wl-copy"), Some(NEEDS_CLIP));
+    }
+
+    #[test]
+    fn the_tray_sees_the_grid_and_the_planned_cell() {
+        let mut seen = Seen {
+            img: RgbaImage::from_pixel(1280, 800, Rgba([255, 255, 255, 255])),
+            focused: None,
+            size: (1280, 800),
+            rect: None,
+            planned: None,
+        };
+        let pic = |s: &Seen| {
+            image::load_from_memory(&seen_png(s.img.clone(), s.planned.as_deref()))
+                .unwrap()
+                .to_rgba8()
+        };
+        let (cw, ch) = (1280 / 16, 800 / 9);
+        let img = pic(&seen);
+        assert_eq!(img.dimensions(), (1280, 800));
+        assert_eq!(img.get_pixel(cw, 400).0, LINE, "the grid");
+        assert_eq!(
+            img.get_pixel(5 * cw + 1, 3 * ch + ch / 2).0,
+            [255; 4],
+            "nothing planned"
+        );
+        seen.planned = Some("F4".into());
+        let img = pic(&seen);
+        assert_eq!(
+            img.get_pixel(5 * cw + 1, 3 * ch + ch / 2).0,
+            RED,
+            "F4 outlined"
+        );
+        assert_eq!(img.get_pixel(5 * cw + cw / 2, 3 * ch + ch / 2).0, [255; 4]);
+    }
+
+    #[test]
+    fn click_approval_has_the_cell_crop() {
+        let seen = Seen {
+            img: RgbaImage::from_pixel(1280, 800, Rgba([255, 255, 255, 255])),
+            focused: None,
+            size: (1280, 800),
+            rect: None,
+            planned: None,
+        };
+        let a = act_approval("Click F4 in Notes".into(), Some(&seen), "F4");
+        assert_eq!(a.what, "Click F4 in Notes");
+        let img = image::load_from_memory(&a.picture.unwrap())
+            .unwrap()
+            .to_rgba8();
+        // the 3×3 cells around F4: E3 to G5
+        assert_eq!(img.dimensions(), (3 * 1280 / 16, 5 * 800 / 9 - 2 * 800 / 9));
+        let (cw, ch) = (1280 / 16, 800 / 9);
+        assert_eq!(img.get_pixel(cw, ch + 5).0, RED, "F4's left edge");
+        assert_eq!(
+            img.get_pixel(cw + cw / 2, ch + ch / 2).0,
+            [255; 4],
+            "its middle stays"
+        );
+        assert_eq!(img.get_pixel(5, 5).0, [255; 4], "a cell beside it");
+        // a finer place is outlined smaller, inside the cell's block
+        let a = act_approval("Click F4 b2".into(), Some(&seen), "F4 b2");
+        let img = image::load_from_memory(&a.picture.unwrap())
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(img.get_pixel(img.width() / 4, img.height() / 4 + 3).0, RED);
+        // no look yet: it still asks, without a picture
+        assert!(act_approval("Click F4".into(), None, "F4")
+            .picture
+            .is_none());
+    }
+
+    #[test]
+    fn cell_names_parse_and_reject() {
+        assert_eq!(cell("F4"), Some((5, 3)));
+        assert_eq!(cell("f4"), Some((5, 3)));
+        assert_eq!(cell(" A1 "), Some((0, 0)));
+        assert_eq!(cell("P9"), Some((15, 8)));
+        for bad in ["Q1", "A10", "", "A0", "4F", "F", "FF4", "Ä1"] {
+            assert_eq!(cell(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn centres_land_inside_their_cell() {
+        for size @ (w, h) in [(1280, 800), (2560, 1440), (1366, 768)] {
+            for c in 0..COLS {
+                for r in 0..ROWS {
+                    let (x, y) = centre((c, r), size);
+                    assert!(
+                        c * w / COLS < x && x < (c + 1) * w / COLS,
+                        "{c},{r} at {size:?}"
+                    );
+                    assert!(
+                        r * h / ROWS < y && y < (r + 1) * h / ROWS,
+                        "{c},{r} at {size:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fine_cells_cover_the_block() {
+        let size = (1280, 800);
+        for c in [(0, 0), (5, 3), (15, 8), (15, 0)] {
+            let (x0, y0, w, h) = block(c, size);
+            // always three cells by three, inside the desk
+            assert!(
+                w.abs_diff(3 * 1280 / 16) <= 1 && h.abs_diff(3 * 800 / 9) <= 1,
+                "{c:?}"
+            );
+            assert!(x0 + w <= 1280 && y0 + h <= 800, "{c:?}");
+            let mut seen = vec![];
+            for (i, f) in ['a', 'b', 'c', 'd'].iter().enumerate() {
+                for j in 1..=4u32 {
+                    let (x, y) = fine_centre(c, &format!("{f}{j}"), size).unwrap();
+                    // the fine cell (i, j-1) of a 4×4 split of the block holds its centre
+                    let (i, j) = (i as u32, j - 1);
+                    assert!(
+                        x0 + i * w / 4 < x && x < x0 + (i + 1) * w / 4,
+                        "{c:?} {f}{j}"
+                    );
+                    assert!(
+                        y0 + j * h / 4 < y && y < y0 + (j + 1) * h / 4,
+                        "{c:?} {f}{j}"
+                    );
+                    seen.push((x, y));
+                }
+            }
+            seen.dedup();
+            assert_eq!(seen.len(), 16);
+        }
+        // the block holds the cell itself
+        let (x, y) = centre((5, 3), size);
+        let (x0, y0, w, h) = block((5, 3), size);
+        assert!(x0 < x && x < x0 + w && y0 < y && y < y0 + h);
+        assert_eq!(
+            fine_centre((5, 3), "B2", size),
+            fine_centre((5, 3), "b2", size)
+        );
+        for bad in ["e1", "a5", "a0", "", "a", "a12"] {
+            assert_eq!(fine_centre((5, 3), bad, size), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn grid_png_is_at_most_1280_wide_with_labels() {
+        let blank = RgbaImage::from_pixel(2560, 1440, image::Rgba([255, 255, 255, 255]));
+        let png = grid_png(blank);
+        let img = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(img.dimensions(), (1280, 720));
+        // cell B1's label box: dark, with a light glyph pixel (B's top-left)
+        let x0 = 1280 / COLS;
+        let px = |x, y| img.get_pixel(x, y).0;
+        let (bx, by) = (x0 + 1 + LABEL_PAD, 1 + LABEL_PAD);
+        assert_eq!(px(bx, by), [255, 255, 255, 255], "B's first stroke");
+        assert_eq!(px(bx - 1, by), BOX, "the box around it");
+        // a line between A and B, white far from any line
+        assert_eq!(px(x0, 300), LINE);
+        assert_eq!(px(x0 + 40, 300), [255, 255, 255, 255]);
+        // a small desk is not enlarged
+        let small = grid_png(RgbaImage::new(800, 600));
+        let img = image::load_from_memory(&small).unwrap();
+        assert_eq!((img.width(), img.height()), (800, 600));
+    }
+
+    #[test]
+    fn the_desk_never_takes_the_persons_runtime_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let person = t.path().join("person");
+        std::fs::create_dir(&person).unwrap();
+        let host = person.join("wayland-1");
+        let claim = |p: &Path| claim_folder(p, &host);
+        assert!(claim(&person).is_err(), "the person's own folder");
+        assert!(claim(t.path()).is_err(), "a folder holding it");
+        assert!(
+            claim(&person.join("x/..")).is_err(),
+            "the same folder by .."
+        );
+        assert!(claim(&person.join("desk")).is_err(), "a folder right in it");
+        assert!(claim(Path::new("relative/desk")).is_err());
+        std::os::unix::fs::symlink(&person, t.path().join("link")).unwrap();
+        assert!(claim(&t.path().join("link")).is_err(), "a link to it");
+        std::fs::create_dir(t.path().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(t.path().join("elsewhere"), t.path().join("other")).unwrap();
+        assert!(claim(&t.path().join("other")).is_err(), "any link");
+        let ok = claim(&person.join("wilco/desk")).unwrap();
+        assert_eq!(ok, person.canonicalize().unwrap().join("wilco/desk"));
+        let mode = std::fs::metadata(&ok).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn attach_never_aims_at_the_persons_desktop() {
+        let host = Path::new("/run/user/1000/wayland-1");
+        let sock = Path::new("/run/user/1000/sway-ipc.1000.42.sock");
+        let desk = Path::new("/run/user/1000/wilco/desk/wayland-1");
+        let desk_sock = Path::new("/run/user/1000/wilco/desk/sway-ipc.1000.43.sock");
+        // on a desktop (Hyprland or sway), its own socket is refused
+        assert!(not_the_persons(host, desk_sock, Some(host), true, None).is_err());
+        assert!(not_the_persons(desk, desk_sock, Some(host), true, None).is_ok());
+        // the person's sway IPC socket is refused
+        assert!(not_the_persons(desk, sock, Some(host), true, Some(sock)).is_err());
+        assert!(not_the_persons(desk, desk_sock, Some(host), true, Some(sock)).is_ok());
+        // no desktop around (the checks' own desk): the display may be the host's
+        assert!(not_the_persons(host, desk_sock, Some(host), false, None).is_ok());
+    }
+
+    #[test]
+    fn only_dead_sockets_are_cleared() {
+        use std::os::fd::AsRawFd;
+        let t = tempfile::tempdir().unwrap();
+        for n in [
+            "wayland-1",
+            "wayland-1.lock",
+            "wayland-2",
+            "wayland-2.lock",
+            "wayland-3",
+        ] {
+            std::fs::write(t.path().join(n), "").unwrap();
+        }
+        // wayland-1 belongs to a live desk: it holds its lock
+        let live = std::fs::File::open(t.path().join("wayland-1.lock")).unwrap();
+        assert_eq!(
+            unsafe { libc::flock(live.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        clear_stale(t.path());
+        let left: std::collections::BTreeSet<String> = std::fs::read_dir(t.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(
+            left,
+            ["wayland-1", "wayland-1.lock"].map(String::from).into()
+        );
+        drop(live);
+    }
+
+    #[test]
+    fn stop_kills_a_running_command_at_once() {
+        let t = tempfile::tempdir().unwrap();
+        let pid_file = t.path().join("pid");
+        let stop = Arc::new(AtomicBool::new(false));
+        let raise = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            raise.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg(format!("echo $$ > {}; exec sleep 10", pid_file.display()));
+        assert_eq!(output(&mut cmd, &stop), Err(STOPPED.to_string()));
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "{:?}",
+            started.elapsed()
+        );
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(
+            !Path::new(&format!("/proc/{}", pid.trim())).exists(),
+            "the child is gone"
+        );
+    }
+
+    #[test]
+    fn a_failed_command_says_what_went_wrong() {
+        let mut cmd = Command::new("sh");
+        let long = "x".repeat(2000);
+        cmd.arg("-c").arg(format!(
+            "echo '{long}' >&2; printf 'no screen\\033[31m here\\n' >&2; exit 3"
+        ));
+        let e = output(&mut cmd, &AtomicBool::new(false)).unwrap_err();
+        assert!(
+            e.starts_with("sh stopped with an error on the desk: "),
+            "{e}"
+        );
+        assert!(e.ends_with("no screen [31m here"), "{e}");
+        assert!(e.len() < 500, "{}", e.len());
+    }
+
+    #[test]
+    fn windows_are_listed_like_looks_summary() {
+        let w = |id, app: &str, title: &str, focused| Window {
+            id,
+            app: app.into(),
+            title: title.into(),
+            focused,
+        };
+        assert_eq!(
+            listed(&[
+                w(5, "org.linia.Notes", "lease-2026.pdf", true),
+                w(8, "", "linia.ro", false)
+            ]),
+            "[5] org.linia.Notes, lease-2026.pdf (has the focus)\n[8] linia.ro"
+        );
+        assert_eq!(listed(&[]), "No windows are open.");
+    }
+
+    #[test]
+    fn windows_parse_from_a_saved_sway_tree() {
+        let tree: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/desk/sway-tree.json"
+        )))
+        .unwrap();
+        let w = |id, app: &str, title: &str, focused| Window {
+            id,
+            app: app.into(),
+            title: title.into(),
+            focused,
+        };
+        assert_eq!(
+            parse_windows(&tree),
+            vec![
+                w(
+                    5,
+                    "org.linia.Notes",
+                    "lease-2026.pdf \u{2014} Linia Notes",
+                    true
+                ),
+                w(7, "org.linia.Files", "Downloads", false),
+                w(8, "firefox", "linia.ro \u{2014} Mozilla Firefox", false),
+            ]
+        );
+    }
+}

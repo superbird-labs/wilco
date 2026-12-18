@@ -8,6 +8,8 @@ for e in "$REAL_DATA"/engines/*/; do
   [ -d "$e" ] && ln -s "$e" "$T/data/wilco/engines/$(basename "$e")"
 done
 export XDG_DATA_HOME="$T/data"
+# marks this data folder as a check's own: only here may the computer check approve its steps
+: > "$T/data/wilco/private-check"
 # pictures drawn by a check go to $T/pictures, never the real Pictures folder:
 # the app finds Pictures through $XDG_CONFIG_HOME/user-dirs.dirs, which the checks keep in $T
 case "${XDG_CONFIG_HOME:-}" in

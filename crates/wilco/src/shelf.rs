@@ -18,7 +18,7 @@ pub struct Shelf {
     routes: Mutex<Arc<RwLock<Routes>>>,
     /// (largest graphics card memory, computer memory, models folder)
     room: Mutex<(u64, u64, std::path::PathBuf)>,
-    local: Mutex<Vec<LocalModel>>,
+    pub(crate) local: Mutex<Vec<LocalModel>>,
     /// One live connection per engine start; the panel's latest channel gets the news.
     watching: Mutex<Option<(usize, live::Watching)>>,
     /// Counts engine starts.
@@ -463,6 +463,7 @@ fn cannot_hide(
             "talk-spoken" => "answering when you talk",
             "quick" => "quick answers",
             "talk-careful" => "careful answers",
+            "work" => "jobs with tools",
             "see" => "reading pictures",
             "listen" => "writing down speech",
             "voice-to-voice" => "hearing and answering aloud",
@@ -862,6 +863,11 @@ mod tests {
             "huge is the only model left."
         );
         assert_eq!(cannot_hide("huge", &aliases, 3), None);
+        let work = std::collections::BTreeMap::from([("work".to_string(), "qwen".to_string())]);
+        assert_eq!(
+            cannot_hide("qwen", &work, 3).unwrap(),
+            "qwen is used for jobs with tools. Choose another model for it first."
+        );
     }
 
     #[test]

@@ -15,6 +15,11 @@ import { crewOf } from './look/crew.js';
 import { guess, aboutPicture } from './guess.js';
 import { makeTrail, speaker, setupSpeaker, onTrailClick } from './trail.js';
 import { setupTools } from './tools.js';
+import { runWork } from './work.js';
+import { closeTray, setChip } from './trays.js';
+import { setupDocuments, DOC } from './documents.js';
+import { setupWebpage } from './webpage.js';
+import { setupComputer } from './computer.js';
 import { setupCall, callCard } from './call.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
@@ -22,7 +27,7 @@ const $ = s => document.querySelector(s);
 const card = $('.card'), input = $('#q'), asked = $('.me'), answer = $('.answer');
 const sheet = $('.sheet'), past = $('.past'), turn = $('.turn'), aloud = $('.turn .aloud'), copyBtn = $('.turn .copy'), trailEl = $('.turn .trail'), doneEl = $('.turn .done');
 const logEl = $('.turn .log'), whoEl = $('.turn .who'), by = $('.turn .by'), laterEl = $('.turn .later'), sendBtn = $('#send'), pickBtn = $('#pick');
-const drawBtn = $('#draw'), addBtn = $('#add'), chipEl = $('.chip'), readyEl = $('.foot .ready');
+const drawBtn = $('#draw'), addBtn = $('#add'), docsBtn = $('#docs'), webBtn = $('#web'), pcBtn = $('#pc'), chipEl = $('.chip'), readyEl = $('.foot .ready');
 const stateEl = $('.foot .state'), detailEl = $('.foot .detail');
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -40,6 +45,7 @@ const LATER = "I'll answer when the picture is done";
 const UNSURE = 0.7;
 let current = null;          // { stopped } for the answer being written
 let selftest = null;         // set only by the end-to-end check (WILCO_SELFTEST=ask:<question>)
+let pcPrivate = false;       // the backend said this is a check's own data folder (selftest_private)
 const MAX_TURNS = 10;
 
 /* the header: the wing, the model that answers, and the way to models and the full app;
@@ -50,7 +56,7 @@ $('.h').prepend(wing);
 for (const [id, icon, label, key, where] of [
   ['models', 'boxes', 'Models', '', 'under'], ['full', 'max', 'Open the full app', '', 'under end'],
   ['back', 'chev', 'Back', 'Esc', 'under'], ['shelf-full', 'max', 'Open in the full app', '', 'under end'],
-  ['add', 'plus', 'Add', '/'], ['draw', 'brush', 'Draw', 'Tab'], ['mic', 'mic', 'Dictate', ''],
+  ['add', 'plus', 'Add', '/'], ['draw', 'brush', 'Draw', 'Tab'], ['docs', 'doc', 'Documents', '/doc'], ['web', 'globe', 'Read a web page', '/web'], ['pc', 'monitor', 'Use this computer', '/pc'], ['mic', 'mic', 'Dictate', ''],
   ['voice', 'wave', 'Talk out loud', 'Ctrl Space', 'end'], ['send', 'send', 'Send', 'Enter', 'end'], ['stop', 'stop', 'Stop', '', 'end'],
   ['open', 'ext', 'Open the picture', ''], ['sheets', 'history', 'History', ''], ['fresh', 'newc', 'New conversation', 'Ctrl N', 'end'],
 ]) {
@@ -130,6 +136,7 @@ function today() {
       b.type = 'button';
       b.className = 'row';
       b.dataset.id = x.id;
+      b.dataset.kind = x.kind;
       t.className = 'title';
       t.textContent = x.title || x.prompt;
       w.className = 'when';
@@ -216,10 +223,11 @@ async function poll(st = status) {
     selftest = 'speaking';
     readAloud(words, false, null);
   }
-  // WILCO_SELFTEST=talk: talk hands-free, report each step, quit when nothing more is said
-  if (selftest === 'talk') {
+  // WILCO_SELFTEST=talk: talk hands-free, report each step, quit when nothing more is said; =call: as a call
+  if (selftest === 'talk' || selftest === 'call') {
+    const asCall = selftest === 'call';
     selftest = 'talking';
-    talkPress();
+    if (asCall) startCall(); else talkPress();
   }
   if (selftest?.startsWith('states:')) {
     pending = selftest.slice(7);
@@ -228,6 +236,34 @@ async function poll(st = status) {
   if (selftest?.startsWith('ask:')) {
     pending = selftest.slice(4);
     selftest = 'asked';
+  }
+  // WILCO_SELFTEST=pc:<task>: start the private desk and do the task there (tools/check-computer.sh)
+  if (selftest?.startsWith('pc:')) {
+    const task = selftest.slice(3);
+    selftest = 'pc';
+    const step = t => invoke('selftest_step', { step: t });
+    // it approves steps by itself only in a check's own data folder, never in a real one
+    invoke('selftest_private').then(mine => {
+      if (!mine) return step('Failed not a private check').then(() => step('quit'));
+      pcPrivate = true;
+      return invoke('start_desk').then(async () => {
+        step('desk');
+        // the test app goes on the desk as a person would open one: the tray's Open an app
+        pc.open();
+        await pc.refresh();
+        const tray = document.querySelector('.tray .pc');
+        tray.querySelector('button.apps').click();
+        let app = null;
+        for (let i = 0; i < 100 && !app; i++) {
+          await new Promise(r => setTimeout(r, 50));
+          app = [...tray.querySelectorAll('.applist .app')].find(b => b.textContent === 'Wilco desk test app');
+        }
+        if (!app) return step('Failed the test app is not among the apps').then(() => step('quit'));
+        app.click();
+        step('opened the test app');
+        send(task, false, null, 'computer');
+      });
+    }).catch(e => step(`Failed ${e}`).then(() => step('quit')));
   }
   if (waitingFile && status.kind === 'Ready') {
     hear(waitingFile);
@@ -238,6 +274,30 @@ async function poll(st = status) {
   } else if (card.dataset.state === 'rest' && card.dataset.view === 'ask') {
     foot('Ready');
   }
+}
+
+/* the computer check: every card is approved with Enter, as a person would; after the
+   password field is refused, Stop; it reports each, and how the job ended */
+function pcCheck(me) {
+  const step = t => invoke('selftest_step', { step: t });
+  return p => {
+    if (p.kind === 'Approve') {
+      step(`approve ${p.what}${p.typed != null ? `: ${p.typed}` : ''}${p.note ? ` (${p.note})` : ''}`);
+      setTimeout(() => {
+        const box = me.trail.asking();
+        box?.focus();
+        setTimeout(() => box?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })), 700);
+      }, 100);
+    }
+    if (p.kind === 'StepFailed') {
+      step(`failed ${p.text}`);
+      if (p.text.includes('password')) setTimeout(() => { step('stop'); $('#stop').click(); }, 1500);
+    }
+    if (p.kind === 'Done' || p.kind === 'Failed') {
+      // no quit: the check kills Wilco outright, to see the desk go with it
+      step(`ended ${p.kind} ${p.text || ''}`);
+    }
+  };
 }
 
 /* the states check: after the answer, Running now; then Unload the model from there, see it go, quit */
@@ -274,7 +334,7 @@ function archive() {
   const old = turn.cloneNode(true);
   old.className = turn.classList.contains('said') ? 'turn was said' : 'turn was';
   old.querySelector('#again').remove();
-  old.querySelector('.fix')?.remove();
+  old.querySelectorAll('.fix').forEach(f => f.remove());
   old.querySelector('.me').className = 'q';
   old.querySelector('.answer').className = 'a';
   old.querySelector('#hatch')?.remove();
@@ -297,6 +357,7 @@ function archive() {
 function resetActs() {
   delete turn.dataset.call;
   aloud.hidden = copyBtn.hidden = true;
+  turn.querySelector('.acts .cites')?.remove();
   turn.classList.remove('said');
   logEl.textContent = '';
   whoEl.hidden = true;
@@ -310,7 +371,12 @@ let running = [];            // what is in memory now, from the app's live pictu
 function roomFix(error, needed) {
   if (!error || !ROOM.test(error)) return null;
   const other = running.filter(t => t.kind === 'model' && t.gpu > 0 && t.id !== needed).sort((a, b) => b.gpu - a.gpu)[0];
-  return other ? { id: other.id, name: nameOf(other.id) } : null;
+  if (!other) return null;
+  const act = b => {
+    b.disabled = true;
+    invoke('unload', { id: other.id }).then(() => $('#again').click(), err => { b.disabled = false; foot('Not done', String(err)); });
+  };
+  return { label: `Unload ${nameOf(other.id)} and go on`, icon: 'power', act };
 }
 // a model as people know it: its crew name, else its short id
 const nameOf = id => crewOf(id).name || short(id);
@@ -377,8 +443,9 @@ new MutationObserver(ms => { if (ms.some(m => m.target.nodeName !== 'TIME')) fol
 $('#newest').addEventListener('click', () => { stick = true; follow(); });
 
 /* asking: a spoken question is answered aloud too, a typed one only in words */
-// `image`: a picture the person added (a path, or a pasted screenshot as a data: address)
-function send(q, spoken = false, image = null) {
+// `image`: a picture the person added (a path, or a pasted screenshot as a data: address);
+// `kind`: a job with tools (documents, web, computer) instead of a plain answer
+function send(q, spoken = false, image = null, kind = null) {
   archive();
   anchor = 'end';
   // a question about the conversation's picture goes with it to the model that reads pictures
@@ -389,31 +456,45 @@ function send(q, spoken = false, image = null) {
   asked.textContent = q;
   answer.textContent = '';
   turn.classList.add('said');
-  lastAsk = [q, spoken, image];
+  lastAsk = [q, spoken, image, kind];
   show('asking');
   shelf.hide();
   busy('answer', true);
   foot('Thinking');
   clearTrace();
-  const me = { stopped: false, words: '', model: '', spoken, picture, t0: Date.now(), trail: makeTrail(trailEl, doneEl) };
+  const me = { stopped: false, words: '', model: '', spoken, picture, kind, t0: Date.now(), trail: makeTrail(trailEl, doneEl) };
   current = me;
-  speaker(whoEl, picture ? roleIds.see : roleIds.talk);
+  speaker(whoEl, picture ? roleIds.see : kind ? roleIds.work : roleIds.talk);
+  if (kind === 'web') web.tiles(me.trail);
   me.trail.step('read');
   // a call shows no words until hang up: no note to read there
   if (!call.open) pickPop.language(q, picture ? 'see' : spoken ? 'talk-spoken' : 'talk', asked);
   liveNow();
+  const words = text => {
+    me.trail.step('write');
+    foot('Writing', me.model);
+    me.words += text;
+    answer.replaceChildren(render(me.words));
+    if (me.line) { me.line.write(me.words); liveNow(); }
+  };
+  if (kind) {
+    const live = f => (...a) => { if (me === current && !me.stopped && !me.done) f(...a); };
+    if (kind === 'computer') pc.running(true);
+    lastEsc = 0;
+    runWork(kind, {
+      invoke, Channel, trail: me.trail, messages: messages.map(([r, t]) => [r, t]),
+      onWords: live(words), onEnd: live(e => finish(me, e)), goOn: () => $('#again').click(),
+      onWait: live(on => { if (!!me.waiting !== on) { me.waiting = on; jobFoot(me); } }), onNote: live(text => foot('Not done', text)),
+      // a desk job's pieces go to its tray; in the computer check, to the check instead
+      onPiece: kind !== 'computer' ? null : selftest === 'pc' && pcPrivate ? pcCheck(me) : live(pc.piece),
+    }).then(live(m => { me.model = m || ''; if (m) speaker(whoEl, m); if (!me.words) jobFoot(me); }));
+    return;
+  }
   const on = new Channel();
   on.onmessage = piece => {
     if (me !== current || me.stopped) return;
     if (piece.kind === 'Thinking') { me.trail.think(piece.text); return foot('Thinking'); }
-    if (piece.kind === 'Words') {
-      me.trail.step('write');
-      foot('Writing', me.model);
-      me.words += piece.text;
-      answer.replaceChildren(render(me.words));
-      if (me.line) { me.line.write(me.words); liveNow(); }
-      return;
-    }
+    if (piece.kind === 'Words') return words(piece.text);
     finish(me, piece.kind === 'Failed' ? piece.text : null);
   };
   if (spoken) voiceTurn = me;
@@ -477,6 +558,8 @@ function finish(me, error) {
   const end = Date.now();
   // the step that was running is the one that failed, in the backend's own words, with its fix if there is one
   const failed = me.stopped ? null : error;
+  if (me.stopped && me.kind) me.trail.stop();
+  if (me.kind === 'computer') pc.running(false);
   me.trail.end(failed, roomFix(failed, me.model || (me.picture ? roleIds.see : roleIds.talk)));
   lastWords = !!me.words;
   // a question with no answer is dropped, so the conversation keeps alternating; an answer
@@ -489,6 +572,7 @@ function finish(me, error) {
   if (me.words) {
     aloud.dataset.words = me.words;
     aloud.hidden = copyBtn.hidden = false;
+    if (me.kind === 'documents' || me.kind === 'web') docs.cite(turn.querySelector('.acts'), me.words);
   }
   if (me.model && me.words) logEl.textContent = `${nameOf(me.model)}, ${end - me.t0 < 500 ? '<1' : Math.round((end - me.t0) / 1000)} s, over`;
   if (selftest === 'talking') invoke('selftest_step', { step: `answered by ${me.model || '?'}${me.picture ? ' with the picture' : ''}: ${me.words.replace(/\s+/g, ' ')}` });
@@ -561,6 +645,31 @@ function sendAdded(q) {
   waitingFile = null;
   send(q || 'What is in this picture?', false, a.path || a.data);
 }
+/* with documents or web pages attached, Enter asks about them */
+function sendDocs(q) {
+  if (!q) return;
+  if (docs.reading) return foot('Reading', 'Ask once the documents are read');
+  if (web.getting) return foot('Getting the page', 'Ask once it is read');
+  const what = !web.count ? 'the documents' : web.count + docs.count === 1 ? 'the page' : 'them';
+  if (drawing.active) return foot('Drawing', `Ask about ${what} once the picture is done`);
+  if (status.kind !== 'Ready') return foot('Getting ready', `Ask about ${what} once it is`);
+  input.value = '';
+  flip = null;
+  waitingFile = null;
+  closeTray();
+  showField();
+  send(q, false, null, web.count ? 'web' : 'documents');
+}
+/* with the private desk's tray open, Enter gives the task to the one who looks; the tray stays */
+function sendComputer(q) {
+  if (drawing.active) return foot('Drawing', 'Give the task once the picture is done');
+  if (status.kind !== 'Ready') return foot('Getting ready', 'Give the task once it is');
+  input.value = '';
+  flip = null;
+  waitingFile = null;
+  showField();
+  send(q, false, null, 'computer');
+}
 const drawing = setupDrawing({
   invoke, Channel, busy, show,
   // a question waiting for the picture stays in the footer over the steps; listening shows its own
@@ -603,6 +712,8 @@ $('.ask').addEventListener('submit', e => {
   if ((!q && !added) || card.dataset.state === 'asking') return;
   heardEl.textContent = '';
   if (added) return sendAdded(q);
+  if (pc.isOpen) return sendComputer(q);
+  if (docs.count || web.count) return sendDocs(q);
   if (drawing.active && isRecording(q)) return foot('Drawing', 'Give the recording once the picture is done');
   const g = flip ? { mode: flip.to, text: q } : guess(q, mode);
   if (g.mode === 'draw' && drawing.active) return foot('Drawing', 'One picture at a time. Ask again once this one is done');
@@ -660,6 +771,7 @@ let who = {};                // the model that answers: { ask }, its name from r
 let drawsWith = null;        // the drawing model's name, from models(); drawing is not a role
 let drawsId = null;          // and its id
 let roleIds = {};            // the model for each role (talk, see, listen), by id
+let toolsHere = {};          // the tools that work here, by id: { works, who, why }, from tools_available()
 function enterDoes() {
   const t = input.value.trim();
   if (!t) return mode;
@@ -669,13 +781,21 @@ function enterDoes() {
 }
 function showField() {
   // a "/" word that names a tool picks from the menu: it is not words to send
-  const typed = slashing ? '' : input.value.trim(), does = added ? 'ask' : enterDoes();
+  const typed = slashing ? '' : input.value.trim(), does = added ? 'ask' : pc.isOpen ? 'computer' : web.count ? 'web' : docs.count ? 'documents' : enterDoes();
   drawBtn.setAttribute('aria-pressed', String(does === 'draw'));
-  drawBtn.hidden = !!added;   // the chip takes the tools' place
+  // a chip takes the tools' place
+  drawBtn.hidden = !!added || does === 'documents' || does === 'web' || does === 'computer';
+  docsBtn.hidden = drawBtn.hidden || !toolsHere.documents?.works;
+  webBtn.hidden = drawBtn.hidden || !toolsHere.web?.works;
+  pcBtn.hidden = drawBtn.hidden || !toolsHere.computer?.works;
   sendBtn.disabled = !typed && !added;
   const named = id => (id ? nameOf(id) : '');
   const job = added?.kind || (!typed && adding) || does;
+  const reads = toolsHere.documents?.who, gets = toolsHere.web?.who, looks = toolsHere.computer?.who;
   const [id, line, act] = {
+    computer: [looks, `${named(looks) || 'Wilco'} looks at the private desk`, looks ? `Ask ${named(looks)}` : 'Ask'],
+    web: [gets, `${named(gets) || 'Wilco'} reads ${web.count + docs.count === 1 ? 'it' : 'them'}, slow and careful`, gets ? `Ask ${named(gets)}` : 'Ask'],
+    documents: [reads, `${named(reads) || 'Wilco'} reads them, slow and careful`, reads ? `Ask ${named(reads)}` : 'Ask'],
     recording: [roleIds.listen, `${named(roleIds.listen) || 'Wilco'} writes it out`, 'Write it out'],
     photo: [roleIds.see, `${named(roleIds.see)} looks at it`, `Ask ${named(roleIds.see)}`],
     draw: [drawsId, drawsWith ? `${drawsWith} draws it` : 'Ready to draw', drawsWith ? `Draw it with ${drawsWith}` : 'Draw it'],
@@ -710,18 +830,45 @@ input.addEventListener('keydown', e => {
 });
 /* who answers (roles(), the talk role) and who draws (models()); the header's picker names the one that answers */
 async function whoDoesIt() {
-  const [r, m] = await Promise.all([invoke('roles').catch(() => null), invoke('models').catch(() => null)]);
+  const [r, m] = await Promise.all([invoke('roles').catch(() => null), invoke('models').catch(() => null), readTools()]);
   roleIds = Object.fromEntries((r?.roles || []).map(x => [x.role, x.current]));
   const talk = roleIds.talk;
   who = { ask: talk && nameOf(talk) };
   drawsId = (m || []).find(x => x.roles?.includes('draw'))?.id || null;
   drawsWith = drawsId && nameOf(drawsId);
-  pickBtn.hidden = !who.ask;
-  const c = crewOf(talk), face = document.createElement('img');
+  showPicker();
+  showField();
+}
+/* the tools that work here; what the conversation holds changes it (no computer with a web page) */
+let toolsAsked = 0;
+async function readTools() {
+  const n = ++toolsAsked, t = await invoke('tools_available').catch(() => null);
+  // an older answer that comes back late never overwrites a newer one
+  if (n === toolsAsked) toolsHere = Object.fromEntries((t || []).map(x => [x.id, x]));
+}
+/* the header's picker: who answers, or while a documents tray is open, who reads them (s12 frame C) */
+function showPicker() {
+  const id = (!$('.tray').hidden && toolsHere.documents?.who) || roleIds.talk, name = id && nameOf(id);
+  pickBtn.hidden = !name;
+  const c = crewOf(id), face = document.createElement('img');
   face.className = 'face';
   face.alt = '';
   if (c.small) face.src = c.small;
-  pickBtn.replaceChildren(...(c.small ? [face] : []), who.ask || '', ic('chev', 'down'));
+  pickBtn.replaceChildren(...(c.small ? [face] : []), name || '', ic('chev', 'down'));
+}
+// every way a tray opens, closes or gives way to another (its x, Esc, a send, New) changes it;
+// so does what Enter does: with the desk's tray open, it gives the task
+new MutationObserver(() => { showPicker(); showField(); }).observe($('.tray'), { attributes: true, attributeFilter: ['hidden'], childList: true });
+const docs = setupDocuments({ invoke, Channel, tell: e => foot('Not done', e), onChange: () => held() });
+const web = setupWebpage({ invoke, tell: e => foot('Not done', e), onChange: () => { held(); readTools().then(showField); } });
+const pc = setupComputer({ invoke, tell: e => foot('Not done', e), onStop: () => $('#stop').click() });
+// `wilco desk stop` (the wing's menu) ended the desk
+window.__TAURI__.event?.listen('desk', () => pc.refresh());
+/* the field's chip: what the conversation holds, with one x for all of it */
+function held() {
+  const n = (k, w) => (k ? `${k} ${w}${k === 1 ? '' : 's'}` : '');
+  const text = [n(docs.count, 'document'), n(web.count, 'page')].filter(Boolean).join(', ');
+  setChip(text || null, () => { docs.removeAll(); web.removeAll(); }, docs.count ? 'doc' : 'globe');
   showField();
 }
 showField();
@@ -852,12 +999,14 @@ function talkPress() {
 }
 /* Talk out loud: a call with the crew member who answers, on the hands-free loop; it goes on until
    hung up, or until the loop ends by itself (nothing heard, a failed answer), which says why in the footer */
-const call = setupCall(card, $('.call'), { mute: muteCall, hangUp, reduce });
+const call = setupCall(card, $('.call'), { mute: muteCall, hangUp, reduce, tell: c => invoke('call_state', c) });
 call.onview = () => liveNow();
 function startCall() {
   if (call.open || hearing) return talkPress();
   if (status.kind !== 'Ready') return foot('Getting ready', 'Talk once it is');
   call.start(roleIds.talk);
+  // a call is the plain answer: the documents job needs typed words
+  if (docs.count) call.note('Talk answers without the documents. Type to ask about them.');
   callNo++;
   handsFree = true;
   // the last turn under the voice is still ending: the call listens once it has
@@ -1134,12 +1283,8 @@ function readAloud(text, isAnswer, btn) {
 }
 sheet.addEventListener('click', e => {
   if (onTrailClick(e)) return;
-  // a step that failed for room: unload the model it names, then the same once more
-  const fix = e.target.closest('.fix [data-unload]');
-  if (fix) {
-    fix.disabled = true;
-    return invoke('unload', { id: fix.dataset.unload }).then(() => $('#again').click(), err => { fix.disabled = false; foot('Not done', String(err)); });
-  }
+  const c = e.target.closest('.cite');
+  if (c) return docs.show(c);
   const cp = e.target.closest('.copy');
   if (cp) return navigator.clipboard.writeText(cp.parentElement.querySelector('.aloud').dataset.words || '').catch(() => foot('Not copied', 'The clipboard would not take it'));
   const btn = e.target.closest('.aloud');
@@ -1160,6 +1305,12 @@ $('#again').addEventListener('click', () => {
 window.__TAURI__.event?.listen('tauri://drag-drop', e => {
   const path = e.payload?.paths?.[0];
   if (!path || card.dataset.state === 'asking' || drawing.active || hearing) return;
+  // documents are read into the conversation, in their tray
+  const papers = e.payload.paths.filter(p => DOC.test(p));
+  if (papers.length) {
+    if (papers.length < e.payload.paths.length) foot('Not all added', 'Only the documents were added. Drop the others on their own.');
+    return docs.add(papers);
+  }
   // a name that is not UTF-8 arrives with its unreadable letters replaced, so that file cannot be found
   if (path.includes('\uFFFD')) return foot('Not written down', 'This file\'s name has letters that cannot be read. Rename it and drop it again.');
   // a picture waits in the field for the question about it; anything else is written down
@@ -1168,7 +1319,7 @@ window.__TAURI__.event?.listen('tauri://drag-drop', e => {
 });
 
 // a fresh conversation: also the way out of one grown too long for the model
-$('#fresh').addEventListener('click', () => {
+function putAwayConversation() {
   handsFree = false;
   // a turn still listening belongs to the conversation being put away
   if (hearing?.talk) hearing.finish(false);
@@ -1179,6 +1330,9 @@ $('#fresh').addEventListener('click', () => {
   pending = waitingFile = null;
   setAdded(null);
   messages = [];
+  docs.clear();
+  web.clear();
+  closeTray();
   later = [];
   showLater();
   past.replaceChildren();
@@ -1186,10 +1340,43 @@ $('#fresh').addEventListener('click', () => {
   asked.textContent = '';
   by.textContent = '';
   resetActs();
+}
+$('#fresh').addEventListener('click', () => {
+  putAwayConversation();
+  // the documents it held go with it; Go on and Again send the first question alone and keep them
+  // asked again once the backend has let the page go: only then may Use this computer come back
+  invoke('new_conversation').catch(() => {}).then(readTools).then(showField);
   show('rest');
   foot('Ready');
   input.focus();
 });
+/* Sessions' Go on: the conversation goes on here, its turns and the documents it read (the backend holds them again) */
+async function goOn(id) {
+  let s;
+  try { s = await invoke('reopen_sheet', { id }); } catch (e) { return foot('Not opened', String(e)); }
+  putAwayConversation();
+  // questions and answers only (a picture is not words to send), from a question on, short enough
+  // that send's own cut (the next question included) never takes it
+  const said = s.turns.filter(([r]) => r === 'user' || r === 'assistant').map(([r, t]) => [r, t]);
+  const from = said.findIndex(([r], i) => r === 'user' && i >= said.length - (MAX_TURNS - 1) * 2);
+  messages = from < 0 ? [] : said.slice(from);
+  for (let i = 0; i < said.length; i++) {
+    if (said[i][0] !== 'user') continue;
+    const t = document.createElement('div'), q = document.createElement('p'), a = document.createElement('div');
+    t.className = 'turn was said';
+    q.className = 'q';
+    q.textContent = said[i][1];
+    a.className = 'a';
+    if (said[i + 1]?.[0] === 'assistant') a.append(render(said[i + 1][1]));
+    t.append(q, a);
+    past.append(t);
+  }
+  docs.reopened(s.attached || []);
+  web.reopened(s.attached || []);
+  show('answered');
+  foot('Going on', s.title);
+  input.focus();
+}
 
 const shelf = setupModels({
   invoke, Channel, busy, foot,
@@ -1228,12 +1415,21 @@ $('.jobs').addEventListener('click', e => {
 });
 
 /* "+" and "/": one menu of what can be added and what Wilco can do; only what works here */
+// a tool the backend says does not work here keeps its row, saying why, and opens nothing (Add a model, when that is the fix)
+const toolRow = (id, row) => {
+  const t = toolsHere[id];
+  const fix = t?.fix === 'add_model' ? { label: 'Add a model', act: () => openApp('models/add') } : null;
+  return !t ? [] : t.works ? [row] : [{ ...row, who: t.why, off: true, fix }];
+};
 const tools = setupTools({
   menu: $('#tools'), input,
   items: () => [
     ...(roleIds.see ? [{ id: 'photo', group: 'Add', icon: 'img', name: 'Photo or screenshot', who: `${nameOf(roleIds.see)} looks at it`, key: 'Ctrl V', word: 'photo' }] : []),
+    ...toolRow('documents', { id: 'documents', group: 'Add', icon: 'doc', name: 'Document', who: 'PDF, text, notes', key: '/doc', word: 'doc' }),
     { id: 'recording', group: 'Add', icon: 'ear', name: 'Recording to write out', who: `${roleIds.listen ? nameOf(roleIds.listen) : 'Wilco'} writes every word`, key: '/rec', word: 'rec' },
     { id: 'draw', group: 'Do', icon: 'brush', name: 'Draw', who: `${drawsWith || 'Wilco'} paints what you describe`, key: 'Tab', word: 'draw' },
+    ...toolRow('web', { id: 'web', group: 'Do', icon: 'globe', name: 'Read a web page', who: 'Open a page and ask about it', key: '/web', word: 'web' }),
+    ...toolRow('computer', { id: 'computer', group: 'Do', icon: 'monitor', name: 'Use this computer', who: 'Looks, asks before it acts', key: '/pc', word: 'pc' }),
     { id: 'talk', group: 'Do', icon: 'wave', name: 'Talk out loud', who: 'Say it, hear the answer', key: 'Ctrl Space', word: 'talk' },
   ],
   onToggle: on => {
@@ -1243,7 +1439,10 @@ const tools = setupTools({
   },
   onPick: id => {
     if (id === 'talk') return startCall();
-    if (id === 'draw') { if (enterDoes() !== 'draw') flipHint(); }
+    if (id === 'documents') docs.open();
+    else if (id === 'web') return web.open();
+    else if (id === 'computer') pc.open();
+    else if (id === 'draw') { if (enterDoes() !== 'draw') flipHint(); }
     else startAdding(id);
     input.focus();
   },
@@ -1252,6 +1451,9 @@ addBtn.addEventListener('click', () => {
   if (!tools.close()) tools.open();
   input.focus();
 });
+docsBtn.addEventListener('click', () => { docs.open(); input.focus(); });
+webBtn.addEventListener('click', () => web.open());
+pcBtn.addEventListener('click', () => { pc.open(); input.focus(); });
 $('#full').addEventListener('click', () => openApp());
 const first = setupFirstRun({
   invoke, Channel, busy, foot,
@@ -1291,10 +1493,11 @@ $('#stop').addEventListener('click', () => {
   finish(current, null);
 });
 
-/* closing: Esc, or a click anywhere outside the card; a hidden panel never listens again */
+/* closing: Esc, or a click anywhere outside the card */
 // put away: a turn still listening is thrown away, and nothing listens again
 // a question waiting for the picture goes too: nothing is asked or said with the panel hidden
-const putAway = () => { handsFree = false; later = []; showLater(); if (hearing?.talk) hearing.finish(false); leaveCall(); };
+// a call goes on hidden, hands-free: it ends only by Hang up, going quiet, or Quit
+const putAway = () => { if (call.open) return; handsFree = false; later = []; showLater(); if (hearing?.talk) hearing.finish(false); };
 const hide = () => { putAway(); invoke('hide_panel'); };
 window.__TAURI__.event?.listen('panel-hidden', putAway);
 // the wing's menu, `wilco talk`: the panel opens and listens, as the mic does. The app keeps the
@@ -1304,18 +1507,27 @@ function pendingTalk() {
   invoke('take_talk').then(t => { if (t && !hearing) startCall(); }).catch(() => {});
 }
 window.__TAURI__.event?.listen('talk-now', pendingTalk);
+// the wing's menu, `wilco call mute|unmute|hangup`: the call's own buttons, panel open or not
+window.__TAURI__.event?.listen('call', e => {
+  if (e.payload === 'hangup') return hangUp();
+  if (call.open && call.muted !== (e.payload === 'mute')) $('#mute').click();
+});
 // Sessions in the full app hands a session over: Go on with it, ask about a recording's words, or draw again
+// (never through New: it would put away in the backend the conversation Go on just took up)
 window.__TAURI__.event?.listen('pick-up', () => invoke('take_pick_up').then(p => {
   if (!p) return;
-  $('#fresh').click();
+  if (p.how === 'go-on') return goOn(p.id);
+  putAwayConversation();
+  show('rest');
+  input.focus();
   if (p.how === 'draw-again') return drawing.start(p.prompt, p.asked);
   messages = p.messages;
-  foot(p.how === 'go-on' ? 'Going on' : 'Ask about it', p.title);
+  foot('Ask about it', p.title);
 }).catch(() => {}));
 addEventListener('keydown', e => {
-  // in a call, Esc hangs up; typing hangs up and the keys land in the field (a key on a call button is that button's)
-  if (e.key === 'Escape' && call.open) return hangUp();
-  if (call.open && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.target !== input && !e.target.closest?.('button')) hangUp();
+  // in a call, Esc only closes the panel and typing does nothing (a key on a call button is that button's)
+  if (e.key === 'Escape' && call.open) return hide();
+  if (call.open && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest?.('button')) return e.preventDefault();
   if (e.key === 'Escape' && hearing?.talk && !hearing.overVoice) return hearing.finish(false);
   // listening in the field, Enter says that was the question (the words are not there to take it)
   if (e.key === 'Enter' && e.target !== input && card.dataset.talk === 'listening' && hearing?.talk) { e.preventDefault(); return hearing.finish(true); }
@@ -1325,7 +1537,12 @@ addEventListener('keydown', e => {
     hearing.finish(false);
     input.focus();
   }
-  if (e.key === 'Escape' && !tools.close() && !pickPop.close() && !machine.close() && !shelf.back()) hide();
+  // while a job runs, Esc answers it (the desk's tray stays open)
+  const working = current?.kind && !current.done;
+  if (e.key === 'Escape' && !tools.close() && !(!working && closeTray()) && !pickPop.close() && !machine.close() && !shelf.back()) {
+    if (working) return escJob();
+    hide();
+  }
   // a new conversation, whenever New is there to press
   if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n' && $('#fresh').offsetParent) {
     e.preventDefault();
@@ -1341,8 +1558,30 @@ addEventListener('mousedown', e => {
   if (!e.target.closest('#tools, #add')) tools.close();
 });
 // put away by the hotkey or `wilco toggle`, if the page is told
-document.addEventListener('visibilitychange', () => { if (document.hidden) putAway(); });
-addEventListener('focus', () => input.focus());
+document.addEventListener('visibilitychange', () => {
+  if (selftest === 'talking') invoke('selftest_step', { step: `page ${document.hidden ? 'hidden' : 'shown'}` });
+  if (document.hidden) putAway();
+});
+// an approval waiting takes the focus back, so Enter can answer it
+// (armed afresh); words in the field keep it there
+addEventListener('focus', () => { if (input.value || !current || current.done || !current.trail.focusAsk()) input.focus(); });
+
+/* while a job runs, Esc answers an approval no, and twice in a row stops the job (the panel stays) */
+const TWICE = 1500;
+let lastEsc = 0;
+function escJob() {
+  const me = current, now = Date.now(), again = now - lastEsc < TWICE;
+  lastEsc = again ? 0 : now;
+  if (again) return $('#stop').click();
+  me.trail.no();
+  foot('Working', 'Press Esc again to stop');
+  setTimeout(() => { if (lastEsc === now && me === current && !me.done) jobFoot(me); }, TWICE);
+}
+// a job's footer: waiting for the person, or working, with who does it
+function jobFoot(me) {
+  const who = me.model || roleIds.work;
+  foot(me.waiting ? 'Waiting for you' : 'Working', who ? nameOf(who) : '');
+}
 
 /* the live strands: listening, or speaking; thinking and writing show in the trail */
 const liveEl = $('#live');
@@ -1378,6 +1617,8 @@ input.focus();
 placeCard(card, invoke);
 // a page started again (a reload) must not leave a recording on that it cannot see
 invoke('finish_record', { keep: false });
+// nor a call the bar still shows
+invoke('call_state', { who: null, muted: false });
 invoke('selftest_step', { step: 'start' }).then(t => { selftest = t; })
   .finally(async () => {
     try { await poll(await invoke('status')); } catch { await poll({ kind: 'Failed', text: 'The app is not answering.' }); }

@@ -1,6 +1,8 @@
 target/
 node_modules/
 ui/test/node_modules/
+# a symlink to another checkout's copy
+ui/test/node_modules
 ui/test/test-results/
 ui/test/shots/
 

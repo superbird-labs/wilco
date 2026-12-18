@@ -41,6 +41,12 @@ pub struct Sheet {
     /// How long it took, in milliseconds.
     #[serde(default)]
     pub took_ms: u64,
+    /// A job's steps, so a reopened session shows its trail.
+    #[serde(default)]
+    pub steps: Vec<StepRecord>,
+    /// Documents and pages the conversation holds, as the text Wilco read.
+    #[serde(default)]
+    pub attached: Vec<Attached>,
     /// Ask: the voice calls held in this conversation, oldest first.
     #[serde(default)]
     pub calls: Vec<Call>,
@@ -54,6 +60,32 @@ pub struct Sheet {
     /// Draw: what the drawing engine was given and where the picture was saved.
     #[serde(default)]
     pub drawn: Option<Drawn>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct StepRecord {
+    pub tool: String,
+    pub text: String,
+    pub ms: u64,
+    pub failed: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Attached {
+    pub name: String,
+    /// "document" or "page".
+    pub kind: String,
+    /// The path or address it came from.
+    pub from: String,
+    pub pages: u32,
+    /// Cited by page (a PDF) rather than by part.
+    #[serde(default)]
+    pub paged: bool,
+    /// A web page's words, shown in its tray row.
+    #[serde(default)]
+    pub words: u32,
+    /// The text Wilco read, a file in the sheet's folder (written with [`add_file`]).
+    pub text_file: String,
 }
 
 /// A voice call: who was on the line, when, and each turn with its time.
@@ -136,6 +168,8 @@ impl Sheet {
             seed: (now.as_nanos() % 100_000) as u64,
             model: None,
             took_ms: 0,
+            steps: vec![],
+            attached: vec![],
             calls: vec![],
             asked_at: vec![],
             recording: None,
@@ -242,6 +276,14 @@ pub fn add_file(root: &Path, id: &str, name: &str, bytes: &[u8]) -> io::Result<(
     create_new(&folder(root, id)?.join(name), bytes)
 }
 
+/// Deletes a file of sheet `id` (a document taken out of its conversation).
+pub fn remove_file(root: &Path, id: &str, name: &str) -> io::Result<()> {
+    if !plain(name) || name == RECORD {
+        return Err(invalid("That is not a file of this sheet."));
+    }
+    std::fs::remove_file(folder(root, id)?.join(name))
+}
+
 /// Every sheet, newest first.
 /// shortcut: a directory scan each time, move to an index if listing gets slow past thousands of sheets.
 /// Sheet `id` alone, read from its own folder.
@@ -291,6 +333,20 @@ mod tests {
             created,
             ..Sheet::new(kind, prompt)
         }
+    }
+
+    #[test]
+    fn remove_file_takes_only_a_plain_file_of_the_sheet() {
+        let t = tempfile::tempdir().unwrap();
+        let id = save(t.path(), &sheet(Kind::Ask, "q", 1), &[("a.txt", b"x")]).unwrap();
+        std::fs::write(t.path().join("outside.txt"), b"keep").unwrap();
+        for bad in ["../outside.txt", RECORD, ".hidden", ""] {
+            assert!(remove_file(t.path(), &id, bad).is_err(), "{bad}");
+        }
+        assert!(t.path().join("outside.txt").exists());
+        remove_file(t.path(), &id, "a.txt").unwrap();
+        assert!(file(t.path(), &id, "a.txt").is_err());
+        assert!(list(t.path())[0].id == id, "the sheet stays");
     }
 
     #[test]
@@ -464,6 +520,52 @@ mod tests {
             assert!(file(t.path(), &id, bad).is_err(), "{bad}");
         }
         assert!(save(t.path(), &sheet(Kind::Draw, "x", 1), &[("../up.png", b"x")]).is_err());
+    }
+
+    #[test]
+    fn old_sheets_load_without_steps() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join("old")).unwrap();
+        std::fs::write(
+            t.path().join("old/sheet.json"),
+            r#"{"kind":"ask","title":"Hi","created":1,"prompt":"Hi","seed":2,"turns":[["user","Hi"]]}"#,
+        )
+        .unwrap();
+        let all = list(t.path());
+        assert_eq!(all.len(), 1);
+        assert!(all[0].steps.is_empty() && all[0].attached.is_empty());
+        assert_eq!(all[0].turns.len(), 1);
+    }
+
+    #[test]
+    fn steps_and_attached_round_trip() {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = sheet(Kind::Ask, "When can I leave?", 1);
+        s.steps = vec![StepRecord {
+            tool: "doc".into(),
+            text: "Reading lease-2026.pdf, pages 4 to 6".into(),
+            ms: 1200,
+            failed: false,
+        }];
+        s.attached = vec![Attached {
+            name: "lease-2026.pdf".into(),
+            kind: "document".into(),
+            from: "/home/linia/lease-2026.pdf".into(),
+            pages: 14,
+            paged: true,
+            words: 0,
+            text_file: "attached-1.txt".into(),
+        }];
+        let id = save(t.path(), &s, &[]).unwrap();
+        add_file(t.path(), &id, "attached-1.txt", b"The lease ends in March.").unwrap();
+        let back = list(t.path()).remove(0);
+        assert_eq!((back.steps, back.attached), (s.steps, s.attached));
+        assert_eq!(
+            file(t.path(), &id, "attached-1.txt").unwrap(),
+            b"The lease ends in March."
+        );
+        delete(t.path(), &id).unwrap();
+        assert!(!t.path().join(&id).exists(), "its text goes with it");
     }
 
     #[test]

@@ -1,0 +1,901 @@
+//! Reading documents the person drops in: text, PDF (through poppler) and Word files.
+//! Files are untrusted: sizes, text and run time are bounded, nothing in them is run,
+//! and every refusal is said in plain words.
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use std::ffi::OsStr;
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const BATCH: u32 = 20;
+const PART: usize = 3_000;
+const STOPPED: &str = "Stopped.";
+
+const TOO_BIG: &str = "This file is over 20 MB.";
+const EMPTY: &str = "This file is empty.";
+const UNKNOWN: &str = "Wilco reads .txt, .md, .pdf and .docx files.";
+const SCAN: &str = "This PDF is pictures of pages. Wilco cannot read those yet.";
+const LOCKED: &str = "This PDF is locked with a password.";
+const NO_COPY: &str = "This PDF does not allow its text to be copied.";
+const NO_POPPLER: &str = "Reading PDFs needs poppler. Install it with: sudo pacman -S poppler";
+const BROKEN_PDF: &str = "This PDF could not be read.";
+const BROKEN_DOCX: &str = "This Word file could not be read.";
+const TOO_MUCH: &str = "This file has more text than Wilco can read.";
+const TOO_LONG: &str = "Reading this file took too long.";
+const CANT_READ: &str = "Wilco could not read this file.";
+const NOT_A_FILE: &str = "Wilco reads files, not folders or devices.";
+
+/// What one read may use. The defaults are the product limits; tests use small ones.
+pub struct Limits {
+    /// Largest text or Word file, and largest document.xml, in bytes.
+    pub file: u64,
+    /// Most text out of one document, in bytes (PDF layout whitespace counts).
+    pub text: usize,
+    pub pages: u32,
+    /// Time for the whole read, all poppler calls together.
+    pub time: Duration,
+    /// Address space each poppler process may use, in bytes.
+    pub mem: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            file: 20 << 20,
+            text: 20 << 20,
+            pages: 2_000,
+            time: Duration::from_secs(60),
+            mem: 3 << 30,
+        }
+    }
+}
+
+pub struct Doc {
+    pub name: String,
+    pub path: PathBuf,
+    /// PDF: each entry is a page, cited "p. N". Otherwise each is a part, cited "part N".
+    pub paged: bool,
+    pub pages: Vec<String>,
+}
+
+/// A file name that is safe to show: no control or direction-changing characters, at most 80 characters.
+pub fn clean_name(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .filter(|&c| !c.is_control() && !invisible(c))
+        .collect();
+    if s.chars().count() <= 80 {
+        s
+    } else {
+        s.chars().take(79).chain(std::iter::once('…')).collect()
+    }
+}
+
+/// A format character (Unicode Cf): direction marks and overrides, zero-width ones and
+/// the like, which change what text looks like without being seen.
+pub fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
+        | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}'
+        | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
+pub fn read(
+    path: &Path,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<Doc, String> {
+    read_with(path, stop, progress, &Limits::default())
+}
+
+/// Kind comes from the file's first bytes. A name that claims .docx or .pdf must also be one.
+pub fn read_with(
+    path: &Path,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u32, u32),
+    lim: &Limits,
+) -> Result<Doc, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let deadline = Instant::now() + lim.time;
+    let name = clean_name(&path.file_name().unwrap_or_default().to_string_lossy());
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    // O_NONBLOCK so a FIFO cannot hang the open; only the opened file is judged and read from here on
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| "Wilco could not open this file.".to_string())?;
+    let meta = f.metadata().map_err(|_| CANT_READ.to_string())?;
+    if !meta.is_file() {
+        return Err(NOT_A_FILE.into());
+    }
+    let len = meta.len();
+    if len == 0 {
+        return Err(EMPTY.into());
+    }
+    let mut head = Vec::new();
+    (&mut f)
+        .take(8192)
+        .read_to_end(&mut head)
+        .map_err(|_| CANT_READ.to_string())?;
+    let (paged, pages) = if head.starts_with(b"%PDF-") {
+        if ext == "docx" {
+            return Err("This file is named .docx but is a PDF. Give it a .pdf name.".into());
+        }
+        // poppler opens the very file checked above, not whatever the path names by then
+        let same = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), f.as_raw_fd()));
+        (true, read_pdf(&same, stop, progress, lim, deadline)?)
+    } else if head.starts_with(b"PK\x03\x04") {
+        if len > lim.file {
+            return Err(TOO_BIG.into());
+        }
+        (false, split(&read_docx(f, lim)?, PART))
+    } else if ext == "docx" {
+        return Err("This file is named .docx but is not a Word file.".into());
+    } else if head.contains(&0) {
+        return Err(UNKNOWN.into());
+    } else {
+        if len > lim.file {
+            return Err(TOO_BIG.into());
+        }
+        let mut raw = head;
+        raw.extend(bounded(&mut f, lim.file.saturating_sub(raw.len() as u64))?);
+        if raw.contains(&0) {
+            return Err(UNKNOWN.into());
+        }
+        let text = String::from_utf8_lossy(&raw).replace("\r\n", "\n");
+        (false, split(&text, PART))
+    };
+    if pages.iter().all(|p| p.trim().is_empty()) {
+        return Err(EMPTY.into());
+    }
+    Ok(Doc {
+        name,
+        path: path.to_path_buf(),
+        paged,
+        pages,
+    })
+}
+
+/// Reads at most `limit` bytes; a reader with more (or a lying declared size) is "too big".
+fn bounded(r: impl Read, limit: u64) -> Result<Vec<u8>, String> {
+    let mut v = Vec::new();
+    r.take(limit + 1)
+        .read_to_end(&mut v)
+        .map_err(|_| CANT_READ.to_string())?;
+    if v.len() as u64 > limit {
+        return Err(TOO_BIG.into());
+    }
+    Ok(v)
+}
+
+/// Parts of at most `size` characters, cut at paragraph breaks (or at a space inside a very long one).
+pub(crate) fn split(text: &str, size: usize) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_len = 0;
+    for para in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        let mut rest = para;
+        loop {
+            let n = rest.chars().count();
+            if n <= size {
+                if cur_len > 0 && cur_len + 2 + n > size {
+                    parts.push(std::mem::take(&mut cur));
+                    cur_len = 0;
+                }
+                if cur_len > 0 {
+                    cur.push_str("\n\n");
+                    cur_len += 2;
+                }
+                cur.push_str(rest);
+                cur_len += n;
+                break;
+            }
+            // a paragraph longer than a part: cut at the last space in the window
+            let window = rest.char_indices().nth(size).map_or(rest.len(), |(i, _)| i);
+            let cut = rest[..window]
+                .rfind(char::is_whitespace)
+                .filter(|&i| i > 0)
+                .unwrap_or(window);
+            if cur_len > 0 {
+                parts.push(std::mem::take(&mut cur));
+                cur_len = 0;
+            }
+            parts.push(rest[..cut].trim_end().to_string());
+            rest = rest[cut..].trim_start();
+            if rest.is_empty() {
+                break;
+            }
+        }
+    }
+    if cur_len > 0 {
+        parts.push(cur);
+    }
+    parts
+}
+
+fn read_docx(f: std::fs::File, lim: &Limits) -> Result<String, String> {
+    let mut zip = zip::ZipArchive::new(f).map_err(|_| UNKNOWN.to_string())?;
+    // looked up by exact name only: nothing is ever extracted to disk, so paths in the zip cannot matter
+    let entry = zip
+        .by_name("word/document.xml")
+        .map_err(|_| UNKNOWN.to_string())?;
+    docx_text(&bounded(entry, lim.file)?, lim.text)
+}
+
+/// Paragraphs of a document.xml. Prefix `w:` is assumed (what Word and LibreOffice write).
+fn docx_text(xml: &[u8], max: usize) -> Result<String, String> {
+    let mut rd = Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    let mut out = String::new();
+    // open paragraphs, innermost last: a text box holds paragraphs inside a paragraph
+    let mut paras: Vec<String> = Vec::new();
+    let (mut cell, mut row) = (Vec::<String>::new(), Vec::<String>::new());
+    let (mut in_t, mut depth) = (false, 0u32);
+    let push = |out: &mut String, s: &str| {
+        if !s.trim().is_empty() {
+            out.push_str(s);
+            out.push_str("\n\n");
+        }
+    };
+    loop {
+        match rd
+            .read_event_into(&mut buf)
+            .map_err(|_| BROKEN_DOCX.to_string())?
+        {
+            Event::Eof => break,
+            Event::Start(e) => match e.name().as_ref() {
+                "w:p" => paras.push(String::new()),
+                "w:t" => in_t = true,
+                "w:tbl" => depth += 1,
+                "w:tr" if depth == 1 => row.clear(),
+                "w:tc" if depth == 1 => cell.clear(),
+                "w:tab" => paras.last_mut().map_or((), |p| p.push('\t')),
+                "w:br" => paras.last_mut().map_or((), |p| p.push('\n')),
+                _ => {}
+            },
+            Event::Empty(e) => match e.name().as_ref() {
+                "w:tab" => paras.last_mut().map_or((), |p| p.push('\t')),
+                "w:br" => paras.last_mut().map_or((), |p| p.push('\n')),
+                _ => {}
+            },
+            Event::End(e) => match e.name().as_ref() {
+                "w:t" => in_t = false,
+                "w:p" => {
+                    let p = paras.pop().unwrap_or_default();
+                    if depth == 0 {
+                        push(&mut out, &p);
+                    } else {
+                        cell.push(p);
+                    }
+                }
+                "w:tc" if depth == 1 => row.push(cell.join(" ").trim().to_string()),
+                "w:tr" if depth == 1 => push(&mut out, &row.join("\t")),
+                "w:tbl" => depth = depth.saturating_sub(1),
+                _ => {}
+            },
+            Event::Text(t) if in_t => paras.last_mut().map_or((), |p| p.push_str(&t)),
+            Event::GeneralRef(r) if in_t => {
+                let c = match r.resolve_char_ref() {
+                    Ok(Some(c)) => Some(c),
+                    _ => match &*r {
+                        "amp" => Some('&'),
+                        "lt" => Some('<'),
+                        "gt" => Some('>'),
+                        "quot" => Some('"'),
+                        "apos" => Some('\''),
+                        _ => None,
+                    },
+                };
+                if let (Some(c), Some(p)) = (c, paras.last_mut()) {
+                    p.push(c);
+                }
+            }
+            _ => {}
+        }
+        if out.len() > max {
+            return Err(TOO_MUCH.into());
+        }
+        buf.clear();
+    }
+    Ok(out)
+}
+
+/// The pages of one pdftotext answer: one form feed after each. Anything else (a stray form feed
+/// in the text) cannot be trusted to keep page numbers right.
+fn pages_of(text: &str, n: usize) -> Option<Vec<String>> {
+    let mut got: Vec<&str> = text.split('\x0c').collect();
+    got.pop(); // after the last form feed
+    (got.len() == n).then(|| got.into_iter().map(String::from).collect())
+}
+
+/// The last line of pdfinfo starting with `key`: metadata lines come first, poppler's own after.
+fn field<'a>(info: &'a str, key: &str) -> Option<&'a str> {
+    info.lines()
+        .filter_map(|l| l.strip_prefix(key))
+        .map(str::trim)
+        .next_back()
+}
+
+fn read_pdf(
+    file: &Path,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u32, u32),
+    lim: &Limits,
+    deadline: Instant,
+) -> Result<Vec<String>, String> {
+    let info = run(
+        "pdfinfo",
+        &[file.as_os_str()],
+        stop,
+        deadline,
+        1 << 20,
+        lim.mem,
+    )?;
+    let info = String::from_utf8_lossy(&info).into_owned();
+    if field(&info, "Encrypted:").is_some_and(|e| e.contains("copy:no")) {
+        return Err(NO_COPY.into());
+    }
+    let total: u32 = field(&info, "Pages:")
+        .and_then(|p| p.parse().ok())
+        .ok_or(BROKEN_PDF)?;
+    if total == 0 {
+        return Err(EMPTY.into());
+    }
+    if total > lim.pages {
+        return Err(format!("This PDF has more than {} pages.", lim.pages));
+    }
+    // one budget for the whole document, not for each batch
+    let mut budget = lim.text;
+    let mut grab = |f: u32, l: u32| -> Result<String, String> {
+        let (f, l) = (f.to_string(), l.to_string());
+        let args = ["-layout", "-f", &f, "-l", &l].map(OsStr::new);
+        let args: Vec<&OsStr> = args
+            .into_iter()
+            .chain([file.as_os_str(), OsStr::new("-")])
+            .collect();
+        let out = run("pdftotext", &args, stop, deadline, budget, lim.mem)?;
+        budget -= out.len();
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    };
+    let (mut pages, mut chars) = (Vec::<String>::new(), 0usize);
+    let mut first = 1;
+    while first <= total {
+        let last = (first + BATCH - 1).min(total);
+        let text = grab(first, last)?;
+        let got = match pages_of(&text, (last - first + 1) as usize) {
+            Some(g) => g,
+            // page numbers matter more than speed: ask one page at a time
+            None => (first..=last)
+                .map(|p| grab(p, p).map(|t| t.replace('\x0c', "")))
+                .collect::<Result<_, _>>()?,
+        };
+        chars += got
+            .iter()
+            .map(|p| p.chars().filter(|c| !c.is_whitespace()).count())
+            .sum::<usize>();
+        pages.extend(got);
+        progress(last, total);
+        first = last + 1;
+    }
+    if chars < 20 * total as usize {
+        return Err(SCAN.into());
+    }
+    Ok(pages)
+}
+
+/// Runs a poppler tool with no input, killing it when `stop` is raised, at `deadline`, or when it
+/// prints more than `cap` bytes. `mem` bounds its address space. Returns its output.
+fn run(
+    bin: &str,
+    args: &[&OsStr],
+    stop: &AtomicBool,
+    deadline: Instant,
+    cap: usize,
+    mem: u64,
+) -> Result<Vec<u8>, String> {
+    use std::os::unix::process::CommandExt;
+    if stop.load(Ordering::SeqCst) {
+        return Err(STOPPED.into());
+    }
+    if Instant::now() >= deadline {
+        return Err(TOO_LONG.into());
+    }
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: setrlimit is async-signal-safe; a crafted file cannot make poppler eat all memory
+    unsafe {
+        cmd.pre_exec(move || {
+            let l = libc::rlimit {
+                rlim_cur: mem,
+                rlim_max: mem,
+            };
+            if libc::setrlimit(libc::RLIMIT_AS, &l) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            NO_POPPLER.to_string()
+        } else {
+            CANT_READ.to_string()
+        }
+    })?;
+    let mut so = child.stdout.take().expect("piped");
+    let mut se = child.stderr.take().expect("piped");
+    let over = std::sync::Arc::new(AtomicBool::new(false));
+    let over_w = over.clone();
+    let out_t = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = (&mut so).take(cap as u64 + 1).read_to_end(&mut v);
+        over_w.store(v.len() > cap, Ordering::SeqCst);
+        v
+    });
+    let err_t = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = (&mut se).take(64 * 1024).read_to_end(&mut v);
+        let _ = std::io::copy(&mut se, &mut std::io::sink());
+        v
+    });
+    let kill = |child: &mut std::process::Child, why: &str| {
+        let _ = child.kill();
+        let _ = child.wait();
+        Err::<(), String>(why.into())
+    };
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|_| CANT_READ.to_string())? {
+            break s;
+        }
+        if stop.load(Ordering::SeqCst) {
+            kill(&mut child, STOPPED)?;
+        }
+        if Instant::now() >= deadline {
+            kill(&mut child, TOO_LONG)?;
+        }
+        if over.load(Ordering::SeqCst) {
+            kill(&mut child, TOO_MUCH)?;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    let out = out_t.join().unwrap_or_default();
+    let err = String::from_utf8_lossy(&err_t.join().unwrap_or_default()).to_lowercase();
+    if over.load(Ordering::SeqCst) {
+        return Err(TOO_MUCH.into());
+    }
+    if status.success() {
+        return Ok(out);
+    }
+    Err(if err.contains("password") {
+        LOCKED
+    } else if err.contains("copying") {
+        NO_COPY
+    } else {
+        BROKEN_PDF
+    }
+    .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn fx(n: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/docs")
+            .join(n)
+    }
+    fn go(p: &Path) -> Result<Doc, String> {
+        read(p, &AtomicBool::new(false), &mut |_, _| {})
+    }
+    fn tmp(name: &str, bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join(name);
+        std::fs::write(&p, bytes).unwrap();
+        (d, p)
+    }
+    /// A plain PDF of `n` pages, each saying "page k of Linia".
+    fn pdf(n: usize) -> Vec<u8> {
+        let mut o: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into()];
+        let kids: String = (0..n).map(|i| format!("{} 0 R ", 4 + 2 * i)).collect();
+        o.push(format!("<< /Type /Pages /Kids [{kids}] /Count {n} >>"));
+        o.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+        for i in 0..n {
+            o.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", 5 + 2 * i));
+            let t = format!(
+                "BT /F1 12 Tf 20 200 Td (page {} of Linia, the harbour lease) Tj ET",
+                i + 1
+            );
+            o.push(format!("<< /Length {} >>\nstream\n{t}\nendstream", t.len()));
+        }
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut at = vec![];
+        for (i, b) in o.iter().enumerate() {
+            at.push(out.len());
+            out.extend(format!("{} 0 obj\n{b}\nendobj\n", i + 1).bytes());
+        }
+        let x = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", o.len() + 1).bytes());
+        for a in at {
+            out.extend(format!("{a:010} 00000 n \n").bytes());
+        }
+        out.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n",
+                o.len() + 1
+            )
+            .bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn reads_text_and_markdown() {
+        let d = go(&fx("notes.txt")).unwrap();
+        assert!(!d.paged);
+        assert!(d.pages.join("").contains("The ferry leaves at 07:40."));
+        assert_eq!(d.name, "notes.txt");
+        let (_k, p) = tmp("a.md", b"# Linia\r\n\r\nHello\r\n");
+        assert_eq!(go(&p).unwrap().pages, vec!["# Linia\n\nHello"]);
+    }
+
+    #[test]
+    fn long_text_is_cut_into_parts_at_paragraph_breaks() {
+        let para = "word ".repeat(300); // 1,500 chars
+        let text = format!("{para}\n\n{para}\n\n{para}\n\n{para}");
+        let (_k, p) = tmp("long.txt", text.as_bytes());
+        let d = go(&p).unwrap();
+        assert_eq!(d.pages.len(), 2);
+        assert!(d.pages.iter().all(|p| p.chars().count() <= PART));
+        let one = "x ".repeat(5000);
+        let (_k, p) = tmp("one.txt", one.as_bytes());
+        assert!(go(&p)
+            .unwrap()
+            .pages
+            .iter()
+            .all(|p| p.chars().count() <= PART));
+    }
+
+    #[test]
+    fn bad_utf8_is_replaced() {
+        let (_k, p) = tmp("a.txt", b"caf\xe9 au lait");
+        assert_eq!(go(&p).unwrap().pages[0], "caf\u{fffd} au lait");
+    }
+
+    #[test]
+    fn pdf_pages_follow_form_feeds() {
+        let d = go(&fx("three-pages.pdf")).unwrap();
+        assert!(d.paged);
+        assert_eq!(d.pages.len(), 3);
+        assert!(d.pages[1].contains("terminate"));
+        assert!(!d.pages[0].contains("terminate"));
+    }
+
+    #[test]
+    fn progress_counts_pages() {
+        let (_k, p) = tmp("big.pdf", &pdf(25));
+        let mut seen = vec![];
+        let d = read(&p, &AtomicBool::new(false), &mut |a, b| seen.push((a, b))).unwrap();
+        assert_eq!(d.pages.len(), 25);
+        assert!(d.pages[24].contains("page 25 of Linia"));
+        assert_eq!(seen, vec![(20, 25), (25, 25)]);
+    }
+
+    #[test]
+    fn stop_between_batches() {
+        let (_k, p) = tmp("big.pdf", &pdf(45));
+        let stop = AtomicBool::new(false);
+        let mut seen = 0;
+        let r = read(&p, &stop, &mut |_, _| {
+            seen += 1;
+            stop.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(r.err().as_deref(), Some(STOPPED));
+        assert_eq!(seen, 1);
+    }
+
+    #[test]
+    fn a_scan_says_so() {
+        assert_eq!(go(&fx("scan.pdf")).err().as_deref(), Some(SCAN));
+    }
+
+    #[test]
+    fn docx_paragraphs_tabs_breaks_and_tables() {
+        let d = go(&fx("table.docx")).unwrap();
+        assert!(!d.paged);
+        assert_eq!(
+            d.pages.join(""),
+            "Linia lease summary\tdraft\n\nRent is due monthly.\nNotice is two months.\n\nRoom\tSize\n\nKitchen\t12 m2"
+        );
+    }
+
+    #[test]
+    fn docx_entities_and_deleted_text() {
+        let xml = br#"<w:document xmlns:w="x"><w:body><w:p><w:r><w:t>A &amp; B &#65;</w:t><w:delText>gone</w:delText></w:r></w:p></w:body></w:document>"#;
+        assert_eq!(docx_text(xml, 1 << 20).unwrap().trim(), "A & B A");
+    }
+
+    #[test]
+    fn bad_files_say_why() {
+        let (_a, p) = tmp("e.txt", b"");
+        assert_eq!(go(&p).err().as_deref(), Some(EMPTY));
+        let (_b, p) = tmp("blank.txt", b"  \n\n ");
+        assert_eq!(go(&p).err().as_deref(), Some(EMPTY));
+        assert_eq!(go(&fx("locked.pdf")).err().as_deref(), Some(LOCKED));
+        let (_c, p) = tmp(
+            "renamed.docx",
+            &std::fs::read(fx("three-pages.pdf")).unwrap(),
+        );
+        assert!(go(&p).err().unwrap().contains("named .docx but is a PDF"));
+        let (_d, p) = tmp("big.txt", &vec![b'a'; 21 * 1024 * 1024]);
+        assert_eq!(go(&p).err().as_deref(), Some(TOO_BIG));
+        let (_e, p) = tmp("pic.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+        assert_eq!(go(&p).err().as_deref(), Some(UNKNOWN));
+        let (_f, p) = tmp("plain.docx", b"just words");
+        assert!(go(&p).err().unwrap().contains("not a Word file"));
+        let (_g, p) = tmp("x.zip", &std::fs::read(fx("table.docx")).unwrap()[..40]);
+        assert_eq!(go(&p).err().as_deref(), Some(UNKNOWN));
+        assert!(go(&fx("missing.txt")).is_err());
+    }
+
+    #[test]
+    fn a_zip_without_a_document_or_a_bomb_fails_plainly() {
+        use std::io::Write;
+        let mk = |name: &str, body: &[u8]| {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            z.start_file(
+                name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+            z.write_all(body).unwrap();
+            z.finish().unwrap().into_inner()
+        };
+        let (_a, p) = tmp("a.docx", &mk("../../evil.xml", b"x"));
+        assert_eq!(go(&p).err().as_deref(), Some(UNKNOWN));
+        // 25 MB of zeros squeezes to a few kB
+        let (_b, p) = tmp("b.docx", &mk("word/document.xml", &vec![b' '; 25 << 20]));
+        assert_eq!(go(&p).err().as_deref(), Some(TOO_BIG));
+        let (_c, p) = tmp(
+            "c.docx",
+            &mk("word/document.xml", b"<w:document><w:p></w:document>"),
+        );
+        assert!(go(&p).is_err());
+    }
+
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(60)
+    }
+    fn sh(
+        c: &str,
+        stop: &AtomicBool,
+        deadline: Instant,
+        cap: usize,
+        mem: u64,
+    ) -> Result<Vec<u8>, String> {
+        run(
+            "sh",
+            &[OsStr::new("-c"), OsStr::new(c)],
+            stop,
+            deadline,
+            cap,
+            mem,
+        )
+    }
+    fn small(f: impl FnOnce(&mut Limits)) -> Limits {
+        let mut l = Limits::default();
+        f(&mut l);
+        l
+    }
+    fn rd(p: &Path, l: &Limits) -> Result<Doc, String> {
+        read_with(p, &AtomicBool::new(false), &mut |_, _| {}, l)
+    }
+
+    #[test]
+    fn a_missing_poppler_says_how_to_get_it() {
+        let e = run(
+            "wilco-no-such-tool",
+            &[],
+            &AtomicBool::new(false),
+            far(),
+            10,
+            1 << 30,
+        )
+        .err();
+        assert_eq!(e.as_deref(), Some(NO_POPPLER));
+    }
+
+    #[test]
+    fn a_chatty_tool_is_killed() {
+        let r = sh("yes", &AtomicBool::new(false), far(), 1000, 3 << 30);
+        assert_eq!(r.err().as_deref(), Some(TOO_MUCH));
+    }
+
+    #[test]
+    fn stop_from_another_thread_ends_a_running_tool() {
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            s2.store(true, Ordering::SeqCst);
+        });
+        let t = Instant::now();
+        let r = run("sleep", &[OsStr::new("30")], &stop, far(), 10, 3 << 30);
+        assert_eq!(r.err().as_deref(), Some(STOPPED));
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_tool_past_the_deadline_is_killed() {
+        let t = Instant::now();
+        let d = t + Duration::from_secs(1);
+        let r = run(
+            "sleep",
+            &[OsStr::new("30")],
+            &AtomicBool::new(false),
+            d,
+            10,
+            3 << 30,
+        );
+        assert_eq!(r.err().as_deref(), Some(TOO_LONG));
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn one_deadline_covers_the_whole_read() {
+        let l = small(|l| l.time = Duration::ZERO);
+        assert_eq!(
+            rd(&fx("three-pages.pdf"), &l).err().as_deref(),
+            Some(TOO_LONG)
+        );
+    }
+
+    #[test]
+    fn one_deadline_covers_every_call() {
+        let (_k, p) = tmp("big.pdf", &pdf(45));
+        let l = small(|l| l.time = Duration::from_millis(1500));
+        let r = read_with(
+            &p,
+            &AtomicBool::new(false),
+            &mut |_, _| std::thread::sleep(Duration::from_millis(1600)),
+            &l,
+        );
+        assert_eq!(r.err().as_deref(), Some(TOO_LONG));
+    }
+
+    #[test]
+    fn the_memory_limit_reaches_the_tool() {
+        let r = sh("ulimit -v", &AtomicBool::new(false), far(), 100, 1 << 30).unwrap();
+        assert_eq!(String::from_utf8_lossy(&r).trim(), "1048576");
+    }
+
+    #[test]
+    fn the_text_budget_is_for_the_whole_pdf() {
+        // each batch of 20 pages is under the budget, both together are not
+        let (_k, p) = tmp("big.pdf", &pdf(40));
+        let one = go(&p).unwrap().pages[..20].join("").len();
+        let l = small(|l| l.text = one + one / 2);
+        assert_eq!(rd(&p, &l).err().as_deref(), Some(TOO_MUCH));
+        assert_eq!(
+            rd(&fx("three-pages.pdf"), &small(|l| l.text = 100))
+                .err()
+                .as_deref(),
+            Some(TOO_MUCH)
+        );
+    }
+
+    #[test]
+    fn a_bounded_read_stops_at_the_limit() {
+        struct Count<R>(R, std::rc::Rc<std::cell::Cell<usize>>);
+        impl<R: Read> Read for Count<R> {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.read(b)?;
+                self.1.set(self.1.get() + n);
+                Ok(n)
+            }
+        }
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+        let endless = Count(std::io::repeat(b' ').take(50_000_000), seen.clone());
+        assert_eq!(bounded(endless, 1000).err().as_deref(), Some(TOO_BIG));
+        assert_eq!(seen.get(), 1001);
+    }
+
+    #[test]
+    fn a_docx_bigger_than_its_cap_is_too_big() {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated),
+        )
+        .unwrap();
+        z.write_all(&vec![b' '; 1 << 20]).unwrap();
+        let (_k, p) = tmp("b.docx", &z.finish().unwrap().into_inner());
+        let l = small(|l| l.file = 4096);
+        assert_eq!(rd(&p, &l).err().as_deref(), Some(TOO_BIG));
+    }
+
+    #[test]
+    fn not_ordinary_files_fail_plainly_and_fast() {
+        let t = Instant::now();
+        let d = tempfile::tempdir().unwrap();
+        let fifo = d.path().join("pipe.txt");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(go(&fifo).err().as_deref(), Some(NOT_A_FILE));
+        assert_eq!(go(d.path()).err().as_deref(), Some(NOT_A_FILE));
+        assert_eq!(
+            go(Path::new("/dev/zero")).err().as_deref(),
+            Some(NOT_A_FILE)
+        );
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_name_starting_with_a_dash_reads() {
+        let (_k, p) = tmp("-v.pdf", &pdf(1));
+        assert!(go(&p).unwrap().pages[0].contains("page 1 of Linia"));
+    }
+
+    #[test]
+    fn a_stray_form_feed_is_not_trusted_for_page_numbers() {
+        assert_eq!(pages_of("a\x0cb\x0c", 2).unwrap(), vec!["a", "b"]);
+        assert!(pages_of("a\x0cb\x0cc\x0c", 2).is_none());
+        assert!(pages_of("a\x0cb", 2).is_none());
+    }
+
+    #[test]
+    fn a_pdf_that_forbids_copying_is_refused() {
+        assert_eq!(go(&fx("nocopy.pdf")).err().as_deref(), Some(NO_COPY));
+    }
+
+    #[test]
+    fn nul_later_in_a_text_file_is_not_text() {
+        let mut b = vec![b'a'; 9000];
+        b.push(0);
+        let (_k, p) = tmp("late.txt", &b);
+        assert_eq!(go(&p).err().as_deref(), Some(UNKNOWN));
+    }
+
+    #[test]
+    fn a_text_box_does_not_clear_its_paragraph() {
+        let xml = br#"<w:document xmlns:w="x"><w:body><w:p><w:r><w:t>Before </w:t></w:r><w:r><w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent></w:r><w:r><w:t>after</w:t></w:r></w:p></w:body></w:document>"#;
+        let t = docx_text(xml, 1 << 20).unwrap();
+        assert!(t.contains("boxed"));
+        assert!(t.contains("Before after"));
+    }
+
+    #[test]
+    fn the_last_pages_line_wins() {
+        let info = "Title: x\nPages: 99\nPages:   3\nEncrypted: no\n";
+        assert_eq!(field(info, "Pages:"), Some("3"));
+        assert_eq!(field(info, "Nope:"), None);
+    }
+
+    #[test]
+    fn clean_name_drops_control_and_bidi() {
+        assert_eq!(clean_name("a\u{202e}b\u{0}c\nd\u{2066}.txt"), "abcd.txt");
+        let long = "x".repeat(200);
+        let c = clean_name(&long);
+        assert_eq!(c.chars().count(), 80);
+        assert!(c.ends_with('…'));
+        assert_eq!(clean_name("lease-2026.pdf"), "lease-2026.pdf");
+    }
+}

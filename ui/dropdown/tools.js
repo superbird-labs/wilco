@@ -3,7 +3,8 @@
 import { ic } from './look/icons.js';
 import { el } from './now.js';
 
-/** `items()`: [{ id, group, icon, name, who, key, word }], looked at each time the menu opens;
+/** `items()`: [{ id, group, icon, name, who, key, word, off?, fix? }], looked at each time the menu opens;
+ *  an `off` row says why in `who`, and opens nothing; with a `fix` ({ label, act }) it runs that instead.
  *  `onPick(id)` runs the chosen one; `onToggle(open)` is told when it opens or closes. */
 export function setupTools({ menu, input, items, onPick, onToggle = () => {} }) {
   let rows = [], at = 0, bySlash = false;
@@ -24,10 +25,12 @@ export function setupTools({ menu, input, items, onPick, onToggle = () => {} }) 
       b.id = `tool-${t.id}`;
       b.setAttribute('role', 'option');
       b.setAttribute('aria-selected', String(i === at));
+      if (t.off) b.classList.add('off');
+      if (t.off && !t.fix) b.setAttribute('aria-disabled', 'true');
       b.tabIndex = -1;
       tile.append(ic(t.icon));
       words.append(el('b', '', t.name), el('span', '', t.who));
-      b.append(tile, words, ...(t.key ? [el('kbd', '', t.key)] : []));
+      b.append(tile, words, ...(t.off && t.fix ? [el('span', 'mend', t.fix.label)] : t.key ? [el('kbd', '', t.key)] : []));
       b.addEventListener('mousedown', e => e.preventDefault());   // the words keep the focus
       b.addEventListener('click', () => pick(i));
       kids.push(b);
@@ -49,7 +52,8 @@ export function setupTools({ menu, input, items, onPick, onToggle = () => {} }) 
     const t = rows[i];
     if (bySlash) input.value = '';
     close();
-    if (t) onPick(t.id);
+    if (t && !t.off) onPick(t.id);
+    else t?.fix?.act();
   }
   // typing "/" at the start opens it, and what follows filters it; other words close it
   input.addEventListener('input', () => {

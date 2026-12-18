@@ -1,6 +1,6 @@
 # Wilco
 
-A fully local AI app in your Omarchy top bar.
+A fully local AI app in your Linux top bar.
 
 Click the wing in the bar and a panel drops down. Ask a question, draw a picture from a few words, have a recording written out, have an answer read aloud, or call a model and talk it through out loud. Every model runs on your own graphics card or processor. Nothing you type, say or draw leaves the computer.
 
@@ -36,6 +36,10 @@ Click the wing in the bar and a panel drops down. Ask a question, draw a picture
 - **Read aloud.** Any answer can be read aloud with a local voice.
 - **Call.** Press Ctrl+Space, or the round button, and talk. The model's face fills the panel, your words land on the tape as you say them, and the answer fills in word by word as it is spoken. Talk over it to cut in. Hang up and the call stays in the panel as a card, and in Sessions as a tape you can read back.
 - **Dictate.** The microphone in the field types what you say, for you to send.
+- **Documents.** Type `/doc`, or press the document icon, and add up to 10 files: `.txt`, `.md`, `.pdf` and `.docx`. They are read on this computer, and the answer says which file and page each part came from. When the files are too big for the model, only the passages that match the question go in.
+- **Read a web page.** Type `/web` and give an address. Nothing is fetched until you press **Get this page**, and every page asks again, links the model suggests too. No cookies, no scripts, and nothing you wrote is sent.
+- **Use this computer.** Type `/pc`. In this version Wilco works only on a private desk: a small desktop of its own in a window, which it cannot reach out of. You open the apps it needs; it asks before every click and every key. Its screenshots are never kept.
+- **Tools need a model that can call them.** The panel checks a model the first time a tool needs it and offers **Add a model** if none can.
 - **One address for other apps.** Wilco serves your models at `http://127.0.0.1:4321` with the OpenAI API and the Messages API.
 
 ## The crew
@@ -87,14 +91,14 @@ Each model has a dossier: what it can do, its context, size, licence and maker, 
 
 ## Requirements
 
-- **Linux on x86-64.** Wilco is made for Arch and Omarchy with Hyprland. The panel uses layer-shell, so other wlroots desktops (Sway, for one) and KDE work too; the bar widget is Omarchy's, and other desktops get a tray icon.
+- **Linux on x86-64.** Wilco runs on Wayland desktops with layer-shell: Hyprland, Sway and other wlroots desktops, and KDE. It sits in the bar as a tray icon, and as a bar widget where the bar takes one. Arch is packaged first; other distributions build from source for now.
 - **A graphics card helps a lot.** NVIDIA cards get the CUDA build of llama.cpp (CUDA 13 or 12, picked by the driver; `nvidia-utils` lets Wilco find the card). AMD and other cards get the Vulkan build. Without a card everything runs on the processor, slower. A 4 GB laptop card is enough for the everyday models, one heavy model at a time.
 - **Disk.** The program is small. The engine it fetches on first start is about 650 MB with CUDA (less for Vulkan or the processor). Models take the room: the smallest set (one quick model) is 1.7 GB, the full starter pack for a 4 GB card about 34 GB.
 - **For some jobs:** `ffmpeg` (recordings and videos into words), `pipewire-audio` (reading aloud and calls, through `pw-play`), `xdg-utils` (opening pictures and folders).
 
 ## Install
 
-### Arch and Omarchy (AUR)
+### Arch (AUR)
 
 ```sh
 yay -S wilco          # or any AUR helper
@@ -108,7 +112,7 @@ cd wilco/packaging/arch
 makepkg -si
 ```
 
-This installs `/usr/bin/wilco`, the launcher entry, the icon and the Omarchy bar widget in `/usr/share/wilco/omarchy`.
+This installs `/usr/bin/wilco`, the launcher entry, the icon and the optional Omarchy bar widget in `/usr/share/wilco/omarchy`.
 
 ### From source
 
@@ -125,7 +129,7 @@ wilco --version
 
 The panel and the full app (`ui/`) are built into the binary, so there is nothing else to copy. The first build fetches ONNX Runtime for the small listening models, so it needs the network once.
 
-### The bar widget (Omarchy)
+### The bar widget (optional, for the Omarchy bar)
 
 ```sh
 mkdir -p ~/.config/omarchy/plugins
@@ -217,6 +221,8 @@ Real model ids work too.
 
 - Everything runs on this computer. The address, the engine and the voice listen on `127.0.0.1` only.
 - The only network traffic is downloads you start (models, voices) and the engines and listening models fetched the first time they are needed. Engines are checked against GitHub's published sha256 and models against Hugging Face's before they are used.
+- A web page you ask for is the one other thing that leaves: after you press **Get this page**, a DNS lookup of the site's name and the request for the page, with up to 5 redirects on the same site (through your proxy, if you set one).
+- Wilco never types into a field it knows is a password field. This is best effort, not a guarantee.
 - No account, no telemetry.
 - What is kept, and where:
   - Settings and the key: `~/.config/wilco/config.json`, readable only by you.
@@ -289,7 +295,7 @@ crates/wilco        the app and the wilco command: tray, panel, full app, engine
 ui/dropdown         the panel: plain HTML, CSS and JS; look/ holds the fonts, icons, crew and art
 ui/app              the full app's pages
 ui/test             the UI tests (node:test and playwright-core)
-desktop/omarchy     the Omarchy bar widget
+desktop/omarchy     the optional bar widget for the Omarchy bar
 assets/wing         the wing mark and its tray icons
 packaging           the Arch PKGBUILD, desktop entry and icon
 tools               headless checks, the desktop migration and the wing builder

@@ -34,3 +34,20 @@ function note(text) {
     return { face: "", frees: "" }
   }
 }
+
+// Whether the app's private desk is up, as the app writes it ($XDG_RUNTIME_DIR/wilco.desk);
+// anything odd reads as no desk.
+function desk(text) {
+  return String(text || "").trim() === "up"
+}
+
+// The call going on, as the app writes it ($XDG_RUNTIME_DIR/wilco.call): who is on the line, and
+// whether it is muted; anything odd reads as no one.
+function call(text) {
+  try {
+    var c = JSON.parse(text)
+    return { who: typeof c.who === "string" ? c.who.slice(0, 40) : "", muted: c.muted === true }
+  } catch (e) {
+    return { who: "", muted: false }
+  }
+}

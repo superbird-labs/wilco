@@ -1121,6 +1121,34 @@ test('test flight streams and shows measured speed', async () => {
   await page.waitForFunction(() => location.hash === '#models');
 });
 
+test('dossier_shows_uses_tools_after_flight', async () => {
+  const page = await open({ hash: '#models/qwen3.6-35b-a3b-IQ4_XS', models: CREW_MODELS, replies: { tool_check: true } });
+  await page.waitForFunction(() => window.__now);
+  await page.evaluate(n => window.__now.onmessage(n), AFULL);
+  const d = page.locator('.dossier-page');
+  await d.locator('button:text("Test flight")').click();
+  await page.waitForFunction(() => window.__ch?.test_flight);
+  await page.evaluate(() => window.__ch.test_flight.onmessage({ kind: 'Words', text: 'Wilco means will comply.' }));
+  assert.ok(await d.locator('.flight .uses').isHidden(), 'nothing said before it lands');
+  assert.equal((await calls(page, 'tool_check')).length, 0, 'checked only after the flight');
+  await page.evaluate(() => window.__ch.test_flight.onmessage({ kind: 'Done', tokens: 6, per_second: 20 }));
+  await page.waitForSelector('.flight .uses:text("Uses tools: yes")');
+  assert.deepEqual((await calls(page, 'tool_check')).map(c => c[1]), [{ id: 'qwen3.6-35b-a3b-IQ4_XS' }]);
+  // under the measured speed
+  const [read, uses] = await Promise.all(['.flight .read', '.flight .uses'].map(s => d.locator(s).boundingBox()));
+  assert.ok(uses.y >= read.y + read.height, 'below the reading');
+  // a model that cannot
+  await page.evaluate(() => { window.__replies = { tool_check: false }; });
+  await d.locator('button:text("Test flight")').click();
+  await page.evaluate(() => window.__ch.test_flight.onmessage({ kind: 'Done', tokens: 6, per_second: 20 }));
+  await page.waitForSelector('.flight .uses:text("Uses tools: no")');
+  // a check that could not run says why
+  await page.evaluate(() => { window.__replies = { tool_check: { error: 'Wait for the answer to end.' } }; });
+  await d.locator('button:text("Test flight")').click();
+  await page.evaluate(() => window.__ch.test_flight.onmessage({ kind: 'Done', tokens: 6, per_second: 20 }));
+  await page.waitForSelector('.flight .uses:text("Could not check tools: Wait for the answer to end.")');
+});
+
 test('a dossier says what it can of a model it has no facts for, and the tool check wins over the card', async () => {
   const page = await open({ hash: '#models/Huge-400B', models: [...CREW_MODELS, { ...CREW_MODELS[3], id: 'gemma-4-E2B-it-Q4_0', tool_check: false,
     facts: { languages: ['English', 'Greek'], languages_said: null, tools: true, tools_from: 'chat template', thinks: false, talks: true, sees: true, hears: true, speaks: false,
@@ -1441,4 +1469,26 @@ test('the dossier says when a tested model sleeps again, from the sleep setting'
     const page = await open({ hash: '#models/LFM3-1.7B-Q8_0', replies: { settings: { ...SETTINGS, sleep_minutes: mins } } });
     await page.waitForFunction(w => document.querySelector('.acts3 .note').textContent === w, want);
   }
+});
+
+test('a_reopened_session_shows_its_trail', async () => {
+  const job = { id: 'j', kind: 'ask', title: 'What do I owe if I leave in March?', created: now - 30, prompt: '', seed: 5, model: 'qwen3.6-35b-a3b-fast', took_ms: 9000, text: '', files: [],
+    turns: [['user', 'What do I owe if I leave in March?'], ['assistant', 'Two months.']],
+    steps: [
+      { tool: 'doc', text: 'Read lease-2026.pdf, pages 4 to 6', ms: 1200, failed: false },
+      { tool: 'doc', text: '<b>This PDF</b> is pictures of pages. Wilco cannot read those yet.', ms: 300, failed: true },
+      { tool: 'globe', text: 'Got linia.ro', ms: 2500, failed: false },
+    ] };
+  const page = await open({ sheets: [job, ...SHEETS] });
+  // the look's tool-job frame: the trail laid open, read from the saved steps
+  const ol = page.locator('.sheet .body .trail');
+  await ol.waitFor();
+  assert.deepEqual(await ol.locator('.st').evaluateAll(l => l.map(e => e.className)), ['st', 'st fail', 'st']);
+  assert.deepEqual(await ol.locator('.st .t').allInnerTexts(), ['Read lease-2026.pdf, pages 4 to 6', '<b>This PDF</b> is pictures of pages. Wilco cannot read those yet.', 'Got linia.ro']);
+  assert.deepEqual(await ol.locator('.st time').allInnerTexts(), ['1.2 s', '', '2.5 s']);
+  assert.equal(await ol.locator('.st.fail .t').evaluate(e => getComputedStyle(e).color), 'rgb(224, 72, 61)');
+  await page.screenshot({ path: `${SHOTS}/app-job-trail.png` });
+  // a sheet without steps has no trail
+  await page.locator('.sessions .row', { hasText: SHEETS[0].title }).click();
+  assert.equal(await page.locator('.sheet .body .trail').count(), 0);
 });

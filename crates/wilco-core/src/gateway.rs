@@ -784,6 +784,26 @@ mod tests {
     }
 
     #[test]
+    fn tools_and_tool_calls_pass_through() {
+        let (g, up) = start_pair();
+        let sent = r#"{"model":"talk","stream":true,"parallel_tool_calls":false,"tool_choice":"auto","tools":[{"type":"function","function":{"name":"what_time_is_it","parameters":{"type":"object","properties":{}}}}],"messages":[{"role":"user","content":"t"},{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"what_time_is_it","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"09:00"}]}"#;
+        let chunks = [
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"function\":{\"name\":\"what_time_is_it\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        ];
+        up.streams(&chunks);
+        let reply = post(&g, Some(&g.key), sent);
+        let sent: serde_json::Value = serde_json::from_str(sent).unwrap();
+        let got = up.last_body();
+        for k in ["tools", "tool_choice", "parallel_tool_calls", "messages"] {
+            assert_eq!(got[k], sent[k], "{k} as sent");
+        }
+        for c in chunks {
+            assert!(reply.body.contains(c), "chunk byte for byte: {c}");
+        }
+    }
+
+    #[test]
     fn talk_keeps_thinking() {
         let (g, up) = start_pair();
         post(&g, Some(&g.key), CHAT);

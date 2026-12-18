@@ -56,6 +56,12 @@ pub(crate) struct Shared {
     pub(crate) conversation: Mutex<Option<wilco_core::sheets::Sheet>>,
     /// The model writing an answer now, and when that answer started (which answer it is).
     pub(crate) answering: Mutex<Option<(Instant, String)>>,
+    /// The job with tools running now.
+    pub(crate) working: Mutex<Option<crate::working::Working>>,
+    /// The documents and pages the conversation holds.
+    pub(crate) attached: Mutex<Vec<crate::working::Held>>,
+    /// The private desk Use this computer works on, while it runs.
+    pub(crate) desk: Mutex<Option<crate::working::DeskHeld>>,
 }
 
 pub(crate) enum Msg {
@@ -376,7 +382,7 @@ fn test_flight(id: String, on: Channel<Piece>, state: State<Shared>) -> Result<(
 }
 
 /// Why a test flight cannot start now: it would take the engine from an answer.
-fn no_flight(ready: bool, answering: bool) -> Option<&'static str> {
+pub(crate) fn no_flight(ready: bool, answering: bool) -> Option<&'static str> {
     if !ready {
         Some("Not ready yet.")
     } else if answering {
@@ -399,10 +405,32 @@ pub(crate) fn stop_answer(state: &Shared) {
     if let Some(a) = state.asking.lock().unwrap().take() {
         a.stop();
     }
+    if let Some(w) = state.working.lock().unwrap().as_ref() {
+        w.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 pub(crate) fn selftest() -> Option<String> {
     std::env::var("WILCO_SELFTEST").ok()
+}
+
+/// The mark tools/private-data.sh leaves in a check's own data folder.
+const PRIVATE_MARK: &str = "private-check";
+
+/// Whether `data` is a check's own data folder: marked by tools/private-data.sh and inside
+/// the temporary folder `tmp`. Only there may the computer check approve actions by itself.
+fn private_check(data: &std::path::Path, tmp: &std::path::Path) -> bool {
+    let (Ok(data), Ok(tmp)) = (data.canonicalize(), tmp.canonicalize()) else {
+        return false;
+    };
+    data.starts_with(tmp) && data.join(PRIVATE_MARK).is_file()
+}
+
+/// Whether the page may approve the computer check's steps by itself: never in a real
+/// data folder, whatever the environment says.
+#[tauri::command]
+fn selftest_private() -> bool {
+    selftest().is_some() && private_check(&engines::data_root(), &std::env::temp_dir())
 }
 
 /// The end-to-end check's hook: with WILCO_SELFTEST unset the page gets nothing and this does nothing.
@@ -581,8 +609,26 @@ pub fn quit_running() {
     }
 }
 
+/// What the bar is told: a call is live whatever else goes on.
+fn state_word(call: bool, working: bool) -> &'static str {
+    if call {
+        "call"
+    } else if working {
+        "work"
+    } else {
+        "rest"
+    }
+}
+
+/// A call is going on, as the running app told the bar.
+pub(crate) fn on_call() -> bool {
+    runtime_file("wilco.state")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|s| s.trim() == "call")
+}
+
 /// The app's state for the desktop's own bar (the Omarchy widget watches it):
-/// `work`, `rest`, or `off` after Quit.
+/// `call`, `work`, `rest`, or `off` after Quit.
 /// shortcut: a killed app leaves `rest` behind; a pid check would catch that.
 fn say_state(state: &str) {
     if let Some(p) = runtime_file("wilco.state") {
@@ -610,9 +656,10 @@ fn tray_thread(app: AppHandle) {
             }
             let working = st.busy.load(Ordering::SeqCst) > 0
                 || matches!(*st.status.lock().unwrap(), Status::Starting(_));
-            if said != Some(working) {
-                say_state(if working { "work" } else { "rest" });
-                said = Some(working);
+            let state = state_word(panel::CALL.load(Ordering::SeqCst), working);
+            if said != Some(state) {
+                say_state(state);
+                said = Some(state);
             }
             if !working && !was_working {
                 continue;
@@ -667,6 +714,7 @@ pub(crate) fn quit(app: &AppHandle) {
         let _ = tx.send(crate::pictures::Msg::Quit);
     }
     say_state("off");
+    crate::working::say_desk(false);
     if let Some(p) = runtime_file("wilco.pid") {
         let _ = std::fs::remove_file(p);
     }
@@ -718,9 +766,18 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
                 Ok(crate::cmd::Cmd::Talk) => {
                     let _ = app.run_on_main_thread(panel::talk);
                 }
+                Ok(crate::cmd::Cmd::Call(what)) => {
+                    let _ = app.run_on_main_thread(move || panel::call(what));
+                }
                 Ok(crate::cmd::Cmd::UnloadAll) => {
                     let a = app.clone();
                     std::thread::spawn(move || crate::settings::unload_all(&a));
+                }
+                // the wing's menu, `wilco desk stop`: the pages ask again whether it is up
+                Ok(crate::cmd::Cmd::DeskStop)
+                    if crate::working::end_desk(&app.state::<Shared>()) =>
+                {
+                    let _ = tauri::Emitter::emit(app, "desk", ());
                 }
                 _ => {}
             }
@@ -743,6 +800,9 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             realtime: Mutex::new(None),
             conversation: Mutex::new(None),
             answering: Mutex::new(None),
+            working: Mutex::new(None),
+            attached: Mutex::new(vec![]),
+            desk: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             hide_panel,
@@ -750,7 +810,13 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             ask,
             test_flight,
             stop,
+            crate::working::work,
+            crate::working::approve,
+            crate::working::start_desk,
+            crate::working::stop_desk,
+            crate::working::tool_check,
             selftest_step,
+            selftest_private,
             crate::shelf::models,
             crate::shelf::watch_models,
             crate::shelf::load,
@@ -777,6 +843,7 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::pictures::stop_draw,
             crate::pictures::open_picture,
             crate::panel::panel_place,
+            crate::panel::call_state,
             crate::listening::listen_file,
             crate::listening::stop_listen,
             crate::listening::record,
@@ -791,6 +858,20 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::sheets::take_pick_up,
             crate::sheets::this_computer,
             crate::sheets::open_sheets,
+            crate::sheets::reopen_sheet,
+            crate::working::read_document,
+            crate::working::stop_reading,
+            crate::working::remove_attached,
+            crate::working::new_conversation,
+            crate::working::pick_files,
+            crate::working::open_attached,
+            crate::working::attached_page,
+            crate::working::fetch_page,
+            crate::working::tools_available,
+            crate::working::desk_seen,
+            crate::working::desk_apps,
+            crate::working::open_app,
+            crate::working::desk_up,
             crate::sheets::keep_call_sheet,
             crate::settings::settings,
             crate::settings::set_autostart,
@@ -821,6 +902,8 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             if let Some(p) = runtime_file("wilco.pid") {
                 let _ = std::fs::write(p, std::process::id().to_string());
             }
+            // a desk said up by a Wilco that was killed went with it
+            crate::working::say_desk(false);
             // logout or `wilco quit` (SIGTERM, SIGHUP) quits like the menu does
             let h = handle.clone();
             let _ = ctrlc::set_handler(move || {
@@ -873,6 +956,26 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_private_check_approves_by_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data/wilco");
+        std::fs::create_dir_all(&data).unwrap();
+        assert!(!private_check(&data, &std::env::temp_dir()), "no mark");
+        std::fs::write(data.join(PRIVATE_MARK), "").unwrap();
+        assert!(private_check(&data, &std::env::temp_dir()));
+        // the mark outside the temporary folder (a real data folder) does not count
+        assert!(!private_check(&data, &tmp.path().join("elsewhere")));
+    }
+
+    #[test]
+    fn the_bar_is_told_call_over_work_and_rest() {
+        assert_eq!(state_word(true, true), "call");
+        assert_eq!(state_word(true, false), "call");
+        assert_eq!(state_word(false, true), "work");
+        assert_eq!(state_word(false, false), "rest");
+    }
 
     #[test]
     fn a_model_out_of_room_on_the_card_says_so() {

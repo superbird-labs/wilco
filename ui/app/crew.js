@@ -9,7 +9,7 @@ import { ic } from '../look/icons.js';
 import { crewOf } from '../look/crew.js';
 
 const ROLE = { ...NAME, draw: 'Draws' };
-const KINDS = { text: ['talk', 'talk-spoken', 'quick', 'talk-careful'], pictures: ['see'], voice: ['listen', 'voice', 'voice-to-voice'], drawing: ['draw'] };
+const KINDS = { text: ['talk', 'talk-spoken', 'quick', 'talk-careful', 'work'], pictures: ['see'], voice: ['listen', 'voice', 'voice-to-voice'], drawing: ['draw'] };
 const LOADING = ['Loading', 'Waking', 'Starting'];
 const pct = p => `${Math.round((p || 0) * 100)}%`;
 const gb1 = b => ((b ?? 0) / 2 ** 30).toFixed(1);
@@ -466,6 +466,11 @@ export function setupCrew({ root, invoke, Channel, remove }) {
       first.textContent = mine.first ? `first word after ${secs(mine.first - mine.t0)} s` : '';
       how.textContent = mine.state === 'done' ? 'measured just now' : '';
     }
+    // the tool check, run once the flight lands
+    const uses = fl.querySelector('.uses');
+    const said = mine?.uses == null ? mine?.unchecked && `Could not check tools: ${mine.unchecked}` : `Uses tools: ${mine.uses ? 'yes' : 'no'}`;
+    uses.hidden = mine?.state !== 'done' || !said;
+    uses.textContent = said || '';
     const fly = $('#fly');
     if (mine?.state === 'flying') {
       fly.replaceChildren(ic('stop'), 'Stop');
@@ -491,6 +496,7 @@ export function setupCrew({ root, invoke, Channel, remove }) {
       }
       else if (ev.kind === 'Failed') Object.assign(f, { state: 'failed', error: ev.text });
       drawFlight();
+      if (ev.kind === 'Done') invoke('tool_check', { id: f.id }).then(y => { f.uses = y; }, e => { f.unchecked = String(e); }).then(() => { if (flight === f) drawFlight(); });
       if (f.state !== 'flying') drawLive();
     };
     invoke('test_flight', { id: open, on }).catch(e => on.onmessage({ kind: 'Failed', text: String(e) }));

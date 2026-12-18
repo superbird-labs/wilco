@@ -10,6 +10,7 @@ export const NAME = {
   'talk-spoken': 'Answers when you talk',
   quick: 'Quick',
   'talk-careful': 'Careful',
+  work: 'Jobs with tools',
   see: 'Reads pictures',
   listen: 'Writes down speech',
   voice: 'Reads aloud',
@@ -41,7 +42,7 @@ const pct = p => `${Math.round((p || 0) * 100)}%`;
 
 /* a running thing's state as the board says it: [data-state, words] */
 // the jobs that answer through the app, one answering model at a time
-const ANSWERS = new Set(['talk', 'talk-spoken', 'quick', 'talk-careful', 'see']);
+const ANSWERS = new Set(['talk', 'talk-spoken', 'quick', 'talk-careful', 'work', 'see']);
 const RUN = { Ready: ['in-memory', 'in memory'], Asleep: ['asleep', 'asleep'], Unloading: ['unloading', 'unloading'], Failed: ['failed', 'could not load'], Starting: ['loading', 'starting'] };
 
 /* fills `list` with the board; `onChange` runs after a choice counts, `onSaid` hears Hear it */

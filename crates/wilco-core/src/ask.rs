@@ -21,6 +21,31 @@ pub enum Piece {
     Words(String),
     Done(Speed),
     Failed(String),
+    /// A tool step began; `tool` is doc, globe, monitor, eye or check.
+    Step {
+        id: String,
+        tool: String,
+        text: String,
+        done_text: String,
+    },
+    StepDone {
+        id: String,
+        note: Option<String>,
+    },
+    /// `fix` is `"go_on"` or none.
+    StepFailed {
+        id: String,
+        text: String,
+        fix: Option<String>,
+    },
+    /// Waiting for the person's yes; `picture` is a `data:image/png;base64,` URL.
+    Approve {
+        id: String,
+        what: String,
+        typed: Option<String>,
+        note: Option<String>,
+        picture: Option<String>,
+    },
 }
 
 /// `{kind, text}` for most; `Done` is flat: `{kind:"Done", tokens?, per_second?}`.
@@ -50,16 +75,61 @@ impl Serialize for Piece {
                     m.serialize_entry("per_second", &t)?;
                 }
             }
+            Piece::Step {
+                id,
+                tool,
+                text,
+                done_text,
+            } => {
+                m.serialize_entry("kind", "Step")?;
+                m.serialize_entry("id", id)?;
+                m.serialize_entry("tool", tool)?;
+                m.serialize_entry("text", text)?;
+                m.serialize_entry("done_text", done_text)?;
+            }
+            Piece::StepDone { id, note } => {
+                m.serialize_entry("kind", "StepDone")?;
+                m.serialize_entry("id", id)?;
+                opt(&mut m, "note", note)?;
+            }
+            Piece::StepFailed { id, text, fix } => {
+                m.serialize_entry("kind", "StepFailed")?;
+                m.serialize_entry("id", id)?;
+                m.serialize_entry("text", text)?;
+                opt(&mut m, "fix", fix)?;
+            }
+            Piece::Approve {
+                id,
+                what,
+                typed,
+                note,
+                picture,
+            } => {
+                m.serialize_entry("kind", "Approve")?;
+                m.serialize_entry("id", id)?;
+                m.serialize_entry("what", what)?;
+                opt(&mut m, "typed", typed)?;
+                opt(&mut m, "note", note)?;
+                opt(&mut m, "picture", picture)?;
+            }
         }
         m.end()
     }
+}
+
+fn opt<M: serde::ser::SerializeMap>(
+    m: &mut M,
+    k: &str,
+    v: &Option<String>,
+) -> Result<(), M::Error> {
+    v.as_ref().map_or(Ok(()), |v| m.serialize_entry(k, v))
 }
 
 /// One line of an OpenAI-style event stream.
 pub const FULL: &str = "The conversation is too long for this model. Start a new one.";
 
 /// An engine error object (`{"message", "type"}`) in plain words.
-fn engine_error(e: &serde_json::Value) -> Option<String> {
+pub(crate) fn engine_error(e: &serde_json::Value) -> Option<String> {
     let msg = e["message"].as_str()?;
     Some(
         if e["type"] == "exceed_context_size_error" || msg.contains("exceeds the available context")
@@ -373,6 +443,70 @@ mod tests {
         );
     }
 
+    #[test]
+    fn new_kinds_serialize_flat() {
+        use serde_json::json;
+        let j = |p: Piece| serde_json::to_value(p).unwrap();
+        assert_eq!(
+            j(Piece::Step {
+                id: "s1".into(),
+                tool: "doc".into(),
+                text: "Reading".into(),
+                done_text: "Read".into()
+            }),
+            json!({"kind":"Step","id":"s1","tool":"doc","text":"Reading","done_text":"Read"})
+        );
+        assert_eq!(
+            j(Piece::StepDone {
+                id: "s1".into(),
+                note: None
+            }),
+            json!({"kind":"StepDone","id":"s1"})
+        );
+        assert_eq!(
+            j(Piece::StepDone {
+                id: "s1".into(),
+                note: Some("2 pages".into())
+            }),
+            json!({"kind":"StepDone","id":"s1","note":"2 pages"})
+        );
+        assert_eq!(
+            j(Piece::StepFailed {
+                id: "s1".into(),
+                text: "No".into(),
+                fix: None
+            }),
+            json!({"kind":"StepFailed","id":"s1","text":"No"})
+        );
+        assert_eq!(
+            j(Piece::StepFailed {
+                id: "s1".into(),
+                text: "No".into(),
+                fix: Some("go_on".into())
+            }),
+            json!({"kind":"StepFailed","id":"s1","text":"No","fix":"go_on"})
+        );
+        assert_eq!(
+            j(Piece::Approve {
+                id: "s2".into(),
+                what: "Click".into(),
+                typed: None,
+                note: None,
+                picture: None
+            }),
+            json!({"kind":"Approve","id":"s2","what":"Click"})
+        );
+        assert_eq!(
+            j(Piece::Approve {
+                id: "s2".into(),
+                what: "Type".into(),
+                typed: Some("hi".into()),
+                note: Some("n".into()),
+                picture: Some("data:image/png;base64,AA".into())
+            }),
+            json!({"kind":"Approve","id":"s2","what":"Type","typed":"hi","note":"n","picture":"data:image/png;base64,AA"})
+        );
+    }
     #[test]
     fn done_without_timings_omits_fields() {
         let p = parse_sse_line("data: [DONE]").unwrap();

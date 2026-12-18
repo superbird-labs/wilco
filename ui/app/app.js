@@ -508,7 +508,7 @@ const board = setupBoard({
   look: { face: id => (id ? face(id) : wing()), name: nameOf },
 });
 // what a model can do, from the jobs it could be chosen for
-const CAN = { talk: 'Answers', 'talk-spoken': 'Answers', quick: 'Answers', 'talk-careful': 'Answers', see: 'Reads pictures', listen: 'Writes down speech', 'voice-to-voice': 'Hears and answers aloud' };
+const CAN = { talk: 'Answers', 'talk-spoken': 'Answers', quick: 'Answers', 'talk-careful': 'Answers', work: 'Answers', see: 'Reads pictures', listen: 'Writes down speech', 'voice-to-voice': 'Hears and answers aloud' };
 const INPUT = { image: 'Reads pictures', audio: 'Hears sound' };
 async function computer() {
   board.refresh();

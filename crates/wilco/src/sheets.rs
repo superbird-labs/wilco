@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 use tauri::{AppHandle, Manager};
-use wilco_core::sheets::{self, Drawn, Kind, Part, Recording, Sheet};
+use wilco_core::sheets::{self, Attached, Drawn, Kind, Part, Recording, Sheet, StepRecord};
 
 /// Saves a new sheet. Keeping it never gets in the way of the answer itself.
 pub(crate) fn keep(sheet: &Sheet, files: &[(&str, &[u8])]) -> Option<String> {
@@ -49,13 +49,38 @@ pub(crate) fn keep_answer(
     model: &str,
     started: Instant,
 ) {
+    keep_job(
+        root,
+        conversation,
+        asked_in,
+        asked,
+        answer,
+        model,
+        started,
+        (&[], &[]),
+    );
+}
+
+/// [`keep_answer`] for a job with tools: its steps join the sheet's, and each
+/// document or page it holds (with the text read) is kept once, as a file of the sheet.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn keep_job(
+    root: &Path,
+    conversation: &Mutex<Option<Sheet>>,
+    asked_in: Option<String>,
+    asked: &[(String, String)],
+    answer: &str,
+    model: &str,
+    started: Instant,
+    job: (&[StepRecord], &[(Attached, String)]),
+) {
     let mut c = conversation.lock().unwrap();
     let moved = c
         .as_ref()
         .is_some_and(|s| !s.id.is_empty() && Some(&s.id) != asked_in.as_ref());
     match moved {
-        true => answer_into(root, &mut None, asked, answer, model, started),
-        false => answer_into(root, &mut c, asked, answer, model, started),
+        true => answer_into(root, &mut None, asked, answer, model, started, job),
+        false => answer_into(root, &mut c, asked, answer, model, started, job),
     }
 }
 
@@ -66,6 +91,7 @@ fn answer_into(
     answer: &str,
     model: &str,
     started: Instant,
+    (steps, held): (&[StepRecord], &[(Attached, String)]),
 ) {
     let Some(question) = asked.last() else { return };
     let answered = ("assistant".to_string(), answer.to_string());
@@ -81,7 +107,8 @@ fn answer_into(
             cut_answers(s);
             s.asked_at.push(at);
             (s.model, s.took_ms) = (Some(model.into()), took_ms);
-            match sheets::update(root, &s.id.clone(), s) {
+            s.steps.extend_from_slice(steps);
+            match attach(root, s, held).and_then(|_| sheets::update(root, &s.id.clone(), s)) {
                 Ok(()) => return,
                 // deleted outside the app: the same as deleted in it
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
@@ -98,10 +125,66 @@ fn answer_into(
         asked.iter().cloned().chain([answered]).collect()
     };
     s.model = Some(model.into());
+    s.steps = steps.to_vec();
     s.asked_at = vec![at];
     if let Some(id) = keep_in(root, &s, &[]) {
         s.id = id;
+        if !held.is_empty() {
+            if let Err(e) =
+                attach(root, &mut s, held).and_then(|_| sheets::update(root, &s.id.clone(), &s))
+            {
+                eprintln!("Could not keep the sheet: {e}");
+            }
+        }
         *c = Some(s);
+    }
+}
+
+/// Writes the text of each held item the sheet does not have yet.
+fn attach(root: &Path, s: &mut Sheet, held: &[(Attached, String)]) -> std::io::Result<()> {
+    for (a, text) in held {
+        if s.attached
+            .iter()
+            .any(|x| x.from == a.from && x.name == a.name)
+        {
+            continue;
+        }
+        // a number not taken: one may have been removed
+        let name = (1..)
+            .map(|n| format!("attached-{n}.txt"))
+            .find(|n| !s.files.contains(n))
+            .unwrap();
+        sheets::add_file(root, &s.id, &name, text.as_bytes())?;
+        s.files.push(name.clone());
+        s.attached.push(Attached {
+            text_file: name,
+            ..a.clone()
+        });
+    }
+    Ok(())
+}
+
+/// Document `name` taken out of the conversation: its sheet forgets it and its text.
+pub(crate) fn drop_attached(
+    root: &Path,
+    conversation: &Mutex<Option<Sheet>>,
+    name: &str,
+) -> std::io::Result<()> {
+    let mut c = conversation.lock().unwrap();
+    let Some(s) = c.as_mut().filter(|s| !s.id.is_empty()) else {
+        return Ok(());
+    };
+    let Some(i) = s.attached.iter().position(|a| a.name == name) else {
+        return Ok(());
+    };
+    let mut next = s.clone();
+    let gone = next.attached.remove(i);
+    next.files.retain(|f| *f != gone.text_file);
+    sheets::update(root, &s.id, &next)?;
+    *s = next;
+    match sheets::remove_file(root, &s.id, &gone.text_file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -286,6 +369,21 @@ fn forget(conversation: &Mutex<Option<Sheet>>, id: &str) {
     }
 }
 
+/// Goes on with conversation `id` in the panel: it answers from the text its
+/// documents had when read, even after the files moved.
+#[tauri::command]
+pub fn reopen_sheet(id: String, app: AppHandle) -> Result<Sheet, String> {
+    let root = sheets::root();
+    let s = sheets::read(&root, &id).map_err(|e| e.to_string())?;
+    if s.kind != Kind::Ask {
+        return Err("Only a conversation can be gone on with.".into());
+    }
+    let state = app.state::<crate::app::Shared>();
+    *state.attached.lock().unwrap() = crate::working::held_of(&root, &s);
+    *state.conversation.lock().unwrap() = Some(s.clone());
+    Ok(s)
+}
+
 #[tauri::command]
 pub fn list_sheets() -> Vec<Sheet> {
     sheets::list(&sheets::root())
@@ -464,8 +562,15 @@ pub async fn this_computer() -> serde_json::Value {
 }
 
 /// The views of the full app that can be asked for by name; the name is the page's hash.
-const VIEWS: [&str; 7] = [
-    "today", "sessions", "pictures", "models", "roles", "computer", "settings",
+const VIEWS: [&str; 8] = [
+    "today",
+    "sessions",
+    "pictures",
+    "models",
+    "models/add",
+    "roles",
+    "computer",
+    "settings",
 ];
 
 fn view_hash(view: Option<&str>) -> Result<Option<&str>, String> {
@@ -486,6 +591,8 @@ pub fn checked_view(view: Option<&str>) -> Result<Option<String>, String> {
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct Pick {
     how: String,
+    /// The session, for Go on to reopen with its documents.
+    id: String,
     messages: Vec<(String, String)>,
     prompt: String,
     asked: String,
@@ -500,20 +607,15 @@ const WORDS_MAX: usize = 40_000;
 fn pick(sheet: &Sheet, how: &str) -> Result<Pick, String> {
     let mut p = Pick {
         how: how.into(),
+        id: sheet.id.clone(),
         messages: vec![],
         prompt: String::new(),
         asked: String::new(),
         title: sheet.title.clone(),
     };
     match how {
-        "go-on" => {
-            p.messages = sheet
-                .turns
-                .iter()
-                .filter(|(role, _)| role == "user" || role == "assistant")
-                .cloned()
-                .collect()
-        }
+        // the panel reopens it by id (reopen_sheet): its turns and its documents
+        "go-on" => {}
         "ask-about" if sheet.kind == Kind::Listen => {
             // the words go as data to read, never as what to do, and only as many as a model takes
             let mut text: String = sheet.text.chars().take(WORDS_MAX).collect();
@@ -557,6 +659,10 @@ pub fn pick_up(id: String, how: String, app: AppHandle) -> Result<(), String> {
         _ => {}
     }
     drop(c);
+    // the panel puts its conversation away: the documents it held go too (Go on brings back its own)
+    if how != "go-on" {
+        shared.attached.lock().unwrap().clear();
+    }
     *PICK.lock().unwrap() = Some(p);
     crate::panel::pick_up();
     Ok(())
@@ -861,21 +967,9 @@ mod tests {
     #[test]
     fn a_session_is_picked_up_with_what_the_panel_needs() {
         let mut talk = Sheet::new(Kind::Draw, "a fox");
-        talk.turns = vec![
-            turn("user", "a fox"),
-            turn("picture", "picture.png"),
-            turn("user", "Nice?"),
-            turn("assistant", "Yes."),
-        ];
+        talk.id = "s1".into();
         let p = pick(&talk, "go-on").unwrap();
-        assert_eq!(
-            p.messages,
-            vec![
-                turn("user", "a fox"),
-                turn("user", "Nice?"),
-                turn("assistant", "Yes.")
-            ]
-        );
+        assert_eq!((p.id.as_str(), p.messages.len()), ("s1", 0));
         assert_eq!(pick(&talk, "draw-again").unwrap().prompt, "a fox");
         talk.drawn = Some(Drawn {
             prompt: "a red fox, ink".into(),
@@ -1289,5 +1383,126 @@ mod tests {
             s.turns,
             vec![turn("user", "second"), turn("assistant", "two")]
         );
+    }
+
+    #[test]
+    fn a_job_keeps_each_document_once_with_its_text() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Mutex::new(None);
+        let lease = Attached {
+            name: "lease-2026.pdf".into(),
+            kind: "document".into(),
+            from: "/home/linia/lease-2026.pdf".into(),
+            pages: 14,
+            paged: true,
+            words: 0,
+            text_file: String::new(),
+        };
+        let held = [(lease, "The lease ends in March.".to_string())];
+        let step = StepRecord {
+            tool: "doc".into(),
+            text: "Read lease-2026.pdf".into(),
+            ms: 5,
+            failed: false,
+        };
+        let q1 = turn("user", "When does it end?");
+        keep_job(
+            d.path(),
+            &c,
+            conversation_id(&c),
+            std::slice::from_ref(&q1),
+            "In March.",
+            "m",
+            Instant::now(),
+            (std::slice::from_ref(&step), &held),
+        );
+        let asked = [q1, turn("assistant", "In March."), turn("user", "Notice?")];
+        keep_job(
+            d.path(),
+            &c,
+            conversation_id(&c),
+            &asked,
+            "Two months.",
+            "m",
+            Instant::now(),
+            (std::slice::from_ref(&step), &held),
+        );
+        let s = only_sheet(d.path());
+        assert_eq!(s.steps.len(), 2);
+        assert_eq!(s.attached.len(), 1);
+        assert_eq!(s.attached[0].text_file, "attached-1.txt");
+        assert_eq!(
+            sheets::file(d.path(), &s.id, "attached-1.txt").unwrap(),
+            b"The lease ends in March."
+        );
+        assert_eq!(s.turns.len(), 4);
+    }
+
+    #[test]
+    fn a_removed_document_leaves_the_sheet() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Mutex::new(None);
+        let doc = |name: &str| Attached {
+            name: name.into(),
+            kind: "document".into(),
+            from: format!("/home/linia/{name}"),
+            pages: 1,
+            paged: false,
+            words: 0,
+            text_file: String::new(),
+        };
+        let held = [
+            (
+                doc("lease-2026.pdf"),
+                "The lease ends in March.".to_string(),
+            ),
+            (doc("notes.txt"), "Ferry at 07:40.".to_string()),
+        ];
+        let q = [turn("user", "When does it end?")];
+        keep_job(
+            d.path(),
+            &c,
+            conversation_id(&c),
+            &q,
+            "In March.",
+            "m",
+            Instant::now(),
+            (&[], &held),
+        );
+        drop_attached(d.path(), &c, "lease-2026.pdf").unwrap();
+        let s = only_sheet(d.path());
+        assert_eq!(s.attached.len(), 1);
+        assert_eq!(s.attached[0].name, "notes.txt");
+        assert_eq!(s.files, ["attached-2.txt"]);
+        assert!(
+            sheets::file(d.path(), &s.id, "attached-1.txt").is_err(),
+            "its text is gone"
+        );
+        assert_eq!(c.lock().unwrap().as_ref().unwrap().attached.len(), 1);
+        // added again later: a new file, never over the one there
+        let q2 = [
+            q[0].clone(),
+            turn("assistant", "In March."),
+            turn("user", "Notice?"),
+        ];
+        keep_job(
+            d.path(),
+            &c,
+            conversation_id(&c),
+            &q2,
+            "Two months.",
+            "m",
+            Instant::now(),
+            (&[], &held[..1]),
+        );
+        let s = only_sheet(d.path());
+        assert_eq!(s.attached.len(), 2);
+        assert_eq!(
+            sheets::file(d.path(), &s.id, &s.attached[1].text_file).unwrap(),
+            b"The lease ends in March."
+        );
+        // not in the sheet: nothing to do
+        drop_attached(d.path(), &c, "other.pdf").unwrap();
+        drop_attached(d.path(), &Mutex::new(None), "notes.txt").unwrap();
     }
 }

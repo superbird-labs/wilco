@@ -1,0 +1,18 @@
+{"id": 1, "type": "root", "name": "root", "focused": false, "nodes": [
+  {"id": 2147483647, "type": "output", "name": "__i3", "focused": false, "nodes": [
+    {"id": 2147483646, "type": "workspace", "name": "__i3_scratch", "focused": false, "nodes": [], "floating_nodes": []}
+  ], "floating_nodes": []},
+  {"id": 3, "type": "output", "name": "WL-1", "focused": false, "rect": {"x": 0, "y": 0, "width": 1280, "height": 800}, "nodes": [
+    {"id": 4, "type": "workspace", "name": "1", "focused": false, "nodes": [
+      {"id": 5, "type": "con", "name": "lease-2026.pdf — Linia Notes", "focused": true, "pid": 4242,
+       "app_id": "org.linia.Notes", "nodes": [], "floating_nodes": []},
+      {"id": 6, "type": "con", "name": null, "focused": false, "nodes": [
+        {"id": 7, "type": "con", "name": "Downloads‮\u0007", "focused": false, "pid": 4343,
+         "app_id": "org.linia.Files", "nodes": [], "floating_nodes": []}
+      ], "floating_nodes": []}
+    ], "floating_nodes": [
+      {"id": 8, "type": "floating_con", "name": "linia.ro — Mozilla Firefox", "focused": false, "pid": 4444,
+       "app_id": null, "window_properties": {"class": "firefox", "title": "linia.ro"}, "nodes": [], "floating_nodes": []}
+    ]}
+  ], "floating_nodes": []}
+]}

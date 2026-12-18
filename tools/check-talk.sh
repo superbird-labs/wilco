@@ -20,6 +20,9 @@
 # linked into a models folder of the check's own (beside links to the talk, listen
 # and voice models of ~/models, never written) and chosen to hear and answer aloud;
 # two questions go to it as sound and its spoken answers must say Paris and Rome.
+# CHECK_HIDE=1: the three turns as a call (Talk out loud), the panel closed by `wilco toggle` once
+# the first question is said: the rest is heard, answered and said with the panel hidden, and the
+# bar's state file says call meanwhile.
 # CHECK_PICTURE=1: one conversation with a picture in it. "Draw me a picture of a fox."
 # is said in Ask (the guess draws it); while it draws, "What do you think about this
 # picture?" is said, waits for the picture, and is answered with it by the model that
@@ -37,6 +40,7 @@ V=wilco_check_$$
 export WILCO_MIC=${V}_mic WILCO_SPEAKER=${V}_speaker
 BARGE=${CHECK_BARGE:-}
 PICTURE=${CHECK_PICTURE:-}
+HIDE=${CHECK_HIDE:-}
 T=
 # cleanup first, so every way out (a failed step, Ctrl-C) removes the virtual devices
 cleanup() {
@@ -195,7 +199,8 @@ print("capturing the microphone:", " ".join(held) or "nothing")
 print("echo canceller nodes:", " ".join(echoes) or "none")
 EOF
 printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > "$T/sway.conf"
-export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WILCO_SELFTEST="talk"
+export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WILCO_SELFTEST="${HIDE:+call}"
+[ -n "$HIDE" ] || WILCO_SELFTEST=talk
 unset WAYLAND_DISPLAY DISPLAY
 # its own settings, so it never fights a running Wilco for the port; a small talk model
 mkdir -p "$T/config/wilco"
@@ -250,7 +255,7 @@ PY
   pw-record --target ${V}_both -P "{ stream.capture.sink = true node.dont-fallback = true }" --rate 16000 --channels 2 --format s16 "$T/heard.wav" &
 fi
 dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
-  T=$0 OUT=$2 PW_PLAY=$3 V=$4 Q=$5 LAST=$6 BARGE=$7 SAID=$8
+  T=$0 OUT=$2 PW_PLAY=$3 V=$4 Q=$5 LAST=$6 BARGE=$7 SAID=$8 HIDE=$9
   trap "kill \$(jobs -p) 2>/dev/null || true; sleep 1" EXIT
   sway -c "$T/sway.conf" > "$T/sway.log" 2>&1 &
   for i in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.1; done
@@ -288,6 +293,11 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
       [ "$played" = 1 ] && grim "$OUT/dropdown-talk-live-listening.png"
       wait $!
       date +%s.%N > "$T/spoke.$played"
+      # the panel put away once the first question is said: the call goes on hidden
+      if [ -n "$HIDE" ] && [ "$played" = 1 ]; then
+        grim "$T/open.png"; "$1" toggle; sleep 1; grim "$T/hidden.png"
+        cat "$XDG_RUNTIME_DIR/wilco.state" > "$T/state.hidden"
+      fi
     fi
     [ -s "$T/played.times" ] && [ ! -e "$T/shot" ] && { grim "$OUT/${CHECK_SHOT:-dropdown-talk-live}.png"; touch "$T/shot"; }
     # how the voice was made: the resident voice server, or llama-tts runs
@@ -313,12 +323,19 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   [ -e "$T/listening.last" ] && [ -e "$T/quiet" ] || { echo "FAIL: the hands-free listening did not end on its own"; tail -5 "$T/wilco.log"; exit 1; }
   sed "s/^/idle: /" "$T/idle"
   grep -qx "capturing the microphone: nothing" "$T/idle" && grep -qx "echo canceller nodes: none" "$T/idle" || { echo "FAIL: the microphone is still in use after the conversation"; exit 1; }
+  if [ -n "$HIDE" ]; then
+    [ "$(magick compare -metric AE "$T/open.png" "$T/hidden.png" null: 2>&1 | cut -d" " -f1)" != 0 ] || { echo "FAIL: the panel did not close"; exit 1; }
+    grep -q "selftest: page hidden" "$T/wilco.log" || { echo "FAIL: the page was never told it was hidden"; exit 1; }
+    grep -q "selftest: page shown" "$T/wilco.log" && { echo "FAIL: the panel was opened again"; exit 1; }
+    [ "$(cat "$T/state.hidden")" = call ] || { echo "FAIL: the bar was told $(cat "$T/state.hidden"), not call"; exit 1; }
+    echo "hidden: the panel closed after the first question, the page hidden; the bar said call"
+  fi
   echo "hands-free: listened again after the last answer, nothing said, off after $(awk "BEGIN{printf \"%.1f\", $(cat "$T/quiet") - $(cat "$T/listening.last")}") s"
 
   # the engine can take over 10 s to stop while other apps hold the card
   for i in $(seq 30); do [ -z "$(mine llama-server)" ] && break; sleep 0.5; done; mine llama-server | while read p; do echo "left: $p $(tr "\\0" " " < /proc/$p/cmdline | cut -c1-200) after $i"; done
   n=$(mine llama-server | wc -l); [ "$n" = 0 ] || { echo "FAIL: $n llama-server left"; exit 1; }
-' "$T" "$BIN" "$OUT" "$PW_PLAY" "$V" "$Q" "$LAST" "$BARGE" "$SAID"
+' "$T" "$BIN" "$OUT" "$PW_PLAY" "$V" "$Q" "$LAST" "$BARGE" "$SAID" "$HIDE"
 
 [ ! -e "$T/REAL-PLAYER-USED" ] || { echo "FAIL: the real player was called"; exit 1; }
 [ -s "$T/played.times" ] || { echo "FAIL: nothing was said into the stand-in player"; exit 1; }
@@ -401,4 +418,5 @@ if [ -n "$V2V" ]; then
 fi
 grep -q "selftest: heard I was wondering.*Spain" "$T/wilco.log" || { echo "FAIL: the question with a pause in it was cut off: $(grep "selftest: heard I was" "$T/wilco.log")"; exit 1; }
 echo "$heard" | grep -qi madrid || { echo "FAIL: the third answer did not say Madrid"; exit 1; }
+[ -n "$HIDE" ] && echo "PASS: a call of three spoken turns went on with the panel closed after the first: heard, answered and said back while hidden; the quiet last turn hung up"
 echo "PASS: three spoken turns hands-free on a virtual microphone, one with a pause mid-sentence heard whole, answered aloud into a stand-in player, heard back; the quiet last turn ended the listening"

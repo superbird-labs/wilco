@@ -29,6 +29,8 @@ ls "$T/config/hypr"/autostart.lua.bak.* > /dev/null || { echo "FAIL: no backup b
 "$BIN" autostart off > /dev/null
 [ "$(cat "$T/config/hypr/autostart.lua")" = "-- Extra autostart processes." ] || { echo "FAIL: autostart off left a change"; exit 1; }
 [ "$("$BIN" unload-all)" = "Wilco is not running." ] || { echo "FAIL: unload-all started Wilco"; exit 1; }
+[ "$("$BIN" desk stop)" = "Wilco is not running." ] || { echo "FAIL: desk stop started Wilco"; exit 1; }
+[ "$("$BIN" call hangup)" = "Wilco is not running." ] || { echo "FAIL: call hangup started Wilco"; exit 1; }
 dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   trap "kill \$(jobs -p) 2>/dev/null || true; sleep 1" EXIT
   sway -c "$0/sway.conf" > "$0/sway.log" 2>&1 &
@@ -51,8 +53,14 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   n=$(mine llama-server | wc -l)
   [ "$n" -le 2 ] || fail "$n engines running" # the router, and at most one model it started
   [ "$(mine wilco | wc -l)" = 1 ] || fail "more than one Wilco running"
+  # no private desk: the wing menu'"'"'s desk stop says so, and the bar is not told of one
+  [ "$("$1" desk stop)" = "There is no private desk." ] || fail "desk stop with no desk"
+  [ ! -e "$XDG_RUNTIME_DIR/wilco.desk" ] || fail "the bar was told of a desk with none"
+  # no call: the wing menu'"'"'s call commands say so and change nothing
+  [ "$("$1" call mute)" = "There is no call." ] || fail "call mute with no call"
+  [ "$(cat "$XDG_RUNTIME_DIR/wilco.state")" != call ] || fail "the bar says call with no call"
   "$1" quit; sleep 3
   [ -z "$(mine wilco)" ] || fail "wilco quit left Wilco running"
   [ "$(cat "$XDG_RUNTIME_DIR/wilco.state")" = off ] || fail "the bar was not told Wilco is off"
-  echo "PASS: autostart on/off with a backup, unload-all starts nothing, layer surface mapped, first start opens, toggles, one instance, $n engine, wilco quit"
+  echo "PASS: autostart on/off with a backup, unload-all, desk stop and call start nothing, layer surface mapped, first start opens, toggles, one instance, $n engine, wilco quit"
 ' "$T" "$BIN" "$OUT"

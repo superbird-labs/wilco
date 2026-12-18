@@ -74,13 +74,18 @@
     <p class="who hear" hidden><b>Go ahead.</b> I'm listening<span class="grow"></span><time>0:00</time></p>
     <canvas id="live" aria-hidden="true"></canvas>
     <div id="tools" class="menu" role="listbox" aria-label="Add or do" hidden></div>
+    <div class="tray" role="group" aria-label="Tray" hidden></div>
     <div class="field">
       <textarea id="q" rows="1" placeholder="Ask anything" spellcheck="false" aria-controls="tools" aria-expanded="false"></textarea>
       <div class="row3">
         <button id="add" class="tb" type="button" aria-haspopup="listbox" aria-expanded="false"></button>
         <span class="sep" aria-hidden="true"></span>
         <button id="draw" class="tb" type="button" aria-pressed="false"></button>
+        <button id="docs" class="tb" type="button" hidden></button>
+        <button id="web" class="tb" type="button" hidden></button>
+        <button id="pc" class="tb" type="button" hidden></button>
         <span class="chip" hidden><span class="what"></span><button class="x" type="button"></button></span>
+        <span class="tray-chip" hidden><span class="what"></span><button class="x" type="button"></button></span>
         <span class="grow"></span>
         <button id="mic" class="tb mic" type="button" aria-pressed="false"></button>
         <button id="voice" class="send" type="button"></button>

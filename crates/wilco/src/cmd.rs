@@ -9,8 +9,12 @@ pub enum Cmd {
     Quit,
     /// Open the panel and listen: a question asked out loud.
     Talk,
+    /// The call going on: mute, unmute or hangup.
+    Call(&'static str),
     /// Give back the memory every model holds.
     UnloadAll,
+    /// End the private desk and the job working on it.
+    DeskStop,
     /// Start with the computer, or not.
     Autostart(bool),
     Machine,
@@ -38,7 +42,9 @@ pub const USAGE: &str = "Usage: wilco [command]
   toggle    open or close the panel
   open      open the full app with every sheet; open settings opens it on Settings
   talk      open the panel and listen to a question asked out loud
+  call mute|unmute|hangup  mute, unmute or hang up the call going on
   unload-all  give back the memory every model holds
+  desk stop   end the private desk and the job working on it
   autostart on|off  start Wilco with the computer, or not
   quit      stop Wilco and its engine
   machine   what this computer has
@@ -70,7 +76,14 @@ pub fn parse<S: AsRef<std::ffi::OsStr>>(raw: &[S]) -> Result<Cmd, String> {
         },
         Some("quit") => Ok(Cmd::Quit),
         Some("talk") => Ok(Cmd::Talk),
+        Some("call") => ["mute", "unmute", "hangup"]
+            .into_iter()
+            .find(|w| args.len() == 3 && args[2] == *w)
+            .map(Cmd::Call)
+            .ok_or_else(|| "Say mute, unmute or hangup: wilco call hangup".into()),
         Some("unload-all") => Ok(Cmd::UnloadAll),
+        Some("desk") if args.len() == 3 && args[2] == "stop" => Ok(Cmd::DeskStop),
+        Some("desk") => Err("Say stop: wilco desk stop".into()),
         Some("autostart") => match args.get(2).map(String::as_str) {
             Some("on") if args.len() == 3 => Ok(Cmd::Autostart(true)),
             Some("off") if args.len() == 3 => Ok(Cmd::Autostart(false)),
@@ -154,6 +167,14 @@ mod tests {
             .contains("what to draw"));
     }
     #[test]
+    fn the_private_desk_is_stopped() {
+        assert_eq!(parse(&args(&["desk", "stop"])), Ok(Cmd::DeskStop));
+        for bad in [&["desk"][..], &["desk", "start"], &["desk", "stop", "x"]] {
+            assert!(parse(&args(bad)).unwrap_err().contains("wilco desk stop"));
+        }
+        assert!(USAGE.contains("desk stop"));
+    }
+    #[test]
     fn the_wing_menu_commands() {
         assert_eq!(parse(&args(&["talk"])), Ok(Cmd::Talk));
         assert_eq!(parse(&args(&["unload-all"])), Ok(Cmd::UnloadAll));
@@ -175,6 +196,16 @@ mod tests {
         for c in ["talk", "unload-all", "autostart on|off", "open settings"] {
             assert!(USAGE.contains(c), "{c}");
         }
+    }
+    #[test]
+    fn the_call_is_muted_unmuted_or_hung_up() {
+        for w in ["mute", "unmute", "hangup"] {
+            assert_eq!(parse(&args(&["call", w])), Ok(Cmd::Call(w)));
+        }
+        for bad in [&["call"][..], &["call", "end"], &["call", "mute", "x"]] {
+            assert!(parse(&args(bad)).unwrap_err().contains("wilco call hangup"));
+        }
+        assert!(USAGE.contains("call mute|unmute|hangup"));
     }
     #[test]
     fn listen_takes_one_file() {

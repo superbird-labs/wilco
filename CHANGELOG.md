@@ -22,6 +22,10 @@ Super Power Horse is now Wilco, with a new look.
 - The memory view: the cargo hold in the panel and This computer show the graphics card and the memory, a row per model with its face beside its own bar, the one loading in red with the room still to come outlined, the desktop and other programs, and the free room. This computer heads it with a gauge per memory, each model's arc as long as its share.
 - Model facts: each dossier says what the model can do (talk, think, see pictures, use tools), its languages, context, size, quantisation, licence and maker, read from its file and its model card, and its speed here once a test flight has measured it.
 - Settings: General (start with the computer, the shortcuts to ask and to talk, how long models stay awake, how many at once, Quit), Voice, Memory, Pictures (the folder, and moving the old pictures), Privacy (what is kept, Clear sessions) and About.
+- Documents: `/doc` reads up to 10 `.txt`, `.md`, `.pdf` and `.docx` files on this computer, and each answer says which file and page it used. Big files send only the passages that match the question.
+- Read a web page: `/web` fetches one page only after you press Get this page, with no cookies or scripts; links the model suggests ask again. Redirects stay on the same site, and addresses on your own network are refused.
+- Use this computer: `/pc` works on a private desk, a desktop of its own in a window. You open the apps; every click and key asks first, and screenshots are never kept.
+- A tool check: the first time a tool needs a model, the panel checks the model can call tools, and offers Add a model when none can.
 - `wilco talk`, `wilco unload-all`, `wilco autostart on|off` and `wilco open settings`.
 - `tools/check-no-horse.sh`, which fails if the old name is left anywhere a person can see it.
 

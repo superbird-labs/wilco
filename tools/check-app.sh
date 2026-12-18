@@ -60,7 +60,7 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   # the full app, opened from the command line while the app runs
   "$1" > "$0/wilco.log" 2>&1 &
   sleep 3
-  "$1" open
+  "$1" open sessions # the full app opens on Today; the walk below starts in the sessions list
   sleep 4
   swaymsg -t get_tree | grep -q "\"app_id\": \"wilco\"\\|\"name\": \"Wilco\"" || fail "no full-app window"
   grim "$2/app-live-ask.png"
@@ -69,7 +69,7 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   key() { a="-k Shift_L -s 300"; for k; do a="$a -k $k -s 300"; done; wtype $a; }
   key End; sleep 1
   grim "$2/app-live-picture.png"
-  key Tab Tab Return; sleep 1
+  key Tab Tab Tab Tab Return; sleep 1 # the picture: Open, Show in folder, Draw again, Delete
   grim "$2/app-live-delete.png"
   wtype -k Shift_L -s 300 -M shift -k Tab -m shift -s 300 -k Return; sleep 2
   [ "$(ls "$sheets" | wc -l)" = 3 ] || fail "Delete did not delete: $(ls "$sheets")"

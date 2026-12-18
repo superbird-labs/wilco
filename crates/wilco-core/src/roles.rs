@@ -25,6 +25,7 @@ pub const ROLES: &[&str] = &[
     "talk-spoken",
     "quick",
     "talk-careful",
+    "work",
     "see",
     "listen",
     "voice",
@@ -33,7 +34,7 @@ pub const ROLES: &[&str] = &[
 
 pub fn fits(role: &str, can: &Can) -> bool {
     match role {
-        "talk" | "talk-spoken" | "quick" | "talk-careful" => can.talk,
+        "talk" | "talk-spoken" | "quick" | "talk-careful" | "work" => can.talk,
         "see" => can.see,
         "listen" => can.listen,
         "voice" => can.voice,
@@ -346,6 +347,22 @@ mod tests {
                 ..Can::default()
             }
         );
+    }
+
+    #[test]
+    fn work_needs_a_talker() {
+        let i = ROLES.iter().position(|r| *r == "work").unwrap();
+        assert_eq!(ROLES[i - 1], "talk-careful");
+        let talker = Can {
+            talk: true,
+            ..Can::default()
+        };
+        assert!(fits("work", &talker));
+        let seer = Can {
+            see: true,
+            ..Can::default()
+        };
+        assert!(!fits("work", &seer));
     }
 
     #[test]

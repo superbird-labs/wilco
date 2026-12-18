@@ -11,17 +11,24 @@ import "menu.js" as M
 
 // The wing from the app, drawn in the bar's own colour. It rests flat,
 // lifts and tilts in the accent colour while the computer works, and is dimmed when
-// the app is not running. A click opens the panel (and starts the app);
-// a right click opens the wing's menu: Ask, Open, Talk out loud, Unload all,
-// Start with the computer, Settings, Quit. Each item runs a `wilco` command.
+// the app is not running, and is red while a call is live. A click opens the panel (and starts
+// the app, or shows the call); a right click opens the wing's menu: during a call Mute or Unmute
+// and Hang up first, while the private desk is up Stop the private desk, then Ask, Open, Talk out
+// loud, Unload all, Start with the computer, Settings, Quit. Each item runs a `wilco` command.
 BarWidget {
   id: root
   moduleName: "superbirdlabs.wilco"
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  // work, rest or off: written by the app to $XDG_RUNTIME_DIR/wilco.state
+  // call, work, rest or off: written by the app to $XDG_RUNTIME_DIR/wilco.state
   property string appState: "off"
+  // the private desk is up: $XDG_RUNTIME_DIR/wilco.desk
+  property bool deskUp: false
+  readonly property bool onCall: appState === "call"
+  // who is on the call and whether it is muted: $XDG_RUNTIME_DIR/wilco.call
+  property string callWho: ""
+  property bool callMuted: false
   // what the machine is doing, in one line: written by the app to $XDG_RUNTIME_DIR/wilco.line
   property string appLine: ""
   readonly property bool working: appState === "work"
@@ -83,6 +90,24 @@ BarWidget {
   }
 
   FileView {
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/wilco.desk"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.deskUp = M.desk(text())
+    onLoadFailed: root.deskUp = false
+  }
+
+  FileView {
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/wilco.call"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: { var c = M.call(text()); root.callWho = c.who; root.callMuted = c.muted }
+    onLoadFailed: { root.callWho = ""; root.callMuted = false }
+  }
+
+  FileView {
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/wilco.line"
     watchChanges: true
     printErrors: false
@@ -99,7 +124,9 @@ BarWidget {
     hasVisualContent: true
     fixedWidth: Math.round(W.W * root.scaleBy) + Style.space(12)
     dimmed: root.appState === "off"
-    tooltipText: root.appState !== "off" && root.appLine !== ""
+    tooltipText: root.onCall
+      ? strings.t("tooltip.call").arg(root.callWho || "Wilco") + (root.callMuted ? "\n" + strings.t("tooltip.muted") : "")
+      : root.appState !== "off" && root.appLine !== ""
       ? root.appLine + "\n" + strings.t("tooltip.hint")
       : strings.t("tooltip." + root.appState)
     onPressed: function(mouseButton) {
@@ -133,7 +160,7 @@ BarWidget {
       ]
       preferredRendererType: Shape.CurveRenderer
       ShapePath {
-        fillColor: root.working ? Commons.Color.accent : (root.bar ? root.bar.barForeground : Commons.Color.foreground)
+        fillColor: root.onCall ? Commons.Color.urgent : root.working ? Commons.Color.accent : (root.bar ? root.bar.barForeground : Commons.Color.foreground)
         fillRule: ShapePath.WindingFill
         strokeColor: "transparent"
         PathPolyline {
@@ -312,6 +339,18 @@ BarWidget {
         }
       }
       Hairline {}
+      // during a call: the call's own controls first
+      MenuRow {
+        visible: root.onCall
+        glyph: root.callMuted ? "\u{F036C}" : "\u{F036D}"
+        label: root.callMuted ? strings.t("menu.unmute") : strings.t("menu.mute")
+        onTriggered: root.wilco(root.callMuted ? "call unmute" : "call mute")
+      }
+      MenuRow { visible: root.onCall; glyph: "\u{F03F5}"; label: strings.t("menu.hangup"); onTriggered: root.wilco("call hangup") }
+      Hairline { visible: root.onCall }
+      // while the private desk is up: a way to end it from anywhere
+      MenuRow { visible: root.deskUp && root.appState !== "off"; glyph: "\u{F0379}"; label: strings.t("menu.desk.stop"); onTriggered: root.wilco("desk stop") }
+      Hairline { visible: root.deskUp && root.appState !== "off" }
       MenuRow { glyph: "\u{F0365}"; label: strings.t("menu.ask"); trail: root.askKeys; onTriggered: root.wilco("toggle") }
       MenuRow { glyph: "\u{F0616}"; label: strings.t("menu.open"); onTriggered: root.wilco("open") }
       MenuRow { glyph: "\u{F147D}"; label: strings.t("menu.talk"); trail: root.talkKeys; onTriggered: root.wilco("talk") }

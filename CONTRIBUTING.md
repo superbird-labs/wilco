@@ -1,10 +1,10 @@
 # Contributing to Wilco
 
-Thank you for helping. Wilco is a local AI app for the Omarchy and Hyprland bar; everything it does runs on the person's own computer. Changes keep it that way.
+Thank you for helping. Wilco is a local AI app for the Linux top bar; everything it does runs on the person's own computer. Changes keep it that way.
 
 ## Set up
 
-On Arch or Omarchy:
+On Arch:
 
 ```sh
 sudo pacman -S --needed base-devel rustup nodejs npm webkit2gtk-4.1 gtk3 gtk-layer-shell libayatana-appindicator

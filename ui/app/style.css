@@ -410,6 +410,7 @@ button.job-line:focus-visible { outline: 2px solid var(--color-pen); outline-off
 .flight[data-state="flying"] .ans::after { content: ""; display: inline-block; width: 7px; height: 14px; margin-left: 2px; vertical-align: -2px; background: var(--red); }
 .flight[data-state="flying"] .read b { color: var(--red); }
 .flight .how { color: var(--t50); font-size: 12px; line-height: 1.45; }
+.flight .uses { color: var(--t75); font-size: 13px; }
 .flight .ans { min-height: 44px; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .flight[data-state="failed"] .ans { color: var(--t75); }
 .read { display: flex; align-items: baseline; gap: 18px; }

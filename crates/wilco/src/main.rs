@@ -12,6 +12,7 @@ mod sheets;
 mod shelf;
 mod speaking;
 mod start;
+mod working;
 
 use cmd::Cmd;
 use std::io::Write;
@@ -223,10 +224,22 @@ fn main() -> ExitCode {
             Cmd::Toggle => app::run(true),
             Cmd::Open(view) => app::open(sheets::checked_view(view.as_deref())?),
             Cmd::Talk => app::run_talk(),
+            // the running app does it; the state file says whether there is a call to do it to
+            Cmd::Call(_) => match app::running() {
+                None => println!("Wilco is not running."),
+                Some(_) if !app::on_call() => println!("There is no call."),
+                Some(_) => app::run(false),
+            },
             Cmd::UnloadAll => match app::running() {
                 // the running app does it; nothing is started for it
                 Some(_) => app::run(false),
                 None => println!("Wilco is not running."),
+            },
+            // the running app does it; the bar's desk file says whether there is one to stop
+            Cmd::DeskStop => match app::running() {
+                None => println!("Wilco is not running."),
+                Some(_) if !working::desk_said_up() => println!("There is no private desk."),
+                Some(_) => app::run(false),
             },
             Cmd::Autostart(on) => {
                 desktop::set_autostart(

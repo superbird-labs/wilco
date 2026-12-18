@@ -42,6 +42,15 @@ pub static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 pub fn set_open(open: bool) {
     OPEN.store(open, std::sync::atomic::Ordering::SeqCst);
+    if !open {
+        // every way the panel goes (Esc, the bar, the tray, the full app) says no to a waiting step
+        PAGE.with(|p| {
+            if let Some(page) = p.borrow().as_ref() {
+                use tauri::Manager;
+                crate::working::say_no(&page.state::<crate::app::Shared>().working);
+            }
+        });
+    }
     wilco_core::status::board().poke();
     PANEL.with(|p| {
         if let Some(w) = p.borrow().as_ref() {
@@ -78,6 +87,39 @@ pub fn talk() {
     PAGE.with(|p| {
         if let Some(page) = p.borrow().as_ref() {
             let _ = tauri::Emitter::emit(page, "talk-now", ());
+        }
+    });
+}
+
+/// A call is going on in the page, panel open or not: the bar shows it.
+pub static CALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The page says who is on the call and whether it is muted (`who` None: no call). The bar
+/// reads who and muted from `$XDG_RUNTIME_DIR/wilco.call`; `wilco.state` says `call`.
+#[tauri::command]
+pub fn call_state(who: Option<String>, muted: bool) {
+    CALL.store(who.is_some(), std::sync::atomic::Ordering::SeqCst);
+    let Some(p) =
+        std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join("wilco.call"))
+    else {
+        return;
+    };
+    match who {
+        Some(who) => wilco_core::status::write_whole(
+            &p,
+            &serde_json::json!({ "who": who, "muted": muted }).to_string(),
+        ),
+        None => {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// The wing's menu, `wilco call mute|unmute|hangup`: the page does it, open or not.
+pub fn call(what: &'static str) {
+    PAGE.with(|p| {
+        if let Some(page) = p.borrow().as_ref() {
+            let _ = tauri::Emitter::emit(page, "call", what);
         }
     });
 }

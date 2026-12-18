@@ -39,7 +39,8 @@ function lineEl(turn) {
   return ln;
 }
 
-export function setupCall(card, root, { mute, hangUp, reduce = false }) {
+// `tell`: the app is told who is on the call and whether it is muted (who null: no call), for the bar
+export function setupCall(card, root, { mute, hangUp, reduce = false, tell = () => {} }) {
   const $ = s => root.querySelector(s);
   const face = $('.whois img'), disc = $('.whois .disc'), name = $('.whois .echo'), line = $('.whois .line'), now = $('.now'), note = $('.say'), time = $('.whois time'), tape = $('.tape');
   const muteBtn = $('#mute'), peekBtn = $('#peek');
@@ -49,10 +50,12 @@ export function setupCall(card, root, { mute, hangUp, reduce = false }) {
   let t0 = 0, model = '', tick = 0, turns = [];
   const shown = new WeakMap();   // each turn's line as seen, for the card (never kept)
   const since = () => Date.now() - t0;
+  const told = () => tell({ who: call.open ? name.textContent : null, muted: call.open && call.muted });
 
   muteBtn.addEventListener('click', () => {
     const on = muteBtn.getAttribute('aria-pressed') !== 'true';
     press(muteBtn, on);
+    told();
     mute(on);
   });
   $('#hangup').addEventListener('click', () => hangUp());
@@ -91,6 +94,7 @@ export function setupCall(card, root, { mute, hangUp, reduce = false }) {
       name.textContent = n;
       name.dataset.t = n;
       line.textContent = c.line.split('.')[0];
+      if (call.open) told();
     },
     start(id) {
       call.who(id);
@@ -105,6 +109,7 @@ export function setupCall(card, root, { mute, hangUp, reduce = false }) {
       clearInterval(tick);
       tick = setInterval(() => { time.textContent = clock(since()); }, 1000);
       card.dataset.call = 'on';
+      told();
     },
     /** Ends the view; the call as kept (null if none was open, no turns if nothing was said). */
     end() {
@@ -112,6 +117,7 @@ export function setupCall(card, root, { mute, hangUp, reduce = false }) {
       clearInterval(tick);
       delete card.dataset.call;
       card.removeAttribute('data-words');
+      told();
       const kept = turns.filter(t => t.text);
       // a cut line goes to the card as it was seen (the bar and the unsaid sentences); not kept
       const out = t => Object.defineProperty({ who: t.who, text: t.text, ...(t.said != null && { said: t.said }), at: t.at, ms: t.ms }, 'shown', { value: shown.get(t) });

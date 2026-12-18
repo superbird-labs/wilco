@@ -21,4 +21,14 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 tempfile = "3"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+dom_smoothie = "0.20.0"
+url = "2"
+encoding_rs = "0.8"
+wayland-client = "0.31"
+atspi = { version = "0.30", features = ["zbus"] }
 
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+unicode-normalization = "0.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
