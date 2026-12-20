@@ -1893,6 +1893,15 @@ mod tests {
         }
     }
 
+    /// A command that connects to the unix socket at `path` and sends "x": macOS's nc can't
+    /// (`nc -z -U` exits 1 without trying), so perl does it, and says why when refused.
+    #[cfg(target_os = "macos")]
+    fn unix_connect(path: &str) -> String {
+        format!(
+            r#"perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => "{path}") or die "$!\n"; print $s "x"'"#
+        )
+    }
+
     /// Real sandbox-exec, on a Mac (CI): the internet on never reaches this computer itself.
     #[cfg(target_os = "macos")]
     #[test]
@@ -1907,18 +1916,29 @@ mod tests {
         // a program's socket outside the project, as Docker's is
         let outside = std::os::unix::net::UnixListener::bind(t.path().join("docker.sock")).unwrap();
         let inside = std::os::unix::net::UnixListener::bind(root.join("app.sock")).unwrap();
-        let (v4p, v6p) = (
+        inside.set_nonblocking(true).unwrap();
+        // this computer's own address as the network sees it is this computer too
+        let ip = outside_address().expect("the runner has an address that is not loopback");
+        let own = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let (v4p, v6p, ownp) = (
             v4.local_addr().unwrap().port(),
             v6.local_addr().unwrap().port(),
+            own.local_addr().unwrap().port(),
         );
-        // nc works in the sandbox: the project's own socket answers
-        let (ok, said) = ran_ok(&sb, "nc -z -U app.sock");
+        // the project's own socket answers, and what was sent arrives
+        let (ok, said) = ran_ok(&sb, &unix_connect("app.sock"));
         assert_eq!(ok, Some(0), "{said}");
+        let (c, _) = inside.accept().expect("the connection arrived");
+        c.set_nonblocking(false).unwrap();
+        let mut got = String::new();
+        std::io::Read::read_to_string(&mut &c, &mut got).unwrap();
+        assert_eq!(got, "x");
         let refused = [
             format!("nc -z -w 3 127.0.0.1 {v4p}"),
             format!("nc -z -w 3 ::1 {v6p}"),
             format!("nc -z -w 3 localhost {v4p}"),
-            format!("nc -z -U {}", t.path().join("docker.sock").display()),
+            format!("nc -z -w 3 {ip} {ownp}"),
+            unix_connect(&t.path().join("docker.sock").display().to_string()),
         ];
         // refused by the sandbox: nc says so and exits, it never dies of a signal
         for r in &refused {
@@ -1930,14 +1950,18 @@ mod tests {
             net: false,
             ..sandbox_at(t.path(), root.clone())
         };
-        for r in refused.iter().chain([&"nc -z -U app.sock".to_string()]) {
+        for r in refused.iter().chain([&unix_connect("app.sock")]) {
             let (exit, said) = ran_in(&off, r);
             assert!(
                 matches!(exit, Some(c) if c != 0),
                 "internet off: {r}: {exit:?} {said}"
             );
         }
-        drop((v4, v6, outside, inside));
+        assert!(
+            inside.accept().is_err(),
+            "the project's socket was reached with the internet off"
+        );
+        drop((v4, v6, own, outside, inside));
     }
 
     /// This computer's first address that is up and not loopback, as the network sees it.
@@ -1967,30 +1991,33 @@ mod tests {
     }
 
     /// Real sandbox-exec, on a Mac (CI), and no network needed: with the internet on, a
-    /// connection out gets its replies, though nothing may come in unasked.
+    /// connection out is let go. TEST-NET 192.0.2.1 never answers, so it times out or is
+    /// unreachable, never refused by the sandbox.
     #[cfg(target_os = "macos")]
     #[test]
-    fn with_the_internet_on_a_connection_out_gets_its_replies() {
-        use std::io::{BufRead, BufReader};
+    fn with_the_internet_on_a_connection_out_is_let_go() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("kite");
         fs::create_dir_all(&root).unwrap();
         let sb = sandbox_at(t.path(), root);
         prepare(&sb).unwrap();
-        let ip = outside_address().expect("the runner has an address that is not loopback");
-        let server = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
-        let port = server.local_addr().unwrap().port();
-        let answer = std::thread::spawn(move || {
-            let (mut c, _) = server.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&c).read_line(&mut line).unwrap();
-            c.write_all(format!("got {line}").as_bytes()).unwrap();
-            line
-        });
-        let (exit, said) = ran_ok(&sb, &format!("printf 'hello\\n' | nc -w 3 {ip} {port}"));
-        assert_eq!(exit, Some(0), "{said}");
-        assert_eq!(answer.join().unwrap(), "hello\n");
-        assert!(said.contains("got hello"), "the reply came back: {said}");
+        let (exit, said) = ran_in(&sb, "nc -v -z -w 2 192.0.2.1 9");
+        assert!(matches!(exit, Some(c) if c != 0), "{exit:?} {said}");
+        assert!(
+            !said.contains("not permitted"),
+            "the sandbox refused it: {said}"
+        );
+        assert!(
+            ["timed out", "unreachable", "No route"]
+                .iter()
+                .any(|w| said.contains(w)),
+            "a timeout or unreachable: {said}"
+        );
+        let denied = denials();
+        assert!(
+            !denied.iter().any(|d| d.contains("192.0.2.1")),
+            "{denied:?}"
+        );
     }
 
     #[cfg(unix)]
