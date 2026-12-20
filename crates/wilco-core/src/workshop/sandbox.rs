@@ -1732,29 +1732,38 @@ mod tests {
             .unwrap_or_default();
         #[cfg(target_os = "macos")]
         let why = match (r.exit, r.why.is_none()) {
-            // ended by a signal: the same profile run by hand, then each network rule left out
-            // in turn, says which rule it is, with sandbox-exec's own words
+            // ended by a signal: the same command line the run used (its env -i, toolchain reads
+            // and real paths), then with each network rule left out and each likely missing
+            // allow added in turn, says which rule it is; the system log says what was denied
             (None, true) => {
-                let tmp = tempfile::tempdir().unwrap();
-                let full = crate::workshop::seatbelt::profile(sb, tmp.path(), &[]);
-                let by_hand = |profile: &str, cmd: &str| {
+                let unit = "wilco-shop-test-why";
+                let cwd = crate::platform::fs::canonical(&sb.root).unwrap();
+                let run_as = |profile: Option<&str>, cmd: &str| {
+                    let mut argv = line(sb, unit, &cwd, &["-c", cmd]);
+                    if let Some(p) = profile {
+                        argv[2] = p.to_string();
+                    }
                     let o = crate::platform::process::output(
-                        Command::new("/usr/bin/sandbox-exec")
-                            .args(["-p", profile, "/bin/sh", "-c", cmd])
-                            .current_dir(&sb.root),
-                    )
-                    .unwrap();
-                    format!(
-                        "{:?} {:?}",
-                        o.status,
-                        String::from_utf8_lossy(&o.stderr).trim()
-                    )
+                        Command::new(&argv[0]).args(&argv[1..]).current_dir(&cwd),
+                    );
+                    ended(unit);
+                    match o {
+                        Ok(o) => format!(
+                            "{:?} {:?}",
+                            o.status,
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        ),
+                        Err(e) => e.to_string(),
+                    }
                 };
+                let full = line(sb, unit, &cwd, &[])[2].clone();
+                ended(unit);
                 let lines: Vec<&str> = full.lines().collect();
                 let mut said = format!(
-                    " (by hand: {}; true alone: {}",
-                    by_hand(&full, command),
-                    by_hand(&full, "/usr/bin/true")
+                    " (again: {}; true: {}; curl: {}",
+                    run_as(None, command),
+                    run_as(None, "/usr/bin/true"),
+                    run_as(None, "curl -sS -m 3 -o /dev/null http://127.0.0.1:9/")
                 );
                 for (n, l) in lines
                     .iter()
@@ -1763,26 +1772,42 @@ mod tests {
                 {
                     let mut less = lines.clone();
                     less.remove(n);
-                    said += &format!("; without {l}: {}", by_hand(&less.join("\n"), command));
+                    said += &format!("; without {l}: {}", run_as(Some(&less.join("\n")), command));
                 }
-                said += &format!(
-                    "; curl: {}",
-                    by_hand(&full, "curl -sS -m 3 -o /dev/null http://127.0.0.1:9/")
-                );
-                // what the sandbox denied meanwhile, by its own log
-                let denied = crate::platform::process::output(Command::new("/usr/bin/log").args([
+                for add in [
+                    "(allow system-necp-client-action)",
+                    "(allow process-info*)",
+                    "(allow system-socket)",
+                    "(allow file-ioctl)",
+                    "(allow iokit-open)",
+                    "(allow user-preference-read)",
+                    "(allow ipc-posix-sem)",
+                    "(allow sysctl*)",
+                    "(allow mach-register)",
+                    r#"(allow file-read* (subpath "/private/var/run"))"#,
+                ] {
+                    said += &format!(
+                        "; with {add}: {}",
+                        run_as(Some(&format!("{full}\n{add}")), command)
+                    );
+                }
+                // what the sandbox denied these processes, and what they said as they aborted
+                let log = crate::platform::process::output(Command::new("/usr/bin/log").args([
                     "show",
                     "--style",
                     "compact",
                     "--last",
-                    "2m",
+                    "3m",
                     "--predicate",
-                    r#"sender == "Sandbox" OR eventMessage CONTAINS "deny""#,
+                    r#"process == "nc" OR process == "curl" OR process == "sandbox-exec" OR eventMessage CONTAINS "Sandbox: nc(" OR eventMessage CONTAINS "Sandbox: bash(" OR eventMessage CONTAINS "Sandbox: curl(" OR eventMessage CONTAINS "Sandbox: env(""#,
                 ]))
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default();
-                let denied: Vec<&str> = denied.lines().filter(|l| l.contains("deny")).collect();
-                said += &format!("; denied: {:?}", &denied[denied.len().saturating_sub(40)..]);
+                let log: Vec<&str> = log
+                    .lines()
+                    .filter(|l| !l.starts_with("Timestamp"))
+                    .collect();
+                said += &format!("; log: {:?}", &log[log.len().saturating_sub(60)..]);
                 said + ")"
             }
             _ => why,

@@ -122,7 +122,7 @@ Apple silicon, macOS 14 or later. Download `Wilco_<version>_aarch64.dmg` from th
 
 ### Windows
 
-Windows 10 or 11 on x64. Download the `.msi` or the setup `.exe` from the releases page and run it. For a build that is not signed yet, SmartScreen shows a warning: choose More info, then Run anyway. Windows has no sandbox for the Workshop, so every command asks first, whatever the approval setting says.
+Windows 10 or 11 on x64. Download the `.msi` or the setup `.exe` from the releases page and run it. For a build that is not signed yet, SmartScreen shows a warning: choose More info, then Run anyway. The Workshop needs [Git for Windows](https://git-scm.com/download/win), whose Git Bash runs its commands; Windows has no sandbox for the Workshop, so every command asks first, whatever the approval setting says. Browse needs Chrome, Edge or Brave installed.
 
 ### From source
 

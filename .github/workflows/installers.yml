@@ -36,21 +36,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             bundles: app,dmg
           - os: windows-latest
             bundles: msi,nsis
     permissions:
       contents: write
-    env:
-      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -59,9 +50,31 @@ jobs:
           key: installers-${{ matrix.os }}
       - name: Tauri CLI
         run: cargo install tauri-cli --version '^2' --locked
+      # which keys are set, as yes or no: the secrets themselves stay in the steps that use them
+      - name: Signing keys
+        id: keys
+        shell: bash
+        env:
+          MAC: ${{ secrets.APPLE_CERTIFICATE }}
+          NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+          WIN: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          sign=0
+          if { [ "$RUNNER_OS" = macOS ] && [ -n "$MAC" ]; } || { [ "$RUNNER_OS" = Windows ] && [ -n "$WIN" ]; }; then
+            sign=1
+          fi
+          notarize=0
+          if [ "$RUNNER_OS" = macOS ] && [ "$sign" = 1 ] && [ "$NOTARY" = true ]; then
+            notarize=1
+          fi
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
+          echo "notarize=$notarize" >> "$GITHUB_OUTPUT"
       - name: Windows certificate
-        if: runner.os == 'Windows' && env.WINDOWS_CERTIFICATE != ''
+        if: runner.os == 'Windows' && steps.keys.outputs.sign == '1'
         shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $pfx = Join-Path $env:RUNNER_TEMP 'wilco.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
@@ -70,35 +83,46 @@ jobs:
           Remove-Item $pfx
           $conf = @{ bundle = @{ windows = @{ certificateThumbprint = $cert.Thumbprint; digestAlgorithm = 'sha256'; timestampUrl = 'http://timestamp.digicert.com' } } } | ConvertTo-Json -Compress -Depth 4
           "WINDOWS_SIGN_CONFIG=$conf" >> $env:GITHUB_ENV
-      - name: Build
+      - name: Build, signed on macOS
+        if: runner.os == 'macOS' && steps.keys.outputs.sign == '1'
         shell: bash
         working-directory: crates/wilco
-        run: |
-          args=()
-          if [ "$RUNNER_OS" = macOS ] && [ -z "$APPLE_CERTIFICATE" ]; then
-            # an empty variable is still read as a certificate: none at all, and ad-hoc signed
-            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
-            args=(--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}')
-          fi
-          # notarization only with all three
-          if [ -z "$APPLE_ID" ] || [ -z "$APPLE_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then
-            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
-          fi
-          if [ -n "$WINDOWS_SIGN_CONFIG" ]; then
-            args=(--config "$WINDOWS_SIGN_CONFIG")
-          fi
-          cargo tauri build --bundles "$BUNDLES" "${args[@]}" -- --locked
         env:
           BUNDLES: ${{ matrix.bundles }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ steps.keys.outputs.notarize == '1' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ steps.keys.outputs.notarize == '1' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ steps.keys.outputs.notarize == '1' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          # an empty variable is still read as set: notarization only with all three
+          [ -n "$APPLE_ID" ] || unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          cargo tauri build --bundles "$BUNDLES" -- --locked
+      - name: Build, unsigned or signed on Windows
+        if: runner.os == 'Windows' || steps.keys.outputs.sign != '1'
+        shell: bash
+        working-directory: crates/wilco
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+        run: |
+          args=()
+          # no certificate on a Mac: ad-hoc signed, so Apple silicon runs it
+          [ "$RUNNER_OS" = macOS ] && args=(--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}')
+          [ -n "$WINDOWS_SIGN_CONFIG" ] && args=(--config "$WINDOWS_SIGN_CONFIG")
+          cargo tauri build --bundles "$BUNDLES" "${args[@]}" -- --locked
       - name: Signed or not
         shell: bash
+        env:
+          SIGN: ${{ steps.keys.outputs.sign }}
+          NOTARIZE: ${{ steps.keys.outputs.notarize }}
         run: |
-          if { [ "$RUNNER_OS" = macOS ] && [ -n "$APPLE_CERTIFICATE" ]; } ||
-             { [ "$RUNNER_OS" = Windows ] && [ -n "$WINDOWS_CERTIFICATE" ]; }; then
-            said="signed"
-          else
-            said="unsigned (no signing secrets)"
-          fi
+          case "$RUNNER_OS:$SIGN:$NOTARIZE" in
+            macOS:1:1) said="signed and notarized" ;;
+            macOS:1:*) said="signed, not notarized" ;;
+            *:1:*) said="signed" ;;
+            *) said="unsigned" ;;
+          esac
           echo "$RUNNER_OS: $said" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

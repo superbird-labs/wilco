@@ -24,7 +24,8 @@ fn the_bundle_makes_a_dmg_an_msi_and_an_exe_with_no_dock_icon() {
         conf(include_str!("../tauri.conf.json"))["bundle"]["active"],
         false
     );
-    let plist = include_str!("../Info.plist");
+    // a Windows checkout may have turned the line ends into CRLF
+    let plist = include_str!("../Info.plist").replace("\r\n", "\n");
     assert!(plist.contains("<key>LSUIElement</key>\n\t<true/>"));
     for key in [
         "NSMicrophoneUsageDescription",
@@ -33,7 +34,7 @@ fn the_bundle_makes_a_dmg_an_msi_and_an_exe_with_no_dock_icon() {
     ] {
         assert!(plist.contains(&format!("<key>{key}</key>")), "{key}");
     }
-    let ent = include_str!("../entitlements.plist");
+    let ent = include_str!("../entitlements.plist").replace("\r\n", "\n");
     assert!(ent.contains("<key>com.apple.security.device.audio-input</key>\n\t<true/>"));
 }
 
@@ -46,7 +47,10 @@ fn the_icons_are_256_pixels_or_more() {
     // .icns: ic08 is the 256 px PNG
     let icns = include_bytes!("../icons/icon.icns");
     assert_eq!(&icns[..4], b"icns");
-    assert!(icns.windows(4).any(|w| w == b"ic08"));
+    // ic08 256 px, ic09 512, ic10 1024 (both scaled up from the 256 px wing)
+    for kind in [b"ic08", b"ic09", b"ic10"] {
+        assert!(icns.windows(4).any(|w| w == kind), "{kind:?}");
+    }
     let mac = conf(include_str!("../tauri.macos.conf.json"));
     assert!(mac["bundle"]["icon"]
         .as_array()

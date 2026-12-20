@@ -769,11 +769,21 @@ fn stop_key(app: &AppHandle, on: bool) -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 fn own_screen(app: &AppHandle) -> Result<Arc<Desk>, String> {
     let a = app.clone();
+    // Windows: the full app's windows hidden for the aside, shown again after
+    #[cfg(target_os = "windows")]
+    let hidden = std::sync::Mutex::new(Vec::<tauri::WebviewWindow>::new());
     let aside = move |away: bool| {
         if away {
             crate::panel::aside(&a, true, std::time::Duration::from_millis(250))?;
             #[cfg(target_os = "macos")]
             a.hide().map_err(|_| crate::panel::NOT_ASIDE.to_string())?;
+            #[cfg(target_os = "windows")]
+            for (label, w) in a.webview_windows() {
+                if label != "panel" && w.is_visible().unwrap_or(false) {
+                    w.hide().map_err(|_| crate::panel::NOT_ASIDE.to_string())?;
+                    hidden.lock().unwrap().push(w);
+                }
+            }
             // the hide runs on the main thread later: Wilco seen gone from the screen and from
             // the front, or nothing acts
             #[cfg(target_os = "macos")]
@@ -791,6 +801,10 @@ fn own_screen(app: &AppHandle) -> Result<Arc<Desk>, String> {
         #[cfg(target_os = "macos")]
         if crate::panel::OPEN.load(Ordering::SeqCst) {
             let _ = a.show();
+        }
+        #[cfg(target_os = "windows")]
+        for w in hidden.lock().unwrap().drain(..) {
+            let _ = w.show();
         }
         crate::panel::aside(&a, false, std::time::Duration::ZERO)
     };

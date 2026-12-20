@@ -3397,8 +3397,10 @@ mod tests {
         let sheet = sheet_of_job(&id);
         assert_eq!(sheet.kind, Kind::Workshop);
         assert_eq!(sheet.title, "Add fn a to linia");
-        // the Workshop's short tool list is offered whole: no load steps
-        assert_eq!(sheet.steps.len(), 2, "{:?}", sheet.steps);
+        // the Workshop's short tool list is offered whole: no load steps. On Windows the command
+        // asked first, and that is a step of its own
+        let steps = if cfg!(windows) { 3 } else { 2 };
+        assert_eq!(sheet.steps.len(), steps, "{:?}", sheet.steps);
         assert_eq!(sheet.steps[0].file.as_deref(), Some("step-0.diff"));
         let diff = sheets::file(&sheets::root(), &sheet.id, "step-0.diff").unwrap();
         assert!(String::from_utf8_lossy(&diff).contains("+fn a() {}"));

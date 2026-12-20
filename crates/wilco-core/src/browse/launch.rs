@@ -298,6 +298,26 @@ fn log_file(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
+/// Each variable of `folders` pointed at its folder in `profile`, each folder made once by
+/// `make` (two variables may share one: Windows' USERPROFILE is HOME's).
+fn own_folders(
+    profile: &Path,
+    folders: &[(&'static str, &str)],
+    make: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<Vec<(&'static str, PathBuf)>> {
+    let mut made: Vec<PathBuf> = vec![];
+    let mut out = vec![];
+    for &(var, dir) in folders {
+        let dir = profile.join(dir);
+        if !made.contains(&dir) {
+            make(&dir)?;
+            made.push(dir.clone());
+        }
+        out.push((var, dir));
+    }
+    Ok(out)
+}
+
 /// Starts `cmd` (the browser, already pointed at the desk) with a fresh profile in `runtime`,
 /// the pipe on fds 3/4 and only our flags after its own, and checks it used that profile.
 pub fn launch(cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Launched, String> {
@@ -403,7 +423,7 @@ fn launch_as(
         }
         // its own HOME and XDG folders: no wrapper reads the person's *-flags.conf, NSS never
         // opens the real ~/.pki; on Windows its own user folders, for Edge and Brave
-        for (var, dir) in [
+        let folders = [
             ("HOME", "home"),
             ("XDG_CONFIG_HOME", "config"),
             ("XDG_CACHE_HOME", "cache"),
@@ -412,11 +432,8 @@ fn launch_as(
             ("USERPROFILE", "home"),
             #[cfg(windows)]
             ("LOCALAPPDATA", "data"),
-        ] {
-            let dir = profile.join(dir);
-            private(&dir)?;
-            cmd.env(var, dir);
-        }
+        ];
+        cmd.envs(own_folders(&profile, &folders, private)?);
         let log = log_file(&log_path)?;
         spawn(cmd, flags(&profile, proxy, shown), log)
     })();
@@ -851,6 +868,32 @@ mod tests {
             )),
             "the log now: {now:?}"
         );
+    }
+
+    #[test]
+    fn two_variables_on_one_folder_make_it_once_and_privately() {
+        let t = tempfile::tempdir().unwrap();
+        let folders = [
+            ("HOME", "home"),
+            ("USERPROFILE", "home"),
+            ("XDG_DATA_HOME", "data"),
+        ];
+        let got = own_folders(t.path(), &folders, crate::platform::fs::private_dir).unwrap();
+        let home = t.path().join("home");
+        assert_eq!(
+            got,
+            vec![
+                ("HOME", home.clone()),
+                ("USERPROFILE", home.clone()),
+                ("XDG_DATA_HOME", t.path().join("data")),
+            ]
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&home).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
     }
 
     #[test]
