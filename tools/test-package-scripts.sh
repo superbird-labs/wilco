@@ -28,7 +28,7 @@ machine() {
     1) printf '#!/bin/sh\nexit 0\n' > "$M/bin/pasta" ;;
     0) printf '#!/bin/sh\nexit 1\n' > "$M/bin/pasta" ;;
     # Ubuntu's own profile: pasta starts only once its local file has the userns rule
-    2) printf '#!/bin/sh\ngrep -q "^userns," "%s/etc/apparmor.d/local/usr.bin.pasta"\n' "$M" > "$M/bin/pasta" ;;
+    2) printf '#!/bin/sh\ngrep -qs "^userns," "%s/etc/apparmor.d/local/usr.bin.pasta" "%s/etc/apparmor.d/abstractions/passt.d/wilco"\n' "$M" "$M" > "$M/bin/pasta" ;;
   esac
   # stands in for setpriv: drops its options and runs bwrap or pasta
   printf '#!/bin/sh\nwhile [ "$1" != bwrap ] && [ "$1" != pasta ]; do shift; done\nexec "$@"\n' > "$M/bin/setpriv"
@@ -54,10 +54,26 @@ check "no profile when the sysctl is absent" "[ ! -e $M/etc/apparmor.d/wilco-bwr
 machine 1 1 1; : > "$M/etc/apparmor.d/bwrap-userns-restrict"; run "$POST" configure >/dev/null
 check "another bwrap profile is left alone, and pasta still gets ours" "[ ! -e $M/etc/apparmor.d/wilco-bwrap ] && ! grep -q wilco-bwrap $LOG && cmp -s $M/etc/apparmor.d/wilco-pasta $PASTA_PROFILE"
 
-machine 1 1 1; : > "$M/etc/apparmor.d/usr.bin.pasta"; run "$POST" configure >/dev/null
+machine 1 1 1; echo 'profile pasta /usr/bin/pasta {' > "$M/etc/apparmor.d/usr.bin.pasta"; run "$POST" configure >/dev/null
 check "Debian's pasta profile is left alone, and bwrap still gets ours" "[ ! -e $M/etc/apparmor.d/wilco-pasta ] && ! grep -q wilco-pasta $LOG && cmp -s $M/etc/apparmor.d/wilco-bwrap $PROFILE"
-machine 1 1 1; : > "$M/etc/apparmor.d/usr.bin.passt"; run "$POST" configure >/dev/null
-check "a passt profile is left alone too" "[ ! -e $M/etc/apparmor.d/wilco-pasta ]"
+# Ubuntu 24.04: passt's profile covers /usr/bin/passt only, so pasta's own path gets ours
+machine 1 1 1; printf 'profile passt /usr/bin/passt{,.avx2} {\n  include <abstractions/passt>\n}\n' > "$M/etc/apparmor.d/usr.bin.passt"; run "$POST" configure >/dev/null
+check "a profile for passt's own path does not stop ours for pasta" "cmp -s $M/etc/apparmor.d/wilco-pasta $PASTA_PROFILE && grep -q 'wilco-pasta' $PASTA_PROFILE && grep -q '/usr/bin/pasta' $PASTA_PROFILE"
+passt_hooks() {
+  machine 1 1 1 2; mkdir -p "$M/etc/apparmor.d/abstractions"
+  printf 'profile passt /usr/bin/passt{,.avx2} {\n  include <abstractions/passt>\n}\n' > "$M/etc/apparmor.d/usr.bin.passt"
+  printf '# passt\n' > "$M/etc/apparmor.d/abstractions/passt"
+}
+passt_hooks; mkdir -p "$M/etc/apparmor.d/abstractions/passt.d"; echo 'include if exists <abstractions/passt.d>' >> "$M/etc/apparmor.d/abstractions/passt"
+out=$(run "$POST" configure); D=$M/etc/apparmor.d/abstractions/passt.d/wilco
+check "an abstraction's drop-in folder gets our own file, and the profile reloads" "grep -qx 'userns,' $D && grep -q '^-r .*usr.bin.passt' $LOG && echo \"$out\" | grep -q 'allowed user namespaces for pasta'"
+check "and the distro's own files are not edited" "[ \$(wc -l < $M/etc/apparmor.d/abstractions/passt) = 2 ] && [ ! -e $M/etc/apparmor.d/local ]"
+run "$PRE" remove >/dev/null
+check "prerm deletes the drop-in file only" "[ ! -e $D ] && [ -d $M/etc/apparmor.d/abstractions/passt.d ] && [ -e $M/etc/apparmor.d/usr.bin.passt ]"
+passt_hooks; mkdir -p "$M/etc/apparmor.d/abstractions/passt.d"; out=$(run "$POST" configure)
+check "a drop-in folder the abstraction does not include is not used" "[ ! -e $M/etc/apparmor.d/abstractions/passt.d/wilco ] && echo \"$out\" | grep -q 'pasta does not start for an ordinary user'"
+passt_hooks; out=$(run "$POST" configure)
+check "with no hook at all nothing of the distro's is touched, and the plain line shows" "[ ! -e $M/etc/apparmor.d/local ] && [ \$(wc -l < $M/etc/apparmor.d/abstractions/passt) = 1 ] && echo \"$out\" | grep -q 'pasta does not start for an ordinary user'"
 machine 1 1 1 0; out=$(run "$POST" configure); rc=$?
 check "a pasta that still fails says so and exits 0" "[ $rc = 0 ] && echo \"$out\" | grep -q 'pasta does not start for an ordinary user'"
 machine 1 1 1 none; out=$(run "$POST" configure)

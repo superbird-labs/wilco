@@ -53,6 +53,9 @@ jobs:
           ls /etc/apparmor.d | grep -E 'pasta|passt' || true
           grep -H 'include' /etc/apparmor.d/usr.bin.pasta /etc/apparmor.d/usr.bin.passt 2>&1 || true
           ls -l /usr/bin/pasta /usr/bin/passt* || true
+          cat /etc/apparmor.d/abstractions/passt || true
+          ls -d /etc/apparmor.d/abstractions/*.d /etc/apparmor.d/local || true
+          ls /etc/apparmor.d/abstractions/passt.d 2>&1 || true
       - name: Install the .deb (this loads the profile)
         run: |
           sudo apt-get install -y "$RUNNER_TEMP"/package/bundle-target/release/bundle/deb/[Ww]ilco_*.deb

@@ -271,6 +271,7 @@ The address answers `/v1/chat/completions`, `/v1/messages` (streaming, pictures 
 - **Another app gets 401.** Use the key from `wilco key`; it is kept across updates.
 - **The settings file is damaged.** Wilco says so and does not replace it, so the key your apps use is not lost. Fix or delete `~/.config/wilco/config.json`.
 - **An older Wilco is still running.** `wilco quit`, then start it again.
+- **Internet for Workshop jobs says AppArmor stops pasta.** Ubuntu 23.10 and later refuse the user namespace pasta makes. The .deb loads a profile that allows it; if yours did not (an AppImage, or another profile was in the way), run this once: `sudo cp /usr/share/wilco/apparmor/wilco-pasta /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/wilco-pasta`. Jobs without the internet work either way.
 
 ## Building and testing
 

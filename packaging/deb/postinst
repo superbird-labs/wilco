@@ -18,36 +18,41 @@ probe() {
     runuser -u nobody -- "$@" >/dev/null 2>&1
   fi
 }
-# Ubuntu's own passt profile has no userns rule but includes a local file for the owner's: add
-# one marked rule there (prerm takes exactly that line out) and reload that profile.
-# Fails when the profile has no local include, so nothing else is touched.
+# A distro profile of pasta/passt that refuses user namespaces: add a rule where the profile has a
+# hook for one, in this order, and reload it. Nothing else of the distro's is edited.
+#  1. a drop-in folder its abstraction includes (abstractions/NAME.d): our own file there
+#  2. its local file (include if exists <local/NAME>): one marked line (prerm takes out that line)
 MARK='userns,  # added by wilco'
 amend() {
+  for abs in $(sed -n 's/^[[:space:]]*include[[:space:]]*<abstractions\/\([^>]*\)>.*/\1/p' "$1"); do
+    if [ -d "$DIR/abstractions/$abs.d" ] && grep -q "abstractions/$abs.d" "$DIR/abstractions/$abs" 2>/dev/null; then
+      printf '# added by wilco: lets pasta make its user namespace; removed with the wilco package\nuserns,\n' > "$DIR/abstractions/$abs.d/wilco" || return 1
+      apparmor_parser -r "$1"
+      return
+    fi
+  done
   inc=$(sed -n 's/^[[:space:]]*include[[:space:]]*if[[:space:]]*exists[[:space:]]*<\(local\/[^>]*\)>.*/\1/p' "$1" | head -n 1)
   [ -n "$inc" ] || return 1
   mkdir -p "$(dirname "$DIR/$inc")" || return 1
   grep -qxF "$MARK" "$DIR/$inc" 2>/dev/null || printf '%s\n' "$MARK" >> "$DIR/$inc" || return 1
   apparmor_parser -r "$1"
 }
-# setup NAME WHAT PATTERN...: loads the shipped profile NAME for WHAT unless someone else's
-# profile for it (a file matching PATTERN) exists, then checks WHAT starts for an ordinary user
+# whether a profile file of someone else's attaches to pasta's own path (passt's profile covers only passt)
+covers_pasta() { grep -v '^[[:space:]]*#' "$1" | grep -q '/usr/bin/[^ ]*pasta'; }
+# setup NAME WHAT: loads the shipped profile NAME for WHAT unless someone else's profile
+# for it exists, then checks WHAT starts for an ordinary user
 setup() {
-  name=$1 what=$2; shift 2
+  name=$1 what=$2
   shipped=$R/usr/share/wilco/apparmor/$name
   ours=$DIR/$name
   [ -f "$shipped" ] || return 0
-  for pat in "$@"; do
-    for f in "$DIR"/$pat; do
-      if [ -e "$f" ] && [ "$f" != "$ours" ]; then
-        if [ "$what" = pasta ] && ! run_probe pasta; then
-          # the distro's profile refuses it: allow it in the owner's local file, if it has one
-          for g in "$DIR"/$pat; do [ -e "$g" ] && [ "$g" != "$ours" ] && amend "$g"; done
-          run_probe pasta && echo "wilco: allowed user namespaces for pasta in the AppArmor local file under $DIR/local (a line marked 'added by wilco'); removing wilco takes it out." && return 0
-        fi
-        run_probe "$what" || echo "wilco: $what does not start for an ordinary user (another AppArmor profile for it exists, so wilco left it alone)."
-        return 0
-      fi
-    done
+  pats="$DIR/*$what*"
+  [ "$what" = pasta ] && pats="$pats $DIR/*passt*"
+  for f in $pats; do
+    [ -f "$f" ] && [ "$f" != "$ours" ] || continue
+    [ "$what" = pasta ] && ! covers_pasta "$f" && continue
+    run_probe "$what" || echo "wilco: $what does not start for an ordinary user (another AppArmor profile for it exists, so wilco left it alone)."
+    return 0
   done
   if cp "$shipped" "$ours" && apparmor_parser -r "$ours"; then
     echo "wilco: loaded the AppArmor profile $ours so $what can start; add your own rules in $DIR/local/$name."
@@ -62,6 +67,13 @@ run_probe() {
     pasta) probe pasta --quiet -4 -- true ;;
   esac
 }
-setup wilco-bwrap bwrap '*bwrap*'
-setup wilco-pasta pasta '*pasta*' '*passt*'
+setup wilco-bwrap bwrap
+setup wilco-pasta pasta
+# pasta is still refused: a distro profile that covers it may have a hook for a rule
+if ! run_probe pasta; then
+  for f in "$DIR"/*passt* "$DIR"/*pasta*; do
+    [ -f "$f" ] && [ "$f" != "$DIR/wilco-pasta" ] && amend "$f"
+  done
+  run_probe pasta && echo "wilco: allowed user namespaces for pasta in the distro's AppArmor profile (a drop-in or a line marked 'added by wilco'); removing wilco takes it out."
+fi
 exit 0

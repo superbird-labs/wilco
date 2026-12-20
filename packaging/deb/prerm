@@ -10,6 +10,16 @@ for name in wilco-bwrap wilco-pasta; do
     rm -f "$OURS"
   fi
 done
+# the drop-in postinst added beside a distro profile's abstraction, then the profiles reload
+for d in "$R"/etc/apparmor.d/abstractions/*.d/wilco; do
+  [ -f "$d" ] || continue
+  abs=$(basename "$(dirname "$d")" .d)
+  rm -f "$d"
+  for prof in "$R"/etc/apparmor.d/*; do
+    [ -f "$prof" ] && grep -q "<abstractions/$abs>" "$prof" || continue
+    command -v apparmor_parser >/dev/null 2>&1 && apparmor_parser -r "$prof" >/dev/null 2>&1
+  done
+done
 # the rule postinst added to a distro profile's local file: that line only, then reload
 MARK='userns,  # added by wilco'
 for lf in "$R"/etc/apparmor.d/local/*; do
