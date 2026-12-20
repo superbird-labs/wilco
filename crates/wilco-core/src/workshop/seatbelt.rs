@@ -70,10 +70,13 @@ pub fn profile(s: &Sandbox, tmp: &Path, read: &[PathBuf]) -> String {
         l.push(r#"(deny network-bind (local ip "localhost:*"))"#.into());
         l.push("(deny network-inbound)".into());
         l.push(format!(
-            "(allow network-outbound (remote unix-socket {}) (remote unix-socket {}) (remote unix-socket (literal \"/private/var/run/mDNSResponder\")))",
+            "(allow network-outbound (remote unix-socket {}) (remote unix-socket {}))",
             sub(&s.root),
             sub(tmp)
         ));
+        // name lookup, in the form Apple's own profiles use (inside remote unix-socket it
+        // was denied)
+        l.push(r#"(allow network-outbound (literal "/private/var/run/mDNSResponder"))"#.into());
     }
     l.join("\n")
 }
@@ -170,7 +173,10 @@ mod tests {
                     .unwrap()
         );
         assert!(p.contains(&format!(r#"(remote unix-socket (subpath "{TMP}"))"#)));
-        assert!(p.contains(r#"(remote unix-socket (literal "/private/var/run/mDNSResponder"))"#));
+        // in the form Apple's own profiles use: inside (remote unix-socket …) it never matched
+        let dns = r#"(allow network-outbound (literal "/private/var/run/mDNSResponder"))"#;
+        assert!(p.find(dns).is_some_and(|d| d > sockets), "{p}");
+        assert!(!p.contains(r#"(remote unix-socket (literal"#), "{p}");
         // nothing listens on this computer's own addresses, nothing comes in
         for deny in [
             r#"(deny network-bind (local ip "localhost:*"))"#,

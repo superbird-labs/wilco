@@ -1990,9 +1990,40 @@ mod tests {
         found
     }
 
+    /// Real sandbox-exec, on a Mac (CI): with the internet on, a command reaches the system's
+    /// name lookup (mDNSResponder's socket) and nothing is denied it; with it off, refused.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn with_the_internet_on_names_can_be_looked_up() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("kite");
+        fs::create_dir_all(&root).unwrap();
+        // connect only, nothing sent; the shell's pid stays perl's, to find its denials
+        let connect = r#"echo $$; exec perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Peer => "/var/run/mDNSResponder") or die "$!\n"'"#;
+        for net in [true, false] {
+            let sb = Sandbox {
+                net,
+                ..sandbox_at(t.path(), root.clone())
+            };
+            prepare(&sb).unwrap();
+            let (exit, said) = ran_in(&sb, connect);
+            let pid = said.lines().next().unwrap_or_default().trim().to_string();
+            let denied: Vec<String> = denials()
+                .into_iter()
+                .filter(|d| d.contains(&format!("({pid})")) && d.contains("mDNSResponder"))
+                .collect();
+            if net {
+                assert_eq!(exit, Some(0), "{said} {denied:?}");
+                assert!(denied.is_empty(), "{denied:?}");
+            } else {
+                assert!(matches!(exit, Some(c) if c != 0), "internet off: {said}");
+            }
+        }
+    }
+
     /// Real sandbox-exec, on a Mac (CI), and no network needed: with the internet on, a
     /// connection out is let go. TEST-NET 192.0.2.1 never answers, so it times out or is
-    /// unreachable, never refused by the sandbox.
+    /// unreachable, never refused by the sandbox (-G bounds the connect on macOS, -w doesn't).
     #[cfg(target_os = "macos")]
     #[test]
     fn with_the_internet_on_a_connection_out_is_let_go() {
@@ -2001,7 +2032,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let sb = sandbox_at(t.path(), root);
         prepare(&sb).unwrap();
-        let (exit, said) = ran_in(&sb, "nc -v -z -w 2 192.0.2.1 9");
+        let (exit, said) = ran_in(&sb, "nc -v -z -G 2 -w 2 192.0.2.1 9");
         assert!(matches!(exit, Some(c) if c != 0), "{exit:?} {said}");
         assert!(
             !said.contains("not permitted"),
