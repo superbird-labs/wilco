@@ -61,6 +61,16 @@ pub fn part_of(stem: &str) -> (&str, u32) {
 // (e.g. llama.cpp's bundled ggml-vocab-*.gguf, a few MB each).
 const MIN_MODEL_BYTES: u64 = 100_000_000;
 
+/// A model the catalog offers, at the size it has: small ones (the 85 MB transcriber) are real
+/// models, whatever the floor for stray vocab files says.
+fn is_catalog_file(p: &Path, size: u64) -> bool {
+    let name = p.file_name().and_then(|n| n.to_str());
+    crate::catalog::catalog()
+        .iter()
+        .flat_map(|e| &e.files)
+        .any(|f| f.size == size && name == f.path.rsplit('/').next())
+}
+
 pub fn scan(root: &Path) -> Vec<Model> {
     let mut files = Vec::new();
     collect_gguf(root, &mut files, 0);
@@ -89,7 +99,7 @@ pub fn scan(root: &Path) -> Vec<Model> {
                 })
                 .map(|q| std::fs::metadata(q).map(|m| m.len()).unwrap_or(0))
                 .sum();
-            if size_bytes < MIN_MODEL_BYTES {
+            if size_bytes < MIN_MODEL_BYTES && !is_catalog_file(p, size_bytes) {
                 return None;
             }
             let id = base.to_string();

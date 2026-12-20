@@ -171,6 +171,59 @@ pub fn default_aliases(class: MachineClass, models: &[LocalModel]) -> BTreeMap<S
 mod tests {
     use super::*;
 
+    /// Every model `get` / the starter pack downloads is one the scan finds, laid out exactly as
+    /// `catalog::download` leaves it, and a transcriber maps to `listen` (the Pi's 85 MB one was
+    /// dropped by the scan's size floor).
+    #[test]
+    fn what_the_catalog_downloads_is_what_the_scan_finds() {
+        for e in crate::catalog::catalog()
+            .iter()
+            .filter(|e| crate::catalog::in_engine(e))
+        {
+            let d = tempfile::tempdir().unwrap();
+            for f in &e.files {
+                let p = d.path().join(crate::catalog::save_path(e, f));
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                let mut bytes = crate::gguf::tests::synthetic_gguf();
+                bytes.resize(bytes.len().max(16), 0);
+                std::fs::write(&p, bytes).unwrap();
+                // a sparse file of the size the catalog says the download has
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&p)
+                    .unwrap()
+                    .set_len(f.size)
+                    .unwrap();
+            }
+            let (list, _) = import(None, d.path(), &|p| p.exists());
+            let main = e.files[0]
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .trim_end_matches(".gguf");
+            assert!(
+                list.iter().any(|m| m.id == main),
+                "{} is not found: {list:?}",
+                e.id
+            );
+            for class in [MachineClass::Pi5, MachineClass::Cpu8, MachineClass::Gpu4] {
+                let a = default_aliases(class, &list);
+                for role in e
+                    .roles
+                    .iter()
+                    .filter(|r| ["listen", "quick", "talk"].contains(&r.as_str()))
+                {
+                    assert!(
+                        a.contains_key(role.as_str()),
+                        "{} gives no {role} on {class:?}: {a:?}",
+                        e.id
+                    );
+                }
+            }
+        }
+    }
+
     const INI: &str = include_str!("../tests/fixtures/models.ini");
 
     fn fixture(name: &str) -> PathBuf {
