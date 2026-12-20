@@ -14,6 +14,7 @@
 //! Filters and diff drivers switched on by `.git/info/attributes` and defined
 //! in `.git/config` still run: no command can write either file (they belong
 //! to the person), so they are outside the model's reach.
+use crate::platform::process::HeldStart;
 use crate::workshop::paths::Project;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -212,6 +213,43 @@ fn empty_tree(dir: &Path) -> &'static str {
     }
 }
 
+/// A Mac's /usr/bin/git is a stand-in until Apple's command line tools are installed.
+pub const NO_GIT: &str = "The workshop needs git: run xcode-select --install";
+
+/// Whether the developer folder `xcode-select -p` printed (None: it failed) holds git.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn git_in(selected: Option<&[u8]>) -> bool {
+    selected
+        .map(|p| Path::new(OsStr::from_bytes(p.trim_ascii())).join("usr/bin/git"))
+        .is_some_and(|g| g.is_file())
+}
+
+/// Ok when host git can run here.
+pub fn available() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        // asked once: /usr/bin/git without the tools would offer to install them on every call
+        static THERE: OnceLock<bool> = OnceLock::new();
+        let there = THERE.get_or_init(|| {
+            let o = Command::new("/usr/bin/xcode-select")
+                .arg("-p")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output_held();
+            git_in(
+                o.ok()
+                    .filter(|o| o.status.success())
+                    .as_ref()
+                    .map(|o| &o.stdout[..]),
+            )
+        });
+        if !there {
+            return Err(NO_GIT.into());
+        }
+    }
+    Ok(())
+}
+
 pub const REPLACED: &str = "The project's .git folder was replaced while the workshop had it open, so Wilco's git won't touch it. Close the project in the workshop and open it again.";
 
 /// The git folder (device, inode) of each project the workshop opened.
@@ -235,6 +273,7 @@ pub fn remember_git_dir(root: &Path) {
 
 /// Host git in `root` with the fixed config and a clean environment. No shell.
 fn command(root: &Path, args: &[&str]) -> Result<Command, String> {
+    available()?;
     let dir = dir_of(root);
     if let Some(known) = GIT_DIRS.lock().unwrap().get(root) {
         if id_of(&dir) != Some(*known) {
@@ -322,7 +361,7 @@ fn finish_to(
     if input.is_some() {
         c.stdin(Stdio::piped());
     }
-    let mut child = c.spawn().map_err(fail)?;
+    let mut child = c.spawn_held().map_err(fail)?;
     if let Some(bytes) = input {
         let mut stdin = child.stdin.take().expect("piped");
         let bytes = bytes.to_vec();
@@ -440,7 +479,7 @@ pub fn git_head(
     let fail = |e: std::io::Error| format!("Could not run git: {e}.");
     let mut c = command(root, args)?;
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(fail)?;
+    let mut child = c.spawn_held().map_err(fail)?;
     let mut err = child.stderr.take().expect("piped");
     let err = std::thread::spawn(move || {
         let mut v = vec![];
@@ -939,6 +978,21 @@ fn current(root: &Path, rel: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_is_there_only_when_the_developer_folder_holds_it() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(!git_in(None), "xcode-select failed: no tools");
+        let dev = t.path().display().to_string();
+        assert!(
+            !git_in(Some(format!("{dev}\n").as_bytes())),
+            "a folder with no git"
+        );
+        fs::create_dir_all(t.path().join("usr/bin")).unwrap();
+        fs::write(t.path().join("usr/bin/git"), "").unwrap();
+        assert!(git_in(Some(format!("{dev}\n").as_bytes())));
+        assert_eq!(NO_GIT, "The workshop needs git: run xcode-select --install");
+    }
     use crate::workshop::paths::open;
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -957,7 +1011,7 @@ mod tests {
             .env("GIT_AUTHOR_EMAIL", "linia@example.invalid")
             .env("GIT_COMMITTER_NAME", "Linia")
             .env("GIT_COMMITTER_EMAIL", "linia@example.invalid")
-            .output()
+            .output_held()
             .unwrap();
         assert!(
             o.status.success(),
@@ -1393,7 +1447,7 @@ mod tests {
             .env("GIT_CONFIG_PARAMETERS", "'core.hookspath'='/tmp'")
             .env("GIT_CONFIG_GLOBAL", elsewhere.join("config"))
             .env("GIT_EXEC_PATH", &elsewhere)
-            .output()
+            .output_held()
             .unwrap();
         let out = String::from_utf8_lossy(&o.stdout);
         assert!(

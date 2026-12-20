@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+use wilco_core::platform::process::HeldStart;
 
 use wilco_core::work::Asked;
 use wilco_core::workshop::event::Event;
@@ -26,7 +27,7 @@ fn project(git: bool) -> T {
         let ok = Command::new("git")
             .args(["init", "-q"])
             .current_dir(&root)
-            .status()
+            .status_held()
             .unwrap();
         assert!(ok.success());
     }
@@ -113,7 +114,7 @@ fn fails(t: &T, cmd: &str) -> String {
 fn alive(pattern: &str) -> bool {
     Command::new("pgrep")
         .args(["-fx", pattern])
-        .status()
+        .status_held()
         .unwrap()
         .success()
 }
@@ -330,7 +331,7 @@ fn exit_code_and_time() {
 fn scope_active(unit: &str) -> bool {
     Command::new("systemctl")
         .args(["--user", "is-active", "--quiet", &format!("{unit}.scope")])
-        .status()
+        .status_held()
         .unwrap()
         .success()
 }
@@ -470,12 +471,12 @@ fn the_session_keyring_is_a_fresh_one() {
     assert!(joined > 0);
     let added = Command::new("keyctl")
         .args(["add", "user", "wilco-test-key", "linia", "@s"])
-        .output()
+        .output_held()
         .unwrap();
     assert!(added.status.success());
     let here = Command::new("keyctl")
         .args(["show", "@s"])
-        .output()
+        .output_held()
         .unwrap();
     assert!(String::from_utf8_lossy(&here.stdout).contains("wilco-test-key"));
     let t = project(true);
@@ -522,7 +523,7 @@ fn host_recreates_git_only_after_killing_the_scopes() {
         let ok = Command::new("git")
             .args(["init", "-q"])
             .current_dir(&p.root)
-            .status()
+            .status_held()
             .unwrap();
         assert!(ok.success());
         job.join().unwrap()
@@ -593,7 +594,7 @@ fn internet_cannot_reach_the_lan() {
     let lan: Vec<String> = String::from_utf8_lossy(
         &Command::new("ip")
             .args(["-4", "-o", "addr", "show", "scope", "global"])
-            .output()
+            .output_held()
             .unwrap()
             .stdout,
     )
@@ -634,7 +635,10 @@ fn internet_cannot_reach_abstract_sockets() {
     let probe =
         format!("python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"\\0{name}\")'");
     // the probe works where the socket is reachable
-    let here = Command::new("sh").args(["-c", &probe]).status().unwrap();
+    let here = Command::new("sh")
+        .args(["-c", &probe])
+        .status_held()
+        .unwrap();
     assert!(here.success());
     fails(&online(), &probe);
 }
@@ -740,7 +744,7 @@ fn a_job_dies_with_wilco() {
         ])
         .env("WILCO_TEST_ORPHAN", "1")
         .stdout(std::process::Stdio::null())
-        .spawn()
+        .spawn_held()
         .unwrap();
     // the child's first unit
     let u = sandbox::unit(&format!("test-{}", child.id()), 0);
@@ -1003,7 +1007,7 @@ fn active(unit: &str) -> bool {
     Command::new("systemctl")
         .args(["--user", "is-active", "--quiet"])
         .arg(format!("{unit}.scope"))
-        .status()
+        .status_held()
         .unwrap()
         .success()
 }

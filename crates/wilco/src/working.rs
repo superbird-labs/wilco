@@ -418,7 +418,7 @@ fn start_work(
     if !matches!(crate::app::engine_status(app), Status::Ready) {
         return Err("Not ready yet.".into());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     if kind == "code" {
         return crate::workshop::from_panel(&messages, on, app);
     }
@@ -1102,14 +1102,18 @@ pub async fn tools_available(app: AppHandle) -> Vec<ToolState> {
             .or_else(|_| state.shelf.resolve("talk"))
             .ok();
         #[cfg(target_os = "linux")]
-        let (eyes, sandbox, place) = (
-            computer::desk_missing().map_or_else(|| model_for(&state, true), |w| Err((w, false))),
+        let eyes =
+            computer::desk_missing().map_or_else(|| model_for(&state, true), |w| Err((w, false)));
+        // the platform's table says what is missing here
+        #[cfg(not(target_os = "linux"))]
+        let eyes = model_for(&state, true);
+        #[cfg(unix)]
+        let (sandbox, place) = (
             crate::workshop::sandbox_why(),
             crate::workshop::last_project(),
         );
-        // the platform's table says what is missing here
-        #[cfg(not(target_os = "linux"))]
-        let (eyes, sandbox, place) = (model_for(&state, true), None, None);
+        #[cfg(not(unix))]
+        let (sandbox, place) = (None, None);
         let browser = crate::browse::browser().is_some();
         let mut v = tools_here(who, eyes, browser);
         v.push(code_tool(sandbox, model_for(&state, false), place));
@@ -2424,12 +2428,13 @@ mod tests {
         for (id, why) in [
             ("computer", mac.your_screen.unwrap()),
             ("browse", "No browser yet."),
-            ("code", mac.code.unwrap()),
         ] {
             assert!(!row(id).works, "{id}");
             assert_eq!(row(id).why.as_deref(), Some(why), "{id}");
         }
         assert_eq!(row("documents"), &before[0]);
+        // the workshop runs on a Mac: its row is left as it was
+        assert_eq!(Some(row("code")), before.iter().find(|t| t.id == "code"));
         let mut fresh = before.clone();
         apply_can(&mut fresh, &mac);
         assert_eq!(fresh[2].why.as_deref(), mac.browse);

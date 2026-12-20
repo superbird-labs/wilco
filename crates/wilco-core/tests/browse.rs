@@ -19,6 +19,7 @@ use wilco_core::browse::receipt::{Dialog, Saw};
 use wilco_core::browse::session::{self, Session};
 use wilco_core::browse::sites::Sites;
 use wilco_core::browse::walls::{self, Wall};
+use wilco_core::platform::process::HeldStart;
 use wilco_core::work::CAP;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/browse");
@@ -44,7 +45,7 @@ fn all_gone(pids: &[i32]) -> bool {
 /// The stand-in browser, with its pids written to `<runtime>/pids` and its environment to
 /// `<runtime>/env`; `opts` are its other options (`--fake-profile`, `--fake-silent`).
 fn fake(runtime: &Path, opts: &[&str]) -> Command {
-    let mut c = Command::new("python3");
+    let mut c = Command::new(launch::real_python());
     c.args(["-I", &format!("{FIXTURES}/fake-browser.py")])
         .arg(format!("--fake-pids={}", runtime.join("pids").display()))
         .arg(format!("--fake-env={}", runtime.join("env").display()))
@@ -66,7 +67,7 @@ fn naming(profile: &Path) -> Vec<String> {
     let want = profile.to_string_lossy().into_owned();
     let out = Command::new("/bin/ps")
         .args(["-axww", "-o", "command="])
-        .output()
+        .output_held()
         .unwrap();
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -190,7 +191,17 @@ fn a_hand_off_lets_the_browser_finish_writing_and_leaves_the_profile_unlocked() 
     }
     assert!(profile.join("Local State").exists(), "the profile is kept");
     // and the next browser opens on it
-    let again = launch::relaunch(fake(t.path(), &[]), profile.clone(), proxy, true).unwrap();
+    // only a browser that takes the profile is kept: one that ignores it is refused
+    let ignores = launch::relaunch(fake(t.path(), &[]), profile.clone(), proxy, true);
+    assert_eq!(
+        ignores.err().unwrap(),
+        "The browser did not use the crew's own profile, so Wilco closed it."
+    );
+    assert!(!profile.exists(), "a failed reopen keeps nothing");
+    let opts = ["--fake-profile"];
+    let b = launch::launch(fake(t.path(), &opts), t.path(), proxy).unwrap();
+    let profile = b.hand_off();
+    let again = launch::relaunch(fake(t.path(), &opts), profile.clone(), proxy, true).unwrap();
     assert_eq!(again.profile, profile);
     again.close();
     assert!(!profile.exists());
@@ -221,6 +232,17 @@ fn only_the_desk_and_its_own_folders_reach_the_browser() {
         .map(String::as_str)
         .collect();
     keys.sort_unstable();
+    // what a Mac's Python adds to its own environment as it starts, never what Wilco passed
+    if cfg!(target_os = "macos") {
+        let python = [
+            "CPATH",
+            "LIBRARY_PATH",
+            "MANPATH",
+            "SDKROOT",
+            "__CF_USER_TEXT_ENCODING",
+        ];
+        keys.retain(|k| !python.contains(k));
+    }
     assert_eq!(
         keys,
         [
@@ -481,7 +503,7 @@ fn on_the_desk(pid: u32) -> bool {
     }
     let out = Command::new("swaymsg")
         .args(["-t", "get_tree"])
-        .output()
+        .output_held()
         .unwrap();
     serde_json::from_slice(&out.stdout).is_ok_and(|tree: Value| walk(&tree, pid))
 }

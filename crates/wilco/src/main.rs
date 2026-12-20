@@ -43,7 +43,7 @@ mod sound_io;
 mod speaking;
 mod start;
 mod working;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod workshop;
 
 use cmd::Cmd;

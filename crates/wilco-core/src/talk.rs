@@ -1,6 +1,9 @@
 //! Talk: a spoken turn. The microphone ends by itself once you have spoken
 //! and gone quiet, and an answer is said sentence by sentence while it is
 //! still being written, with the marks of its formatting left unsaid.
+// used on some OSes, or only by tests on some
+#[allow(unused_imports)]
+use crate::platform::process::HeldStart;
 use std::path::Path;
 
 /// What the microphone has heard so far.
@@ -1335,7 +1338,7 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         if std::process::Command::new("ffmpeg")
             .arg("-version")
-            .output()
+            .output_held()
             .is_err()
         {
             return eprintln!("skipped: no ffmpeg");

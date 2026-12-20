@@ -6,6 +6,8 @@
 //! project's data folder: nothing a sandboxed command can write. Restoring
 //! changes only what differs, in place: `.git` is never removed or recreated,
 //! and the project's commands are stopped first.
+#[cfg(test)]
+use crate::platform::process::HeldStart;
 use crate::workshop::git::{self, git, git_raw};
 use crate::workshop::paths::{Project, Want};
 use crate::workshop::sandbox::kill_project_scopes;
@@ -363,8 +365,8 @@ fn files_under(root: &Path, rel: &Path) -> (Vec<PathBuf>, u64, Vec<PathBuf>) {
             let Ok(d) = open_no_links(root, &at, libc::O_RDONLY | libc::O_DIRECTORY) else {
                 continue;
             };
-            for e in fs::read_dir(held(&d)).into_iter().flatten().flatten() {
-                todo.push(at.join(e.file_name()));
+            for name in crate::platform::fs::names_in(&d).into_iter().flatten() {
+                todo.push(at.join(name));
             }
             continue;
         }
@@ -382,6 +384,13 @@ fn files_under(root: &Path, rel: &Path) -> (Vec<PathBuf>, u64, Vec<PathBuf>) {
 }
 
 /// `rel` under `root` opened with no link followed anywhere on the way.
+#[cfg(not(target_os = "linux"))]
+fn open_no_links(root: &Path, rel: &Path, flags: libc::c_int) -> io::Result<fs::File> {
+    open_beneath_walk(root, rel, flags)
+}
+
+/// `rel` under `root` opened with no link followed anywhere on the way.
+#[cfg(target_os = "linux")]
 fn open_no_links(root: &Path, rel: &Path, flags: libc::c_int) -> io::Result<fs::File> {
     use std::os::fd::{AsRawFd, FromRawFd};
     let base = fs::File::open(root)?;
@@ -408,12 +417,45 @@ fn open_no_links(root: &Path, rel: &Path, flags: libc::c_int) -> io::Result<fs::
     Ok(unsafe { fs::File::from_raw_fd(r as libc::c_int) })
 }
 
-/// A path through a folder held open.
-fn held(dir: &fs::File) -> PathBuf {
-    PathBuf::from(format!(
-        "/proc/self/fd/{}",
-        std::os::fd::AsRawFd::as_raw_fd(dir)
-    ))
+/// `rel` under `root` opened one name at a time, each with `O_NOFOLLOW`, each folder with
+/// `O_DIRECTORY`: no link anywhere on the way is followed, and nothing leads out (macOS has no
+/// openat2). Built on every unix so Linux runs its tests.
+pub(crate) fn open_beneath_walk(
+    root: &Path,
+    rel: &Path,
+    flags: libc::c_int,
+) -> io::Result<fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let at = |dir: &fs::File, name: &OsStr, flags: libc::c_int| {
+        let name = std::ffi::CString::new(name.as_bytes()).map_err(io::Error::other)?;
+        // SAFETY: a folder this owns and a NUL-ended name; the new descriptor is owned here
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC) };
+        match fd {
+            fd if fd < 0 => Err(io::Error::last_os_error()),
+            // SAFETY: as above
+            fd => Ok(unsafe { fs::File::from_raw_fd(fd) }),
+        }
+    };
+    let names = rel
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .map(|c| match c {
+            Component::Normal(n) => Ok(n),
+            _ => Err(io::Error::other("not beneath the project")),
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut dir = fs::File::open(root)?;
+    let Some((last, path)) = names.split_last() else {
+        return at(&dir, OsStr::new("."), flags);
+    };
+    for name in path {
+        dir = at(
+            &dir,
+            name,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+        )?;
+    }
+    at(&dir, last, flags | libc::O_NOFOLLOW)
 }
 
 /// Copies the file (mode and mtime kept) or link at `rel` under `root` to a
@@ -423,16 +465,40 @@ fn copy_entry(root: &Path, rel: &Path, to: &Path) -> io::Result<()> {
     let name = rel
         .file_name()
         .ok_or_else(|| io::Error::other("no file name"))?;
+    use std::os::fd::{AsRawFd, FromRawFd};
     let parent = rel.parent().unwrap_or(Path::new(""));
-    let dir = open_no_links(root, parent, libc::O_PATH | libc::O_DIRECTORY)?;
-    let at = held(&dir).join(name);
-    if fs::symlink_metadata(&at)?.is_symlink() {
-        return symlink(fs::read_link(&at)?, to);
+    // only looked through, never read: Linux has a handle for that
+    #[cfg(target_os = "linux")]
+    let through = libc::O_PATH;
+    #[cfg(not(target_os = "linux"))]
+    let through = libc::O_RDONLY;
+    let dir = open_no_links(root, parent, through | libc::O_DIRECTORY)?;
+    let (d, name) = (
+        dir.as_raw_fd(),
+        std::ffi::CString::new(name.as_bytes()).map_err(io::Error::other)?,
+    );
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a folder held open and a NUL-ended name
+    if unsafe { libc::fstatat(d, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        return Err(io::Error::last_os_error());
     }
-    let mut from = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&at)?;
+    if st.st_mode & libc::S_IFMT == libc::S_IFLNK {
+        let mut buf = vec![0u8; libc::PATH_MAX as usize];
+        // SAFETY: as above; readlinkat writes at most buf.len() bytes
+        let n = unsafe { libc::readlinkat(d, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        return symlink(OsStr::from_bytes(&buf[..n as usize]), to);
+    }
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    // SAFETY: as above
+    let fd = unsafe { libc::openat(d, name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor just opened, owned here
+    let mut from = unsafe { fs::File::from_raw_fd(fd) };
     let m = from.metadata()?;
     if !m.is_file() {
         return Err(io::Error::other("not a file"));
@@ -1269,6 +1335,51 @@ fn clock(at: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cases a link-free open must refuse, against both ways of opening.
+    fn refuses_links_on_the_way(open: fn(&Path, &Path, libc::c_int) -> io::Result<fs::File>) {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(root.join("a/b/f"), "in").unwrap();
+        fs::write(t.path().join("outside"), "out").unwrap();
+        symlink(root.join("a"), root.join("l")).unwrap();
+        symlink("f", root.join("a/b/s")).unwrap();
+        symlink(t.path(), root.join("a/up")).unwrap();
+        let read = |rel: &str| {
+            open(&root, Path::new(rel), libc::O_RDONLY).map(|f| {
+                let mut s = String::new();
+                io::Read::read_to_string(&mut &f, &mut s).unwrap();
+                s
+            })
+        };
+        assert_eq!(read("a/b/f").unwrap(), "in");
+        for bad in [
+            "l/b/f",
+            "a/b/s",
+            "a/up/outside",
+            "../outside",
+            "a/../../outside",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+        assert!(open(&root, Path::new("/etc/hostname"), libc::O_RDONLY).is_err());
+        // the root itself, and a folder by its name
+        assert!(open(&root, Path::new(""), libc::O_RDONLY | libc::O_DIRECTORY).is_ok());
+        assert!(open(&root, Path::new("a/b"), libc::O_RDONLY | libc::O_DIRECTORY).is_ok());
+        assert!(open(&root, Path::new("l"), libc::O_RDONLY | libc::O_DIRECTORY).is_err());
+    }
+
+    #[test]
+    fn the_component_walk_refuses_a_symlink_anywhere_on_the_way() {
+        refuses_links_on_the_way(open_beneath_walk);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn openat2_refuses_the_same() {
+        refuses_links_on_the_way(open_no_links);
+    }
     use crate::workshop::git::{git, test_home};
     use crate::workshop::paths::open;
     use std::fs;
@@ -1292,7 +1403,7 @@ mod tests {
             .env("GIT_COMMITTER_NAME", "Linia")
             .env("GIT_COMMITTER_EMAIL", "linia@example.invalid")
             .envs(env.iter().map(|(k, v)| (*k, *v)))
-            .output()
+            .output_held()
             .unwrap();
         assert!(
             o.status.success(),

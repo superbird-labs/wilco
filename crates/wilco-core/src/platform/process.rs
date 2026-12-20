@@ -25,6 +25,8 @@ pub fn starting() -> std::sync::MutexGuard<'static, ()> {
 /// `cmd.spawn()`, holding [`starting`].
 pub fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     let _starting = starting();
+    // the one start that may: the lock is held
+    #[allow(clippy::disallowed_methods)]
     cmd.spawn()
 }
 
@@ -36,6 +38,26 @@ pub fn output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     spawn(cmd)?.wait_with_output()
+}
+
+/// Every start of Wilco's goes through these, so each takes [`starting`] (clippy.toml forbids
+/// `Command`'s own). `output_held` reads nothing in and reads back both outputs, whatever was set.
+pub trait HeldStart {
+    fn spawn_held(&mut self) -> std::io::Result<Child>;
+    fn output_held(&mut self) -> std::io::Result<std::process::Output>;
+    fn status_held(&mut self) -> std::io::Result<std::process::ExitStatus>;
+}
+
+impl HeldStart for Command {
+    fn spawn_held(&mut self) -> std::io::Result<Child> {
+        spawn(self)
+    }
+    fn output_held(&mut self) -> std::io::Result<std::process::Output> {
+        output(self)
+    }
+    fn status_held(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        spawn(self)?.wait()
+    }
 }
 
 /// Process `pid` is running (or is a process we may not look at, on Linux).
@@ -67,19 +89,19 @@ pub fn spawn_tied(cmd: &mut Command) -> std::io::Result<Child> {
         // "Text file busy": another process forked while the file was still open for
         // writing (seen when tests write a script and run it at once). It passes.
         for _ in 0..20 {
-            match cmd.spawn() {
+            match cmd.spawn_held() {
                 Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
                     std::thread::sleep(std::time::Duration::from_millis(25))
                 }
                 r => return r,
             }
         }
-        cmd.spawn()
+        cmd.spawn_held()
     }
     #[cfg(target_os = "macos")]
     {
         watch_us(cmd);
-        cmd.spawn()
+        spawn(cmd)
     }
     // the job `job::tie_children_to_us` put Wilco in ties it
     #[cfg(windows)]
@@ -268,7 +290,7 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         watch_us(&mut c);
-        let mut c = c.spawn().unwrap();
+        let mut c = c.spawn_held().unwrap();
         println!("PID={}", c.id());
         std::io::stdout().flush().unwrap();
         // the test kills this process long before
@@ -290,7 +312,7 @@ mod tests {
             ])
             .env("WILCO_WATCH_CHILD", "1")
             .stdout(std::process::Stdio::piped())
-            .spawn()
+            .spawn_held()
             .unwrap();
         let out = std::io::BufReader::new(me.stdout.take().unwrap());
         let pid: u32 = out
@@ -318,7 +340,7 @@ mod tests {
     fn a_watched_helper_that_ends_leaves_no_watcher() {
         let mut c = Command::new("true");
         watch_us(&mut c);
-        let mut c = c.spawn().unwrap();
+        let mut c = c.spawn_held().unwrap();
         c.wait().unwrap();
         // the watcher is in the helper's group; it notices its helper is gone within its poll
         let pg = c.id() as i32;

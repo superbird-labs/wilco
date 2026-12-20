@@ -40,6 +40,10 @@ pub const SNAPSHOT: Duration = Duration::from_secs(30);
 /// Wilco's own file picker, for the person: the files they picked, none for Cancel.
 pub type Picker = Box<dyn Fn(&AtomicBool) -> Vec<PathBuf> + Send + Sync>;
 
+/// The start of the line a failed show or hide says, before the browser's own reason.
+pub const REOPEN_FAILED: &str =
+    "The crew's browser could not open again, so Wilco closed it; the next job starts a new one.";
+
 /// The crew's one browser and what the person set for it, shared by the app, the crew's tools
 /// and outside callers.
 #[derive(Default)]
@@ -85,12 +89,52 @@ impl Slot {
         // the person's own: it lasts until they give it back
         self.paused.store(false, Ordering::SeqCst);
         self.taken.store(true, Ordering::SeqCst);
-        match self.crew.lock().unwrap().as_mut() {
-            Some(c) => {
-                c.touch();
-                c.take_over()
+        self.with_crew(true, |c| {
+            c.touch();
+            c.take_over()
+        })
+    }
+
+    /// `f` on the crew. One that must open its browser again to show or hide it (`shown`) is
+    /// taken out of the slot meanwhile, so Stop, the tray and the next call never wait seconds
+    /// on the lock: a Stop meanwhile closes it once it is back, and one that fails to open again
+    /// is closed, so the next job starts a fresh browser.
+    fn with_crew(
+        &self,
+        shown: bool,
+        f: impl FnOnce(&mut crew::Crew) -> Result<Option<String>, String>,
+    ) -> Result<(), String> {
+        let closes = self.closes.load(Ordering::SeqCst);
+        let mut held = self.crew.lock().unwrap();
+        let Some(c) = held.as_mut() else {
+            return Ok(());
+        };
+        if !c.reopens(shown) {
+            return f(c).and_then(|line| line.map_or(Ok(()), Err));
+        }
+        let mut c = held.take().expect("checked above");
+        drop(held);
+        let done = f(&mut c);
+        let mut held = self.crew.lock().unwrap();
+        let closed = self.closes.load(Ordering::SeqCst) != closes || held.is_some();
+        match done {
+            Ok(line) if !closed => {
+                *held = Some(c);
+                line.map_or(Ok(()), Err)
             }
-            None => Ok(()),
+            // stopped meanwhile: it closes once the lock is let go
+            Ok(_) => {
+                drop(held);
+                drop(c);
+                Ok(())
+            }
+            Err(e) => {
+                drop(held);
+                drop(c);
+                self.paused.store(false, Ordering::SeqCst);
+                self.taken.store(false, Ordering::SeqCst);
+                Err(format!("{REOPEN_FAILED} {e}"))
+            }
         }
     }
 
@@ -98,15 +142,15 @@ impl Slot {
     /// `crew::GIVEN_BACK`.
     pub fn give_back(&self) -> Result<(), String> {
         let paused = self.taken.load(Ordering::SeqCst);
-        let mut done = Ok(());
-        if let Some(c) = self.crew.lock().unwrap().as_mut() {
-            done = c.give_back();
+        let done = self.with_crew(false, |c| {
+            let line = c.give_back();
             if paused {
                 c.resumed();
             }
             // the idle clock starts again from the hand back
             c.touch();
-        }
+            line
+        });
         self.paused.store(false, Ordering::SeqCst);
         self.taken.store(false, Ordering::SeqCst);
         done

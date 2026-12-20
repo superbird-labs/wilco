@@ -5,6 +5,8 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
+#[allow(unused_imports)]
+use wilco_core::platform::process::HeldStart;
 use wilco_core::room::{Canceller, Room};
 
 /// Hears the room's own voice, and the person saying 1000 all along.
@@ -37,7 +39,7 @@ fn a_room_no_one_runs_is_said_plainly_and_never_waited_on_for_ever() {
         ])
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_held()
         .unwrap();
     let _ = play
         .stdin
@@ -86,14 +88,14 @@ fn the_voice_goes_into_the_room_and_the_mic_comes_out_of_it() {
                 &target,
             ])
             .arg(&out)
-            .spawn()
+            .spawn_held()
             .unwrap();
         // half a second of voice at 16 kHz: the room takes it at its own rate
         let began = Instant::now();
         let mut play = Command::new(env!("CARGO_BIN_EXE_wilco"))
             .args(["play", "--target", &target, "-"])
             .stdin(Stdio::piped())
-            .spawn()
+            .spawn_held()
             .unwrap();
         play.stdin
             .take()

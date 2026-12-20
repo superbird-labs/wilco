@@ -1,4 +1,5 @@
 //! The few file and system calls that differ per OS.
+use crate::platform::process::HeldStart;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -250,18 +251,98 @@ pub fn open_path(p: &Path) -> io::Result<()> {
     let spawned = {
         use std::os::windows::process::CommandExt;
         let away = windows::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB.0;
-        match cmd.creation_flags(away).spawn() {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => cmd.creation_flags(0).spawn(),
+        use crate::platform::process::spawn;
+        match spawn(cmd.creation_flags(away)) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => spawn(cmd.creation_flags(0)),
             r => r,
         }
     };
     #[cfg(not(windows))]
-    let spawned = cmd.spawn();
+    let spawned = cmd.spawn_held();
     spawned.map(|mut c| drop(std::thread::spawn(move || c.wait())))
+}
+
+/// The names in folder `dir` (no `.` or `..`), read through the open folder, never by path.
+#[cfg(unix)]
+pub fn names_in(dir: &std::fs::File) -> io::Result<Vec<std::ffi::OsString>> {
+    use std::os::fd::IntoRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    // fdopendir takes the descriptor: a copy, so `dir` stays open
+    let fd = dir.try_clone()?.into_raw_fd();
+    // SAFETY: a descriptor this owns, handed to the stream that closes it
+    let stream = unsafe { libc::fdopendir(fd) };
+    if stream.is_null() {
+        let e = io::Error::last_os_error();
+        // SAFETY: still ours, as fdopendir failed
+        unsafe { libc::close(fd) };
+        return Err(e);
+    }
+    // a copy shares the folder's read position: from the start, whatever read it before
+    // SAFETY: an open stream
+    unsafe { libc::rewinddir(stream) };
+    let mut names = vec![];
+    loop {
+        // SAFETY: an open stream; the entry is read before the next call
+        let e = unsafe { libc::readdir(stream) };
+        if e.is_null() {
+            break;
+        }
+        // SAFETY: d_name ends with a NUL
+        let name = unsafe { std::ffi::CStr::from_ptr((*e).d_name.as_ptr()) };
+        if !matches!(name.to_bytes(), b"." | b"..") {
+            names.push(std::ffi::OsStr::from_bytes(name.to_bytes()).to_os_string());
+        }
+    }
+    // SAFETY: the stream opened above, closed once
+    unsafe { libc::closedir(stream) };
+    Ok(names)
+}
+
+/// Where the open file `f` is now, as the system names it (links resolved).
+#[cfg(unix)]
+pub fn path_of(f: &impl std::os::fd::AsRawFd) -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let mut buf = vec![0u8; libc::PATH_MAX as usize];
+        // SAFETY: F_GETPATH fills at most PATH_MAX bytes, NUL included
+        if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        Ok(std::ffi::OsStr::from_bytes(&buf[..n]).into())
+    }
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_listed_and_named_through_its_descriptor() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("a"), "").unwrap();
+        std::os::unix::fs::symlink("/", d.join("l")).unwrap();
+        let held = std::fs::File::open(&d).unwrap();
+        let mut n = names_in(&held).unwrap();
+        n.sort();
+        assert_eq!(n, ["a", "l"]);
+        assert_eq!(
+            names_in(&held).unwrap().len(),
+            2,
+            "the folder stays open and listable"
+        );
+        // moved: the descriptor still names where it is now
+        let moved = t.path().join("moved");
+        std::fs::rename(&d, &moved).unwrap();
+        assert_eq!(path_of(&held).unwrap(), moved.canonicalize().unwrap());
+    }
     use super::*;
 
     #[cfg(unix)]
@@ -277,6 +358,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_reparse_point_is_never_followed() {
+        use crate::platform::process::HeldStart;
         let t = tempfile::tempdir().unwrap();
         let (d, j) = (t.path().join("d"), t.path().join("j"));
         std::fs::create_dir(&d).unwrap();
@@ -287,7 +369,7 @@ mod tests {
             .arg("/J")
             .arg(&j)
             .arg(&d)
-            .output()
+            .output_held()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
         let e = open_no_follow(&j).unwrap_err();

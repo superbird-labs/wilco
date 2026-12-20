@@ -108,7 +108,7 @@ pub fn can_on(t: Target) -> Can {
             browse: None,
             get_browser: None,
             saved_logins: None,
-            code: Some("The workshop is not on macOS yet."),
+            code: None,
             private_desk: Some(
                 "There is no private desk on macOS: Use this computer works on your screen.",
             ),
@@ -235,7 +235,7 @@ mod tests {
                 browse: None,
                 get_browser: None,
                 saved_logins: None,
-                code: Some("The workshop is not on macOS yet."),
+                code: None,
                 private_desk: Some(
                     "There is no private desk on macOS: Use this computer works on your screen."
                 ),

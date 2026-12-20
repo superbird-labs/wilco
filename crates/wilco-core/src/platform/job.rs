@@ -107,6 +107,7 @@ pub fn tie_children_to_us() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::process::HeldStart;
     use std::io::{BufRead, Write};
     use std::process::{Command, Stdio};
 
@@ -128,7 +129,7 @@ mod tests {
             .args(["-n", "60", "127.0.0.1"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
+            .spawn_held()
             .unwrap();
         println!("PID={}", ping.id());
         std::io::stdout().flush().unwrap();
@@ -142,7 +143,7 @@ mod tests {
             OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
         };
         let out = me("platform::job::tests::job_child", "WILCO_JOB_CHILD")
-            .output()
+            .output_held()
             .unwrap();
         // the test harness may print the test's name on the same line first
         let text = String::from_utf8_lossy(&out.stdout);
@@ -184,7 +185,7 @@ mod tests {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
+            .spawn_held()
             .unwrap();
         job.add(&child).unwrap();
         child.stdin.take().unwrap().write_all(b"go\n").unwrap();

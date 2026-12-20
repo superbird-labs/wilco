@@ -3,6 +3,7 @@
 //! are ignored: only tools/check-desk.sh runs them, inside its own headless sway.
 #![cfg(target_os = "linux")]
 use std::process::Command;
+use wilco_core::platform::process::HeldStart;
 
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_pointer::ButtonState, wl_registry};
@@ -20,7 +21,7 @@ fn pdftotext_keeps_page_breaks() {
         .args(["-layout", "-f", "1", "-l", "20"])
         .arg(format!("{DOCS}/three-pages.pdf"))
         .arg("-")
-        .output()
+        .output_held()
         .expect("pdftotext (poppler) is installed");
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
@@ -155,7 +156,7 @@ fn keyboards(swaysock: &std::path::Path) -> usize {
         .arg("-s")
         .arg(swaysock)
         .args(["-r", "-t", "get_inputs"])
-        .output()
+        .output_held()
         .unwrap();
     let inputs: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     inputs
@@ -261,7 +262,7 @@ fn cell_in(desk: &wilco_core::computer::Desk, title: &str) -> String {
         .arg("-s")
         .arg(&desk.swaysock)
         .args(["-r", "-t", "get_tree"])
-        .output()
+        .output_held()
         .unwrap();
     let tree: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let mut todo = vec![&tree];
@@ -617,9 +618,9 @@ fn menu_paste_after_a_click_pastes_nothing() {
         if primary {
             copy.arg("--primary");
         }
-        assert!(copy.arg("xyz").status().unwrap().success());
+        assert!(copy.arg("xyz").status_held().unwrap().success());
     }
-    let pasted = Command::new("wl-paste").arg("-n").output().unwrap();
+    let pasted = Command::new("wl-paste").arg("-n").output_held().unwrap();
     assert_eq!(pasted.stdout, b"xyz", "the clipboard holds the copy");
     tool(&tools, "look").run(&json!({}), &no).unwrap();
     let right = json!({"cell": cell_in(&desk, "Paste"), "button": "right"});
@@ -666,13 +667,13 @@ fn keys_empty_the_clipboard_first() {
     let no = std::sync::atomic::AtomicBool::new(false);
     bring(&desk, &tools, "Notes");
     let clip = || {
-        let out = Command::new("wl-paste").arg("-n").output().unwrap();
+        let out = Command::new("wl-paste").arg("-n").output_held().unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let copy = || {
         assert!(Command::new("wl-copy")
             .arg("xyz")
-            .status()
+            .status_held()
             .unwrap()
             .success())
     };
@@ -722,7 +723,7 @@ fn an_app_opened_from_its_entry_shows_on_the_desk() {
         .arg("-s")
         .arg(&desk.swaysock)
         .arg("[title=\"Opened by Wilco\"] kill")
-        .status();
+        .status_held();
     assert!(shown, "the opened app's window is on the desk");
     assert!(desk.open(&[]).is_err());
     assert!(desk.open(&["/no/such/linia-app".into()]).is_err());

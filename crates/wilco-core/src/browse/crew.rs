@@ -720,15 +720,26 @@ impl Crew {
 
     /// Closes the browser, keeping its profile, and opens it again `shown` or headless at the
     /// page the crew was on. Its tabs start again from that one page.
-    fn reopen(&mut self, shown: bool) -> Result<(), String> {
+    /// Whether showing (`shown`) or hiding the browser opens it again: off Linux, where the crew
+    /// browses headless. The caller does it without its lock held, as it takes seconds.
+    pub fn reopens(&self, shown: bool) -> bool {
+        self.restart.is_some() && self.shown != shown
+    }
+
+    /// Ok(Some(line)) when the browser opened again but not at the page it was on.
+    fn reopen(&mut self, shown: bool) -> Result<Option<String>, String> {
         let Some(restart) = &self.restart else {
-            return Ok(());
+            return Ok(None);
         };
         let at = self.page().ok().and_then(|p| p.url().ok());
         // tabs first: their guards fail what they hold while the pipe is still there
         self.shared.held.lock().unwrap().clear();
         drop(std::mem::take(&mut *self.shared.tabs.lock().unwrap()));
         self._listens.clear();
+        // what the old browser had open goes with it
+        *self.shared.dialog.lock().unwrap() = None;
+        self.shared.loose.lock().unwrap().clear();
+        self.shared.downloads.lock().unwrap().clear();
         let old = self.launched.lock().unwrap().take().ok_or(CLOSED)?;
         let profile = old.hand_off();
         let new = launch::relaunch(restart(), profile, self.fence.addr, shown)?;
@@ -738,17 +749,22 @@ impl Crew {
         self.attach()?;
         // a page that is not a web address (about:blank) has nowhere to go back to
         if let Some(url) = at.filter(|u| u.starts_with("http")) {
-            let _ = self.page()?.goto(&url, &AtomicBool::new(false));
+            if let Err(e) = self.page()?.goto(&url, &AtomicBool::new(false)) {
+                return Ok(Some(format!(
+                    "The browser opened again, but not at {url}: {e}"
+                )));
+            }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// The person takes the browser: every call says so until `give_back`. Off Linux the
     /// headless browser is shown to them first.
-    pub fn take_over(&mut self) -> Result<(), String> {
-        if !self.shown {
-            self.reopen(true)?;
-        }
+    pub fn take_over(&mut self) -> Result<Option<String>, String> {
+        let line = match self.shown {
+            false => self.reopen(true)?,
+            true => None,
+        };
         // shortcut: a tab the person switches to by hand in the desk window stays held; track
         // the browser's focused tab if people drive across tabs
         *self.shared.active.lock().unwrap() = self
@@ -756,18 +772,18 @@ impl Crew {
             .map(|p| p.target.clone())
             .unwrap_or_default();
         self.shared.taken.store(true, Ordering::SeqCst);
-        Ok(())
+        Ok(line)
     }
 
     /// The crew has the browser again; off Linux it goes back out of sight.
-    pub fn give_back(&mut self) -> Result<(), String> {
+    pub fn give_back(&mut self) -> Result<Option<String>, String> {
         if self.shared.taken.swap(false, Ordering::SeqCst) {
             self.shared.given_back.store(true, Ordering::SeqCst);
         }
-        if self.shown {
-            self.reopen(false)?;
+        match self.shown {
+            true => self.reopen(false),
+            false => Ok(None),
         }
-        Ok(())
     }
 
     /// The job paused for the person (a wall, a dialog) goes on: the model's next answer starts
@@ -1061,9 +1077,8 @@ mod tests {
     use super::*;
 
     /// The stand-in browser of tests/fixtures, answering enough to open the crew on it.
-    #[cfg(unix)]
     fn fake() -> Command {
-        let mut c = Command::new("python3");
+        let mut c = Command::new(launch::real_python());
         c.args([
             "-I",
             concat!(
@@ -1076,7 +1091,6 @@ mod tests {
         c
     }
 
-    #[cfg(unix)]
     #[test]
     fn take_over_reopens_the_same_profile_shown_and_give_back_hides_it_again() {
         let t = tempfile::tempdir().unwrap();
@@ -1096,10 +1110,11 @@ mod tests {
             b"cookies"
         );
         assert!(
-            !std::path::Path::new(&format!("/proc/{headless}")).exists() || {
+            !crate::platform::process::alive(headless) || {
                 std::thread::sleep(Duration::from_millis(500));
-                !std::path::Path::new(&format!("/proc/{headless}")).exists()
-            }
+                !crate::platform::process::alive(headless)
+            },
+            "the headless browser is gone"
         );
         c.give_back().unwrap();
         assert!(!c.taken() && !c.shown(), "headless again");
@@ -1111,7 +1126,81 @@ mod tests {
         assert!(!profile.exists(), "the profile goes when the crew closes");
     }
 
-    #[cfg(unix)]
+    /// A slot holding a crew that reopens itself with `restart`.
+    fn slot_with(t: &Path, restart: fn() -> Command) -> Arc<crate::browse::Slot> {
+        let mut c = open(fake(), t, Sites::default(), vec![]).unwrap();
+        c.reopens_with(Box::new(restart));
+        let slot = Arc::new(crate::browse::Slot::default());
+        *slot.crew.lock().unwrap() = Some(c);
+        slot
+    }
+
+    #[test]
+    fn a_browser_that_cannot_open_again_is_closed_and_said_plainly() {
+        let t = tempfile::tempdir().unwrap();
+        let slot = slot_with(t.path(), || Command::new("/nowhere/no-browser"));
+        let e = slot.take_over().unwrap_err();
+        assert!(e.starts_with(crate::browse::REOPEN_FAILED), "{e}");
+        assert!(
+            slot.crew.lock().unwrap().is_none(),
+            "no half-open crew is kept"
+        );
+        assert!(
+            !slot.taken.load(Ordering::SeqCst),
+            "nobody has a browser that is gone"
+        );
+    }
+
+    #[test]
+    fn stop_never_waits_for_a_browser_opening_again_and_wins() {
+        let t = tempfile::tempdir().unwrap();
+        let slot = slot_with(t.path(), || {
+            let mut c = fake();
+            c.arg("--fake-start-takes=1.5");
+            c
+        });
+        let s = slot.clone();
+        let showing = std::thread::spawn(move || s.take_over());
+        std::thread::sleep(Duration::from_millis(300));
+        // what Stop does: count the close with the crew held, and take it
+        let t0 = Instant::now();
+        let mut held = slot.crew.lock().unwrap();
+        slot.closes.fetch_add(1, Ordering::SeqCst);
+        let gone = held.take();
+        drop(held);
+        assert!(
+            t0.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            t0.elapsed()
+        );
+        assert!(
+            gone.is_none(),
+            "the crew is out of the slot while it opens again"
+        );
+        assert!(showing.join().unwrap().is_ok());
+        assert!(
+            slot.crew.lock().unwrap().is_none(),
+            "the Stop counts: it is not put back"
+        );
+    }
+
+    #[test]
+    fn a_browser_shown_again_is_put_back_and_starts_clean() {
+        let t = tempfile::tempdir().unwrap();
+        let slot = slot_with(t.path(), fake);
+        if let Some(c) = slot.crew.lock().unwrap().as_ref() {
+            *c.shared.dialog.lock().unwrap() = Some(Dialog {
+                kind: "alert".into(),
+                message: "old".into(),
+                url: String::new(),
+            });
+        }
+        slot.take_over().unwrap();
+        let held = slot.crew.lock().unwrap();
+        let c = held.as_ref().expect("put back");
+        assert!(c.shown() && c.shared.dialog.lock().unwrap().is_none());
+    }
+
     #[test]
     fn a_crew_that_cannot_reopen_keeps_its_browser_for_a_take_over() {
         let t = tempfile::tempdir().unwrap();

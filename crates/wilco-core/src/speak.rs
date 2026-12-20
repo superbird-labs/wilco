@@ -1,6 +1,7 @@
 //! Speak: words to sound on the processor, with llama.cpp's own `llama-tts`
 //! and the Kokoro voice (Apache-2.0).
 use crate::hub::{self, Fit, HubFile, Pick};
+use crate::platform::process::HeldStart;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -139,7 +140,7 @@ pub fn synthesize_until(
         .env("CUDA_VISIBLE_DEVICES", "")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
-        .spawn()
+        .spawn_held()
         .map_err(|e| format!("Could not start the voice engine: {e}"))?;
     // read what it says as it goes, so a talkative engine never blocks on a full pipe
     let mut err = ran.stderr.take().expect("piped");
@@ -385,7 +386,7 @@ pub fn play(
                 .args(target.iter().flat_map(|t| ["--target", t]))
                 .arg("-")
                 .stdin(std::process::Stdio::piped())
-                .spawn()
+                .spawn_held()
                 .map_err(|e| format!("Could not play the sound: {e}"))?;
             // timed from when the player runs: starting one can take a while on a busy Mac
             let began = std::time::Instant::now();

@@ -1,6 +1,7 @@
 //! Reading documents the person drops in: text, PDF (through poppler) and Word files.
 //! Files are untrusted: sizes, text and run time are bounded, nothing in them is run,
 //! and every refusal is said in plain words.
+use crate::platform::process::HeldStart;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::ffi::OsStr;
@@ -441,7 +442,7 @@ fn run(
             Ok(())
         });
     }
-    let mut child = cmd.spawn().map_err(|e| {
+    let mut child = cmd.spawn_held().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             NO_POPPLER.to_string()
         } else {

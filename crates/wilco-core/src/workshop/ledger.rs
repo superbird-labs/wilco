@@ -1,4 +1,6 @@
 //! The job record, the person's edits during a job, and Commit.
+#[cfg(test)]
+use crate::platform::process::HeldStart;
 use crate::workshop::event::{Changed, Summary};
 use crate::workshop::git::{self, git_raw};
 use crate::workshop::paths::{Mode, Project};
@@ -573,7 +575,7 @@ mod tests {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let mut child = c.spawn().unwrap();
+        let mut child = c.spawn_held().unwrap();
         {
             use std::io::Write;
             let mut stdin = child.stdin.take().unwrap();

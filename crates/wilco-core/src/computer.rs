@@ -4,6 +4,7 @@
 use crate::docs::clean_name;
 use crate::glyphs;
 use crate::marks::{outline, png};
+use crate::platform::process::HeldStart;
 use crate::pointer::Button;
 use crate::work::{Answer, Approval, Asked, Tool};
 use image::{imageops, Rgba, RgbaImage};
@@ -313,7 +314,7 @@ impl Desk {
             cmd.current_dir(home);
         }
         let mut child = cmd
-            .spawn()
+            .spawn_held()
             .map_err(|e| format!("Could not open {}: {e}", clean_name(bin)))?;
         // reaped when it ends; it goes with the desk's display
         std::thread::spawn(move || child.wait());
@@ -526,7 +527,7 @@ fn guard(sway: u32, runtime: &Path) -> Option<Child> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_held()
         .map_err(|e| eprintln!("desk: no guard for sway, it may outlive Wilco: {e}"))
         .ok()
 }
@@ -988,7 +989,7 @@ fn output_in(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_held()
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => format!("This needs {bin}. Install it and try again."),
             _ => format!("Could not run {bin}: {e}"),
@@ -2910,12 +2911,12 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         std::fs::write(elsewhere.path().join("keep"), "x").unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), rt.path().join("browse-link")).unwrap();
-        let mut sway = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut sway = Command::new("sleep").arg("30").spawn_held().unwrap();
         // the crew's browser, still on its profile a moment after Wilco goes
         let mut browser = Command::new("sh")
             .args(["-c", "sleep 0.6; true", "sh"])
             .arg(&profile)
-            .spawn()
+            .spawn_held()
             .unwrap();
         let mut g = guard(sway.id(), rt.path()).unwrap();
         // Wilco went, however it went: the guard's stdin closes

@@ -1,6 +1,8 @@
 //! Listen: the words spoken in a recording. The speech model takes at most
 //! about 35 s of sound at a time, so a recording is cut into pieces in its
 //! silences, and each piece is sent on its own.
+#[cfg(test)]
+use crate::platform::process::HeldStart;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -576,7 +578,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
     }
 
     fn ffmpeg() -> bool {
-        Command::new("ffmpeg").arg("-version").output().is_ok()
+        Command::new("ffmpeg").arg("-version").output_held().is_ok()
     }
 
     /// 70 s of tone with two pauses, made by ffmpeg.
@@ -609,7 +611,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
             .args(["-f", "lavfi", "-i", &tone(16)])
             .args(["-filter_complex", "[0][1][2][3][4]concat=n=5:v=0:a=1"])
             .arg(&p)
-            .status()
+            .status_held()
             .unwrap()
             .success();
         assert!(ok);
@@ -752,7 +754,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
                 "sine=f=300:d=5",
             ])
             .arg(&short)
-            .status()
+            .status_held()
             .unwrap();
         assert!(made.success());
         let (port, heard) = fake();

@@ -1,6 +1,8 @@
 //! The official llama.cpp build for this machine: which one, where it comes
 //! from, and proof it arrived intact (GitHub's published sha256 digest).
 use crate::machine::{Machine, Vendor};
+#[cfg(test)]
+use crate::platform::process::HeldStart;
 use crate::platform::Os;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -735,7 +737,7 @@ mod tests {
         let bin = ensure_llama_in(&crate::machine::detect(), d.path(), &mut |_, _| {}).unwrap();
         let out = std::process::Command::new(&bin)
             .arg("--version")
-            .output()
+            .output_held()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stderr).to_string()
             + &String::from_utf8_lossy(&out.stdout);

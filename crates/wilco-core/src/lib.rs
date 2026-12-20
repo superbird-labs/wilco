@@ -57,5 +57,5 @@ pub mod talk;
 pub mod toolcheck;
 pub mod voices;
 pub mod work;
-// the workshop runs on Linux; its records are read everywhere (see workshop/mod.rs)
+// the workshop runs on Linux and macOS; its records are read everywhere (see workshop/mod.rs)
 pub mod workshop;

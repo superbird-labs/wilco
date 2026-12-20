@@ -1,6 +1,9 @@
 //! Starting the crew's browser: find it, a fresh profile, the pipe on fds 3/4, and the check
 //! that it really used that profile. Closing ends its whole process group.
 use super::cdp::Cdp;
+// used on some OSes, or only by tests on some
+#[allow(unused_imports)]
+use crate::platform::process::HeldStart;
 use crate::platform::{Arch, Os, Target};
 use serde_json::json;
 use std::ffi::OsStr;
@@ -202,6 +205,27 @@ pub fn flags(profile: &Path, proxy: SocketAddr, shown: bool) -> Vec<String> {
 
 /// Chrome's flag for a DevTools pipe on two inherited Windows handles: it reads `read` and
 /// writes `write`.
+/// For tests that start the stand-in browser: the Python interpreter itself, by its full path.
+/// Launch gives a browser no PATH to find it by, and a Mac's /usr/bin/python3 is a stand-in
+/// that adds Xcode's own environment to what it runs.
+#[doc(hidden)]
+pub fn real_python() -> PathBuf {
+    static FOUND: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let name = if cfg!(windows) { "python" } else { "python3" };
+            let o =
+                crate::platform::process::output(crate::platform::process::command(name).args([
+                    "-I",
+                    "-c",
+                    "import sys; print(sys.executable)",
+                ]))
+                .expect("python is there for the tests");
+            PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())
+        })
+        .clone()
+}
+
 pub fn io_pipes_flag(read: usize, write: usize) -> String {
     format!("--remote-debugging-io-pipes={read},{write}")
 }
@@ -405,8 +429,15 @@ fn launch_as(
         Ok(v) => b.version = v["product"].as_str().unwrap_or_default().to_string(),
         Err(_) => return Err(did_not_start), // dropping b closes it
     }
-    // Chromium writes it about 0.25 s after it starts (the spike's finding); Default/ is ours
-    let wrote = || b.profile.join("Local State").exists();
+    // Chromium writes Local State about 0.25 s after it starts (the spike's finding); Default/ is
+    // ours. A reused profile has it already, so there the lock Chromium takes as it starts counts
+    // (`hand_off` removed the last one's)
+    #[cfg(unix)]
+    let lock = "SingletonLock";
+    #[cfg(windows)]
+    let lock = "lockfile";
+    let mark = b.profile.join(if fresh { "Local State" } else { lock });
+    let wrote = || mark.symlink_metadata().is_ok();
     while !wrote() && started.elapsed() < START {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -437,7 +468,7 @@ fn spawn(mut cmd: Command, flags: Vec<String>, log: File) -> std::io::Result<(Ch
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    let child = cmd.spawn()?;
+    let child = cmd.spawn_held()?;
     // the browser's ends now live in the browser only, so its exit closes the pipe
     drop((to_browser_r, from_browser_w));
     Ok((child, File::from(from_browser_r), File::from(to_browser_w)))
@@ -473,6 +504,8 @@ fn spawn(
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    // `starting` is held already, and taking it again would wait for ever
+    #[allow(clippy::disallowed_methods)]
     let child = cmd.spawn()?;
     // shortcut: what the browser starts before it is in the job is only in Wilco's own job (it
     // ends with Wilco, not on close); start it suspended if one is ever seen left behind
@@ -535,7 +568,7 @@ fn processes(pid: Option<i32>) -> Vec<(i32, u32, Vec<u8>)> {
         Some(p) => ps.args(["-p", &p.to_string()]),
         None => ps.arg("-ax"),
     };
-    let Ok(out) = ps.stderr(Stdio::null()).output() else {
+    let Ok(out) = ps.stderr(Stdio::null()).output_held() else {
         return Vec::new();
     };
     out.stdout
@@ -888,7 +921,7 @@ mod tests {
         let mut child = Command::new("python3")
             .args(["-I", "-c", "import time; time.sleep(60)"])
             .arg(format!("--user-data-dir={}", profile.display()))
-            .spawn()
+            .spawn_held()
             .unwrap();
         let pid = child.id() as i32;
         // spawn can return before /proc shows the new command line
@@ -926,7 +959,7 @@ mod tests {
         let mut left = Command::new("python3")
             .args(["-I", "-c", "import time; time.sleep(60)"])
             .arg(format!("--user-data-dir={}", crew.display()))
-            .spawn()
+            .spawn_held()
             .unwrap();
         let end = Instant::now() + Duration::from_secs(5);
         while naming(&crew).is_empty() && Instant::now() < end {

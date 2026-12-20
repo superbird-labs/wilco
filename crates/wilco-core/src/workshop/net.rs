@@ -1,5 +1,6 @@
 //! The internet for one job: pasta gives the command a network namespace of
 //! its own, IPv4 only, with no way to the host's loopback or the LAN.
+use crate::platform::process::HeldStart;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::process::Command;
@@ -49,7 +50,7 @@ fn available_on(path: &str) -> Result<(), String> {
     }
     let out = Command::new("ip")
         .args(["-4", "route", "show", "default"])
-        .output()
+        .output_held()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
     if let Some(e) = route_problem(&out) {
@@ -75,7 +76,7 @@ fn route_problem(default: &str) -> Option<&'static str> {
 pub fn host_addresses() -> Result<Vec<String>, String> {
     let out = Command::new("ip")
         .args(["-4", "-o", "addr", "show"])
-        .output()
+        .output_held()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());

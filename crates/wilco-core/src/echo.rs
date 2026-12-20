@@ -6,6 +6,9 @@
 //! It runs in a PipeWire process of its own, not as a module of the sound
 //! server: there, under load, it got the whole server killed for using too
 //! much realtime time. Here it can only take itself down, and it dies with us.
+// used on some OSes, or only by tests on some
+#[allow(unused_imports)]
+use crate::platform::process::HeldStart;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::Command;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -26,7 +29,7 @@ pub struct Echo {
 fn pactl(args: &[&str]) -> Result<String, String> {
     let out = Command::new("pactl")
         .args(args)
-        .output()
+        .output_held()
         .map_err(|e| format!("pactl could not run: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -489,7 +492,7 @@ mod tests {
         .unwrap();
         let pid = std::process::Command::new("pgrep")
             .args(["-P", &std::process::id().to_string(), "-x", "sleep"])
-            .output()
+            .output_held()
             .unwrap();
         let pid = String::from_utf8_lossy(&pid.stdout).trim().to_string();
         assert!(!pid.is_empty());

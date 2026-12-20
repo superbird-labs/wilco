@@ -1140,9 +1140,36 @@ mod fsx {
         Ok((dir, last))
     }
 
-    /// `/proc/self/fd/<fd>/<name>`: a path that goes through the held folder.
-    fn through(dir: &OwnedFd, name: &str) -> PathBuf {
-        PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name)
+    /// The folder `name` in `dir`, not a link to one.
+    fn sub_dir(dir: &OwnedFd, name: &CString) -> io::Result<OwnedFd> {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        owned(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) })
+    }
+
+    /// The bytes of a name, for the *at calls.
+    fn c_os(name: &std::ffi::OsStr) -> io::Result<CString> {
+        use std::os::unix::ffi::OsStrExt;
+        CString::new(name.as_bytes()).map_err(io::Error::other)
+    }
+
+    /// Removes folder `name` in `dir` and everything in it, through open folders only: a link
+    /// is removed, never followed.
+    fn remove_tree(dir: &OwnedFd, name: &CString) -> io::Result<()> {
+        let sub = sub_dir(dir, name)?;
+        for n in crate::platform::fs::names_in(&File::from(sub.try_clone()?))? {
+            let n = c_os(&n)?;
+            match kind_at(sub.as_raw_fd(), &n) {
+                Some(libc::S_IFDIR) => remove_tree(&sub, &n)?,
+                _ if unsafe { libc::unlinkat(sub.as_raw_fd(), n.as_ptr(), 0) } != 0 => {
+                    return Err(io::Error::last_os_error())
+                }
+                _ => {}
+            }
+        }
+        match unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 
     /// For reading: links are followed only while they stay inside, and the
@@ -1166,6 +1193,35 @@ mod fsx {
         beneath(root, rel, libc::O_DIRECTORY)
     }
 
+    /// macOS has no openat2: the file is opened following links, then where it really is
+    /// decides, so a link that leads out of the project is refused all the same.
+    #[cfg(not(target_os = "linux"))]
+    fn beneath(root: &Path, rel: &str, extra: libc::c_int) -> Result<File, String> {
+        let base = open_root(root)?;
+        let path = c(if rel.is_empty() { "." } else { rel })?;
+        if Path::new(rel).is_absolute() {
+            return Err(OUTSIDE.into());
+        }
+        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC | extra;
+        let fd = owned(unsafe { libc::openat(base.as_raw_fd(), path.as_ptr(), flags) }).map_err(
+            |e| match e.raw_os_error() {
+                Some(libc::ELOOP) => OUTSIDE.to_string(),
+                Some(libc::ENOENT) => format!("{rel} is not there."),
+                Some(libc::ENOTDIR) => format!("{rel} is not a folder."),
+                _ => format!("Could not read {rel}: {e}."),
+            },
+        )?;
+        let real =
+            crate::platform::fs::path_of(&fd).map_err(|e| format!("Could not read {rel}: {e}."))?;
+        let root = crate::platform::fs::path_of(&base).map_err(|_| OUTSIDE)?;
+        let tail = real.strip_prefix(&root).map_err(|_| OUTSIDE)?;
+        if first_is_private(tail) {
+            return Err(PRIVATE.into());
+        }
+        Ok(File::from(fd))
+    }
+
+    #[cfg(target_os = "linux")]
     fn beneath(root: &Path, rel: &str, extra: libc::c_int) -> Result<File, String> {
         let base = open_root(root)?;
         let path = c(if rel.is_empty() { "." } else { rel })?;
@@ -1187,8 +1243,8 @@ mod fsx {
             Some(libc::ENOTDIR) => format!("{rel} is not a folder."),
             _ => format!("Could not read {rel}: {e}."),
         })?;
-        let real = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
-            .map_err(|e| format!("Could not read {rel}: {e}."))?;
+        let real =
+            crate::platform::fs::path_of(&fd).map_err(|e| format!("Could not read {rel}: {e}."))?;
         let tail = real.strip_prefix(root).map_err(|_| OUTSIDE)?;
         if first_is_private(tail) {
             return Err(PRIVATE.into());
@@ -1290,20 +1346,23 @@ mod fsx {
         max: usize,
     ) -> Result<(Vec<(String, bool)>, bool), String> {
         let (dir, last) = parent(root, rel, false)?;
-        let at = through(&dir, last);
-        let m = fs::symlink_metadata(&at).map_err(|_| format!("{rel} is not there."))?;
-        if !m.is_dir() {
-            return Ok((vec![(rel.into(), m.is_file())], false));
+        let name = c(last)?;
+        match kind_at(dir.as_raw_fd(), &name) {
+            None => return Err(format!("{rel} is not there.")),
+            Some(libc::S_IFDIR) => {}
+            Some(k) => return Ok((vec![(rel.into(), k == libc::S_IFREG)], false)),
         }
-        let (mut files, mut todo) = (vec![], vec![(at, rel.to_string())]);
-        while let Some((at, name)) = todo.pop() {
-            for e in fs::read_dir(&at).map_err(says)? {
-                let e = e.map_err(says)?;
-                let r = format!("{name}/{}", e.file_name().to_string_lossy());
-                match e.file_type().map_err(says)? {
-                    t if t.is_dir() => todo.push((e.path(), r)),
+        // each folder by its path from the project's own, so only one is open at a time
+        let (mut files, mut todo) = (vec![], vec![(PathBuf::from(rel), rel.to_string())]);
+        while let Some((at, shown)) = todo.pop() {
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+            let d = crate::workshop::snapshot::open_beneath_walk(root, &at, flags).map_err(says)?;
+            for n in crate::platform::fs::names_in(&d).map_err(says)? {
+                let r = format!("{shown}/{}", n.to_string_lossy());
+                match kind_at(d.as_raw_fd(), &c_os(&n).map_err(says)?) {
+                    Some(libc::S_IFDIR) => todo.push((at.join(&n), r)),
                     _ if files.len() == max => return Ok((files, true)),
-                    t => files.push((r, t.is_file())),
+                    k => files.push((r, k == Some(libc::S_IFREG))),
                 }
             }
         }
@@ -1316,8 +1375,7 @@ mod fsx {
         let name = c(last)?;
         match kind_at(dir.as_raw_fd(), &name) {
             None => Err(format!("{rel} is not there.")),
-            // std's remove_dir_all opens each level without following links
-            Some(libc::S_IFDIR) => fs::remove_dir_all(through(&dir, last)).map_err(says),
+            Some(libc::S_IFDIR) => remove_tree(&dir, &name).map_err(says),
             Some(_) => match unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } {
                 0 => Ok(()),
                 _ => Err(says(io::Error::last_os_error())),

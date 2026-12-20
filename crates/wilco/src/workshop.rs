@@ -26,7 +26,17 @@ use wilco_core::workshop::sandbox::{self, Deadline, Sandbox};
 use wilco_core::workshop::shell::{self, Did, Shell, ShellOut};
 use wilco_core::workshop::snapshot::{self, Restored};
 use wilco_core::workshop::tools as fsx;
-use wilco_core::workshop::{git, net, risk};
+use wilco_core::workshop::{git, risk};
+
+/// Whether a job may have the internet here: Linux needs pasta for it.
+#[cfg(target_os = "linux")]
+use wilco_core::workshop::net::available as net_available;
+
+/// macOS: the sandbox profile itself lets the network in, nothing more is needed.
+#[cfg(not(target_os = "linux"))]
+fn net_available() -> Result<(), String> {
+    Ok(())
+}
 
 const STOP_FIRST: &str = "Stop the job first.";
 const NO_PROJECT: &str = "Open a project in the workshop first.";
@@ -870,7 +880,7 @@ fn live_view(s: &Shared, o: &Open) -> ShopView {
     view(
         o,
         s.shelf.resolve("work").ok(),
-        net::available().err(),
+        net_available().err(),
         sandbox_why(),
     )
 }
@@ -888,6 +898,28 @@ pub async fn workshop_projects(app: AppHandle) -> Result<Projects, String> {
 }
 
 /// The folder chooser; None when closed.
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub async fn workshop_pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("Open a folder")
+        .pick_folder(move |f| {
+            let _ = tx.send(f);
+        });
+    let picked = tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| e.to_string())?;
+    picked
+        .map(|p| p.into_path().map(|p| p.to_string_lossy().into_owned()))
+        .transpose()
+        .map_err(|e| e.to_string())
+}
+
+/// The folder chooser; None when closed.
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn workshop_pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = mpsc::channel();
@@ -1038,7 +1070,7 @@ fn set_mode(o: &mut Open, mode: Mode) -> Result<(), String> {
 pub async fn workshop_internet(project: String, on: bool, app: AppHandle) -> Result<(), String> {
     blocking(app, move |app, s| {
         with_shown(s, &project, |o| {
-            if !internet(o, on, o.shell.is_some(), net::available)? {
+            if !internet(o, on, o.shell.is_some(), net_available)? {
                 return Ok(());
             }
             let word = if on { "on" } else { "off" };
@@ -2226,7 +2258,7 @@ fn start(
                     return Err(SHOP_RUNNING.to_string());
                 }
                 set_mode(o, mode)?;
-                if internet(o, on_, o.shell.is_some(), net::available)? {
+                if internet(o, on_, o.shell.is_some(), net_available)? {
                     let word = if on_ { "on" } else { "off" };
                     restart_shell(
                         app,

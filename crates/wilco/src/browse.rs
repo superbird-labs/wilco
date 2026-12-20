@@ -13,6 +13,7 @@ use wilco_core::browse::session::Session;
 use wilco_core::browse::{
     self, crew, launch, logins, risk::Mode, signin, sites, tools as acts, Caller, Slot,
 };
+use wilco_core::platform::process::HeldStart;
 use wilco_core::work;
 
 /// Where the crew's browser opens: the private desk on Linux; elsewhere it runs headless (see
@@ -1003,7 +1004,11 @@ fn browser_said(bin: &Path) -> Option<String> {
     let (tx, rx) = mpsc::channel();
     let bin = bin.to_path_buf();
     std::thread::spawn(move || {
-        let _ = tx.send(std::process::Command::new(bin).arg("--version").output());
+        let _ = tx.send(
+            std::process::Command::new(bin)
+                .arg("--version")
+                .output_held(),
+        );
     });
     let out = rx.recv_timeout(Duration::from_secs(5)).ok()?.ok()?;
     let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1178,7 +1183,7 @@ pub(crate) mod tests {
         home: Vec<String>,
         extra: &[&str],
     ) -> crew::Crew {
-        let mut c = Command::new("python3");
+        let mut c = Command::new(wilco_core::browse::launch::real_python());
         c.args([
             "-I",
             concat!(
@@ -1195,7 +1200,7 @@ pub(crate) mod tests {
     /// Whether process `pid` ends within 5 s.
     pub(crate) fn ends(pid: u32) -> bool {
         let until = std::time::Instant::now() + Duration::from_secs(5);
-        while Path::new(&format!("/proc/{pid}")).exists() {
+        while wilco_core::platform::process::alive(pid) {
             if std::time::Instant::now() > until {
                 return false;
             }
@@ -1538,7 +1543,7 @@ pub(crate) mod tests {
     ) -> impl FnOnce(&str, Vec<String>) -> Result<signin::SignIn, String> {
         let (runtime, log) = (runtime.to_path_buf(), log.to_path_buf());
         move |site, home| {
-            let mut c = Command::new("python3");
+            let mut c = Command::new(wilco_core::browse::launch::real_python());
             c.args([
                 "-I",
                 concat!(

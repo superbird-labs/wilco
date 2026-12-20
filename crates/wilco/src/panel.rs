@@ -9,6 +9,7 @@
 use gtk::prelude::*;
 use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
+use wilco_core::platform::process::HeldStart;
 
 thread_local! {
     static PANEL: RefCell<Option<gtk::Window>> = const { RefCell::new(None) };
@@ -257,7 +258,7 @@ pub fn panel_place() -> Place {
     let run = |what: &str| {
         std::process::Command::new("hyprctl")
             .args(["-j", what])
-            .output()
+            .output_held()
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
             .unwrap_or_default()
     };

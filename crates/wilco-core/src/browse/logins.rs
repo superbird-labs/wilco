@@ -6,6 +6,9 @@
 //! key, wrapped by the master key; both seals name the login's id, so a file moved to another id
 //! will not open.
 use super::session::{self, Session};
+// used on some OSes, or only by tests on some
+#[allow(unused_imports)]
+use crate::platform::process::HeldStart;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::XChaCha20Poly1305;
 use serde::{Deserialize, Serialize};
@@ -781,7 +784,7 @@ mod tests {
             .arg("/J")
             .arg(&dir)
             .arg(&real)
-            .output()
+            .output_held()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
         let l = open(dir.clone(), Box::new(Memory::default()));
@@ -900,7 +903,7 @@ mod tests {
                     Ok(())
                 });
             }
-            let child = command.spawn().unwrap();
+            let child = command.spawn_held().unwrap();
             let start = Instant::now();
             while !socket.exists() {
                 assert!(start.elapsed() < Duration::from_secs(5), "no bus");
