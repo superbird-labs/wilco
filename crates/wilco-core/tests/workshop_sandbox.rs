@@ -129,11 +129,32 @@ fn refused() -> bool {
     why.is_some()
 }
 
+/// The internet-mode tests skip where pasta is too old to fence a job in (and say why); a missing
+/// pasta, or any other reason the internet is off, still fails them.
+fn no_internet() -> bool {
+    match wilco_core::workshop::net::available() {
+        Err(e) if e == wilco_core::workshop::net::TOO_OLD => {
+            eprintln!("skipped, the internet cannot be fenced here: {e}");
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Never skips: where the sandbox is refused the other tests skip, so this one is
 /// what a CI job turns red with WILCO_REQUIRE_SANDBOX=1, instead of 50 green passes that ran nothing.
 #[test]
 fn the_sandbox_is_usable_here() {
     let required = std::env::var("WILCO_REQUIRE_SANDBOX").is_ok_and(|v| v == "1");
+    if required
+        && wilco_core::workshop::net::available()
+            == Err(wilco_core::workshop::net::TOO_OLD.to_string())
+    {
+        panic!(
+            "WILCO_REQUIRE_SANDBOX=1 but: {}",
+            wilco_core::workshop::net::TOO_OLD
+        );
+    }
     match sandbox::missing() {
         Some(why) if required => panic!("WILCO_REQUIRE_SANDBOX=1 but: {why}"),
         Some(why) => eprintln!("the sandbox is not usable here, its tests skip: {why}"),
@@ -299,7 +320,7 @@ fn no_sockets_or_session() {
 
 #[test]
 fn no_privilege() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     for t in [project(true), online()] {
@@ -569,7 +590,7 @@ fn the_session_keyring_is_a_fresh_one() {
 
 #[test]
 fn host_recreates_git_only_after_killing_the_scopes() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     let t = project(true);
@@ -633,7 +654,7 @@ fn gateway(t: &T) -> String {
 
 #[test]
 fn internet_cannot_reach_host_loopback() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -653,7 +674,7 @@ fn internet_cannot_reach_host_loopback() {
 
 #[test]
 fn internet_cannot_reach_the_lan() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     let t = online();
@@ -702,7 +723,7 @@ fn internet_cannot_reach_the_lan() {
 
 #[test]
 fn internet_has_no_ipv6() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     let t = online();
@@ -716,7 +737,7 @@ fn internet_has_no_ipv6() {
 
 #[test]
 fn internet_cannot_reach_abstract_sockets() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     use std::os::linux::net::SocketAddrExt;
@@ -733,7 +754,7 @@ fn internet_cannot_reach_abstract_sockets() {
 
 #[test]
 fn dns_goes_to_the_forward_address() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     let t = online();
@@ -744,7 +765,7 @@ fn dns_goes_to_the_forward_address() {
 
 #[test]
 fn routes_cannot_be_changed_inside() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     let t = online();
@@ -763,7 +784,7 @@ fn routes_cannot_be_changed_inside() {
 
 #[test]
 fn internet_keeps_exit_codes() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     let t = online();
@@ -786,7 +807,7 @@ fn in_scope(unit: &str) -> String {
 
 #[test]
 fn stop_kills_pasta_too() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     let t = online();
@@ -827,7 +848,7 @@ fn stop_kills_pasta_too() {
 /// process that is then killed.
 #[test]
 fn job_in_a_process_that_gets_killed() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     if std::env::var_os("WILCO_TEST_ORPHAN").is_none() {
@@ -1504,7 +1525,7 @@ fn close_is_bounded_when_the_reader_is_stuck() {
 
 #[test]
 fn shell_works_with_the_internet_on() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     let t = online();

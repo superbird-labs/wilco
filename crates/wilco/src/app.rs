@@ -817,6 +817,14 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
         eprintln!("An older version of Wilco is running (process {pid}). Run `wilco quit`, then start Wilco again.");
         std::process::exit(1);
     }
+    let shell = wilco_core::shell::detect();
+    // a Wayland window cannot place itself or stay on top: GTK goes through X where there is one
+    if shell == wilco_core::shell::Shell::Window
+        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
+        && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
+    {
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
     let (quit_tx, quit_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     tauri::Builder::default()
@@ -1021,7 +1029,10 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            panel::install(&app.get_webview_window("panel").expect("panel window"))?;
+            panel::install(
+                &app.get_webview_window("panel").expect("panel window"),
+                shell,
+            )?;
             // one picture at a time, with the card cleared of talk models first
             let h = handle.clone();
             *app.state::<Shared>().drawer.lock().unwrap() =
@@ -1055,9 +1066,10 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
                 let h2 = h.clone();
                 let _ = h.run_on_main_thread(move || quit(&h2));
             });
-            // on Omarchy the bar widget is the mark; a tray icon would be a second one
+            // on Omarchy the bar widget is the mark; a tray icon would be a second one. A panel
+            // that is a window has no bar to open it from: the tray always.
             let widget = crate::desktop::config_root().join("omarchy/plugins/superbirdlabs.wilco");
-            if !widget.exists() {
+            if shell == wilco_core::shell::Shell::Window || !widget.exists() {
                 let open_item = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
                 let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
                 TrayIconBuilder::with_id("wilco")

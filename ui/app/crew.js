@@ -294,6 +294,7 @@ export function drawGauge(h, { R = 150, sw = 22, fpx = 36, W = 420 } = {}) {
 /* the Models page: the board, the dossier at #models/<id>; `remove(id, button)` takes one off the list */
 export function setupCrew({ root, invoke, Channel, remove, look }) {
   const $ = s => root.querySelector(s);
+  let noDraw = null;  // the line saying why this computer cannot draw, if it cannot
   let models = [], now = null, kind = 'all', open = null, flight = null, drawn = '';
   // a pressed Load now or Wake stays pressed until the model's state moves
   const pressed = new Map();
@@ -380,7 +381,7 @@ export function setupCrew({ root, invoke, Channel, remove, look }) {
   }
   function drawBoard() {
     const q = $('#crew-search').value.trim().toLowerCase();
-    const shown = models.filter(m => (kind === 'all' || doesOf(m).includes(DOES[kind])) && m.id.toLowerCase().includes(q));
+    const shown = models.filter(m => !(noDraw && m.roles?.includes('draw')) && (kind === 'all' || doesOf(m).includes(DOES[kind])) && m.id.toLowerCase().includes(q));
     // the cards are made again only when who is shown, or the machine's size, changes
     const key = JSON.stringify([shown.map(m => m.id), now?.memory?.gpu_total, now?.memory?.ram_total]);
     const crew = $('.crew-page .crew');
@@ -397,6 +398,10 @@ export function setupCrew({ root, invoke, Channel, remove, look }) {
     drawBoard();
   });
   $('#crew-search').addEventListener('input', drawBoard);
+  invoke('can').then(c => {
+    noDraw = c?.draw ?? null;
+    if (noDraw) { root.querySelector('.tools .seg [data-kind="draw"]').hidden = true; drawBoard(); }
+  }).catch(() => {});
   $('.dos .big').addEventListener('click', () => { if (open) look?.(open, $('.dos .big')); });
   $('.dos .big').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && open) { e.preventDefault(); look?.(open, $('.dos .big')); } });
   for (const b of root.querySelectorAll('.crew-page header .seg button')) b.addEventListener('click', () => {

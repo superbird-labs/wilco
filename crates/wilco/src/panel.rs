@@ -1,4 +1,6 @@
-//! The panel under the bar: a Wayland layer surface that holds Tauri's web view.
+//! The panel under the bar: a Wayland layer surface that holds Tauri's web view. Where there is no
+//! layer shell (GNOME, X11) it is an always-on-top window at the top right of the pointer's
+//! screen instead (`Shell::Window`).
 //! Three rules learned in spikes/layer-shell:
 //! 1. Tauri's window is realized before setup runs and cannot become a layer,
 //!    so its contents move into a fresh GTK window that is a layer from the start.
@@ -9,13 +11,40 @@
 use gtk::prelude::*;
 use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
+use wilco_core::shell::Shell;
 
 thread_local! {
     static PANEL: RefCell<Option<gtk::Window>> = const { RefCell::new(None) };
     static PAGE: RefCell<Option<tauri::WebviewWindow>> = const { RefCell::new(None) };
 }
 
-pub fn install(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
+/// The panel window's size when it is a window, in logical pixels.
+pub const WINDOW_SIZE: (f64, f64) = (432.0, 640.0);
+
+static WINDOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn set_shell(shell: Shell) {
+    WINDOWED.store(shell == Shell::Window, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn windowed() -> bool {
+    WINDOWED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Where a window of `size` goes: the top right of `area` (x, y, width, height), `margin` in from
+/// the edges, its left edge kept on the screen when the screen is narrower. Physical pixels.
+fn corner(area: (i32, i32, u32, u32), size: (u32, u32), margin: u32) -> (i32, i32) {
+    let (ax, ay, aw, _) = area;
+    let right = ax + aw as i32 - size.0 as i32 - margin as i32;
+    (right.max(ax), ay + margin as i32)
+}
+
+pub fn install(tw: &tauri::WebviewWindow, shell: Shell) -> tauri::Result<()> {
+    set_shell(shell);
+    PAGE.with(|p| *p.borrow_mut() = Some(tw.clone()));
+    if shell == Shell::Window {
+        return install_window(tw);
+    }
     let vbox = tw.default_vbox()?;
     tw.gtk_window()?.remove(&vbox);
     let gw = gtk::Window::new(gtk::WindowType::Toplevel);
@@ -33,8 +62,72 @@ pub fn install(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
     gw.set_keyboard_mode(KeyboardMode::Exclusive);
     gw.add(&vbox);
     PANEL.with(|p| *p.borrow_mut() = Some(gw));
-    PAGE.with(|p| *p.borrow_mut() = Some(tw.clone()));
     Ok(())
+}
+
+/// Tauri's own window, undecorated and on top, closing itself when the person goes elsewhere.
+fn install_window(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
+    tw.set_decorations(false)?;
+    tw.set_always_on_top(true)?;
+    tw.set_skip_taskbar(true)?;
+    tw.set_resizable(false)?;
+    tw.set_size(tauri::LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1))?;
+    let gw = tw.gtk_window()?;
+    gw.connect_focus_out_event(|_, _| {
+        // a moment later: focus moving to one of Wilco's own windows (a file chooser the panel
+        // opened) is not leaving
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), || {
+            let ours = gtk::Window::list_toplevels().iter().any(|w| {
+                w.downcast_ref::<gtk::Window>()
+                    .is_some_and(|w| w.is_active())
+            });
+            if !ours && OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+                set_open(false);
+            }
+        });
+        gtk::glib::Propagation::Proceed
+    });
+    PANEL.with(|p| *p.borrow_mut() = Some(gw.upcast::<gtk::Window>()));
+    Ok(())
+}
+
+/// Moves the window to the top right of the screen the pointer is on.
+fn place_window(w: &gtk::Window) {
+    PAGE.with(|p| {
+        let Some(page) = p.borrow().clone() else {
+            return;
+        };
+        let Ok(c) = page.cursor_position() else {
+            return;
+        };
+        let Ok(Some(m)) = page.monitor_from_point(c.x, c.y) else {
+            return;
+        };
+        let (a, scale) = (m.work_area(), m.scale_factor());
+        let size = (
+            (WINDOW_SIZE.0 * scale).round() as u32,
+            (WINDOW_SIZE.1 * scale).round() as u32,
+        );
+        let at = corner(
+            (a.position.x, a.position.y, a.size.width, a.size.height),
+            size,
+            (8.0 * scale).round() as u32,
+        );
+        if std::env::var_os("WILCO_SELFTEST").is_some() {
+            eprintln!(
+                "selftest: panel asked for {} {} size {} {}",
+                at.0, at.1, size.0, size.1
+            );
+        }
+        let _ = page.set_position(tauri::PhysicalPosition::new(at.0, at.1));
+        // GTK thinks it is there already and sends nothing once the window is up: ask X itself
+        if let (true, Some(g)) = (w.is_visible(), w.window()) {
+            g.move_(
+                (f64::from(at.0) / scale) as i32,
+                (f64::from(at.1) / scale) as i32,
+            );
+        }
+    });
 }
 
 /// The panel is open, for threads that cannot touch GTK.
@@ -64,8 +157,15 @@ pub fn set_open(open: bool) {
     PANEL.with(|p| {
         if let Some(w) = p.borrow().as_ref() {
             if open {
+                if windowed() {
+                    place_window(w);
+                }
                 w.show_all();
                 w.present();
+                if windowed() {
+                    // some window managers centre a window as it appears: once more when it is up
+                    place_window(w);
+                }
             } else {
                 w.hide();
                 // the page cannot see a layer surface hide: it turns its microphone off on this
@@ -256,6 +356,10 @@ fn place_from(cursor: &str, monitors: &str) -> Place {
 /// Asked by the page each time it opens. Best effort: other desktops get no place.
 #[tauri::command]
 pub fn panel_place() -> Place {
+    if windowed() {
+        // the card fills the window's top right
+        return Place { bar: 0.0, x: None };
+    }
     let run = |what: &str| {
         std::process::Command::new("hyprctl")
             .args(["-j", what])
@@ -279,6 +383,22 @@ mod tests {
         assert!(ASIDE.load(SeqCst), "opening waits while an action may run");
         assert_eq!(step_aside(false, no_fade, fails), Ok(()));
         assert!(!ASIDE.load(SeqCst), "the panel can open again");
+    }
+
+    #[test]
+    fn the_window_opens_at_the_top_right_of_the_pointers_screen() {
+        assert_eq!(corner((0, 0, 1920, 1080), (648, 960), 12), (1260, 12));
+        // a second screen to the right, below a top bar of 32
+        assert_eq!(corner((1920, 32, 2560, 1408), (432, 640), 8), (4040, 40));
+        // a screen narrower than the window keeps its left edge on screen
+        assert_eq!(corner((0, 0, 400, 800), (432, 640), 8), (0, 8));
+    }
+
+    #[test]
+    fn in_window_mode_the_page_gets_no_place_to_follow() {
+        set_shell(Shell::Window);
+        assert_eq!(panel_place(), Place { bar: 0.0, x: None });
+        set_shell(Shell::Layer);
     }
 
     #[test]

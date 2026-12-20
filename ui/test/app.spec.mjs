@@ -1200,6 +1200,17 @@ test('the Library: a portrait card each, what it does, its size and its fit; liv
   assert.deepEqual(await page.locator('.crew .member').evaluateAll(es => es.map(e => e.dataset.id)), ['MiniCPM5-15B-A2.5B-Q4_K_M']);
 });
 
+test('where Draw is off the Library has no Draw filter and lists no drawing model', async () => {
+  const flux = { id: 'flux3-klein', size: 5.9 * GB, roles: ['draw'], state: { kind: 'Unloaded' }, inputs: [], context: 0, fit: 'Fast', can: {} };
+  const shown = async can => {
+    const page = await open({ hash: '#models', models: [...CREW_MODELS, flux], replies: can ? { can } : {} });
+    await crew(page, AFULL);
+    return [await page.locator('[data-kind="draw"]').isVisible(), await page.locator('.crew .member[data-id="flux3-klein"]').count()];
+  };
+  assert.deepEqual(await shown({ draw: 'Draw is not on Linux ARM yet.' }), [false, 0]);
+  assert.deepEqual(await shown(null), [true, 1]);
+});
+
 test('Library review: looks kept when unreadable, size always shown, bars follow the fit word', async () => {
   const tiny = { id: 'tiny-but-too-big', size: 1 * GB, roles: [], state: { kind: 'Unloaded' }, inputs: [], context: 0, fit: 'TooBig', can: {} };
   const page = await open({ hash: '#models', models: [...CREW_MODELS, tiny], replies: { looks: { 'Huge-400B': { name: 'Big Iron' } } } });

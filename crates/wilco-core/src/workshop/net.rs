@@ -7,6 +7,7 @@ use std::process::Command;
 pub const DNS: &str = "198.18.0.53";
 const NO_PASTA: &str =
     "Internet for workshop jobs needs pasta (the passt package). It stays off until then.";
+pub const TOO_OLD: &str = "Internet for workshop jobs needs a newer pasta (the passt package): this one cannot keep a job away from this computer's own network services. It stays off until then.";
 const NO_ROUTE: &str = "The internet cannot go on: this computer has no default route. Connect to a network, then turn the internet on again.";
 const NO_ADDRESSES: &str =
     "Wilco could not read this computer's addresses, so the internet stays off.";
@@ -35,7 +36,47 @@ for a in $hosts; do ip -4 rule add pref 50 iif lo to "$a" prohibit; done
 exec "$@""#;
 
 pub fn available() -> Result<(), String> {
-    available_on(&std::env::var("PATH").unwrap_or_default())
+    available_on(&std::env::var("PATH").unwrap_or_default())?;
+    fence_args(pasta_help()).map(|_| ())
+}
+
+/// What `pasta --help` says, asked once. Empty when it cannot be run.
+fn pasta_help() -> &'static str {
+    static HELP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HELP.get_or_init(|| {
+        Command::new("pasta")
+            .arg("--help")
+            .output()
+            .map(|o| {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                )
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// The options that keep the host's own loopback and gateway away from the job, as this pasta
+/// spells them: newer ones have `--map-host-loopback` (set to none) beside `--no-map-gw`, 2023-24
+/// ones (Ubuntu 24.04) only `--no-map-gw`. A pasta with neither cannot, so the internet stays off.
+fn fence_args(help: &str) -> Result<Vec<&'static str>, String> {
+    let has = |o: &str| {
+        help.lines()
+            .any(|l| l.split_whitespace().any(|w| w.trim_end_matches(',') == o))
+    };
+    let mut v = vec![];
+    if has("--map-host-loopback") {
+        v.extend(["--map-host-loopback", "none"]);
+    }
+    if has("--no-map-gw") {
+        v.push("--no-map-gw");
+    }
+    if v.is_empty() {
+        return Err(TOO_OLD.into());
+    }
+    Ok(v)
 }
 
 fn available_on(path: &str) -> Result<(), String> {
@@ -111,32 +152,35 @@ pub fn resolv_conf() -> String {
 }
 
 pub fn wrap(hosts: &[String], inner: Vec<String>) -> Vec<String> {
-    let mut v: Vec<String> = [
-        "pasta",
-        "--quiet",
-        "--config-net",
-        "-4",
-        "--map-host-loopback",
-        "none",
-        "--no-map-gw",
-        "-t",
-        "none",
-        "-u",
-        "none",
-        "-T",
-        "none",
-        "-U",
-        "none",
-        "--dns-forward",
-        DNS,
-        "--",
-        "/usr/bin/sh",
-        "-c",
-        LOCKDOWN,
-        "sh",
-    ]
-    .map(String::from)
-    .into();
+    wrap_with(pasta_help(), hosts, inner)
+}
+
+/// [`wrap`] for a pasta whose `--help` said `help`. One that cannot be asked gets every fence option.
+fn wrap_with(help: &str, hosts: &[String], inner: Vec<String>) -> Vec<String> {
+    let fence =
+        fence_args(help).unwrap_or_else(|_| vec!["--map-host-loopback", "none", "--no-map-gw"]);
+    let mut v: Vec<String> = ["pasta", "--quiet", "--config-net", "-4"]
+        .into_iter()
+        .chain(fence)
+        .chain([
+            "-t",
+            "none",
+            "-u",
+            "none",
+            "-T",
+            "none",
+            "-U",
+            "none",
+            "--dns-forward",
+            DNS,
+            "--",
+            "/usr/bin/sh",
+            "-c",
+            LOCKDOWN,
+            "sh",
+        ])
+        .map(String::from)
+        .collect();
     v.push(hosts.join(" "));
     v.extend(inner);
     v
@@ -149,7 +193,7 @@ mod tests {
     #[test]
     fn wrap_puts_pasta_and_the_lockdown_first() {
         let hosts = ["192.168.1.134".to_string(), "172.17.0.1".into()];
-        let w = wrap(&hosts, vec!["bwrap".into(), "x".into()]);
+        let w = wrap_with(NEW, &hosts, vec!["bwrap".into(), "x".into()]);
         assert_eq!(
             w.join(" "),
             format!(
@@ -158,6 +202,46 @@ mod tests {
         );
         assert_eq!(w[w.len() - 3], "192.168.1.134 172.17.0.1");
         assert_eq!(resolv_conf(), "nameserver 198.18.0.53\n");
+    }
+
+    const OLD: &str = include_str!("../../tests/fixtures/passt/pasta-ubuntu-24.04-usage.txt");
+    const NEW: &str = include_str!("../../tests/fixtures/passt/pasta-2026.10-usage.txt");
+
+    #[test]
+    fn the_fence_options_follow_what_this_pasta_offers() {
+        // Ubuntu 24.04's pasta has only --no-map-gw: that is what keeps the host's loopback away
+        assert_eq!(fence_args(OLD), Ok(vec!["--no-map-gw"]));
+        assert_eq!(
+            fence_args(NEW),
+            Ok(vec!["--map-host-loopback", "none", "--no-map-gw"])
+        );
+        // a pasta that dropped --no-map-gw for the newer option keeps that one alone
+        assert_eq!(
+            fence_args("  --map-host-loopback ADDR\tTranslate ADDR\n"),
+            Ok(vec!["--map-host-loopback", "none"])
+        );
+        // one with neither cannot keep the host out: the internet stays off and says why
+        assert_eq!(
+            fence_args("Usage: pasta\n  --quiet\n"),
+            Err(TOO_OLD.to_string())
+        );
+        assert_eq!(fence_args(""), Err(TOO_OLD.to_string()));
+    }
+
+    #[test]
+    fn the_old_pasta_gets_no_option_it_does_not_know() {
+        let hosts = ["192.168.1.134".to_string()];
+        let w = wrap_with(OLD, &hosts, vec!["bwrap".into()]);
+        assert!(!w.iter().any(|a| a == "--map-host-loopback"));
+        assert!(w.iter().any(|a| a == "--no-map-gw"));
+        // everything else pasta is given is in its usage text
+        for a in w
+            .iter()
+            .take_while(|a| *a != "--")
+            .filter(|a| a.starts_with("--"))
+        {
+            assert!(OLD.contains(a.as_str()), "{a}");
+        }
     }
 
     #[test]

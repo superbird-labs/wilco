@@ -842,10 +842,14 @@ pub async fn first_run() -> Result<Option<FirstRun>, String> {
         return Ok(None);
     }
     let m = machine::detect();
+    let no_draw = wilco_core::platform::can().draw;
     Ok(Some(FirstRun {
-        can: catalog::can_do(&m, wilco_core::platform::can().draw),
+        can: catalog::can_do(&m, no_draw),
         found: found_elsewhere(&cfg.models_dir),
-        starter: catalog::pack(&catalog::starter(m.class), &cfg.models_dir),
+        starter: catalog::pack(
+            &catalog::without_draw(catalog::starter(m.class), no_draw),
+            &cfg.models_dir,
+        ),
         talk: catalog::pack(&catalog::just_talk(m.class), &cfg.models_dir),
     }))
 }

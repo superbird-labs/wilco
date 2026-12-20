@@ -92,6 +92,13 @@ pub fn starter(class: MachineClass) -> Vec<&'static Entry> {
         .collect()
 }
 
+/// Where the platform has no Draw (`no_draw` is its line), no drawing model is offered.
+pub fn without_draw(v: Vec<&'static Entry>, no_draw: Option<&str>) -> Vec<&'static Entry> {
+    v.into_iter()
+        .filter(|e| no_draw.is_none() || !e.roles.iter().any(|r| r == "draw"))
+        .collect()
+}
+
 /// The smaller choice: only the quick model, enough to talk.
 pub fn just_talk(class: MachineClass) -> Vec<&'static Entry> {
     starter(class)
@@ -563,6 +570,16 @@ mod tests {
             can_do(&cpu, off),
             "This computer can talk, listen and speak, on its processor. Draw is not on Linux ARM yet."
         );
+    }
+
+    #[test]
+    fn the_starter_offers_no_drawing_model_where_the_platform_cannot_draw() {
+        let all = starter(MachineClass::Gpu4);
+        assert!(all.iter().any(|e| e.roles.iter().any(|r| r == "draw")));
+        let kept = without_draw(all.clone(), Some("Draw is not on Linux ARM yet."));
+        assert!(kept.iter().all(|e| !e.roles.iter().any(|r| r == "draw")));
+        assert_eq!(kept.len() + 1, all.len());
+        assert_eq!(ids(&without_draw(all.clone(), None)), ids(&all));
     }
 
     #[test]
