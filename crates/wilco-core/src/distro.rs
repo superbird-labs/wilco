@@ -48,7 +48,7 @@ pub fn on_path(program: &str) -> bool {
     on_path_in(program, &std::env::var_os("PATH").unwrap_or_default())
 }
 
-fn on_path_in(program: &str, path: &OsStr) -> bool {
+pub(crate) fn on_path_in(program: &str, path: &OsStr) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(path).any(|d| {
         Path::new(&d)

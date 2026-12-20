@@ -208,6 +208,10 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // hidden: the PDF reader child, started by docs (the file arrives on stdin)
+    if std::env::args_os().nth(1).is_some_and(|a| a == "read-pdf") {
+        wilco_core::docs::pdf_child();
+    }
     let args: Vec<_> = std::env::args_os().collect();
     let result = cmd::parse(&args).and_then(|c| {
         if matches!(
@@ -309,4 +313,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Answers `wilco_core::docs` when it starts this test binary as its PDF reader.
+#[cfg(test)]
+#[test]
+fn pdf_child() {
+    wilco_core::docs::pdf_child_if_asked();
 }

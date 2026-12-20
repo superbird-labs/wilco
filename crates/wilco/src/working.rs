@@ -1551,7 +1551,7 @@ mod tests {
     /// Runs `f` with the Rust PDF reader and, where poppler is installed, with poppler too.
     fn both(f: impl Fn(bool)) {
         f(false);
-        if wilco_core::distro::on_path("pdfinfo") {
+        if wilco_core::docs::poppler_here() {
             f(true);
         }
     }

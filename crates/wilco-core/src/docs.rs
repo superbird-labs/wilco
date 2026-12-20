@@ -102,7 +102,18 @@ pub fn read_with(
     progress: &mut dyn FnMut(u32, u32),
     lim: &Limits,
 ) -> Result<Doc, String> {
-    read_using(path, stop, progress, lim, crate::distro::on_path("pdfinfo"))
+    read_using(path, stop, progress, lim, poppler_here())
+}
+
+/// Poppler is used only when both of its tools are there.
+pub fn poppler_here() -> bool {
+    poppler_in(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+fn poppler_in(path: &OsStr) -> bool {
+    ["pdfinfo", "pdftotext"]
+        .iter()
+        .all(|t| crate::distro::on_path_in(t, path))
 }
 
 /// [`read_with`], with whether poppler is there given: PDFs go through it when it is, else
@@ -157,7 +168,7 @@ pub fn read_using(
                 &mut f,
                 lim.file.saturating_sub(bytes.len() as u64),
             )?);
-            (true, read_pdf_rust(&bytes, stop, progress, lim, deadline)?)
+            (true, read_pdf_rust(bytes, stop, progress, lim, deadline)?)
         }
     } else if head.starts_with(b"PK\x03\x04") {
         if len > lim.file {
@@ -358,14 +369,9 @@ fn read_pdf(
     lim: &Limits,
     deadline: Instant,
 ) -> Result<Vec<String>, String> {
-    let info = run(
-        "pdfinfo",
-        &[file.as_os_str()],
-        stop,
-        deadline,
-        1 << 20,
-        lim.mem,
-    )?;
+    let mut c = Command::new("pdfinfo");
+    c.arg(file);
+    let info = run(c, None, stop, deadline, 1 << 20, lim.mem)?;
     let info = String::from_utf8_lossy(&info).into_owned();
     if field(&info, "Encrypted:").is_some_and(|e| e.contains("copy:no")) {
         return Err(NO_COPY.into());
@@ -383,12 +389,9 @@ fn read_pdf(
     let mut budget = lim.text;
     let mut grab = |f: u32, l: u32| -> Result<String, String> {
         let (f, l) = (f.to_string(), l.to_string());
-        let args = ["-layout", "-f", &f, "-l", &l].map(OsStr::new);
-        let args: Vec<&OsStr> = args
-            .into_iter()
-            .chain([file.as_os_str(), OsStr::new("-")])
-            .collect();
-        let out = run("pdftotext", &args, stop, deadline, budget, lim.mem)?;
+        let mut c = Command::new("pdftotext");
+        c.args(["-layout", "-f", &f, "-l", &l]).arg(file).arg("-");
+        let out = run(c, None, stop, deadline, budget, lim.mem)?;
         budget -= out.len();
         Ok(String::from_utf8_lossy(&out).into_owned())
     };
@@ -418,38 +421,43 @@ fn read_pdf(
     Ok(pages)
 }
 
-/// A PDF read without poppler, with the same refusals and limits. It runs on its own thread so
-/// that `stop` and the deadline still end the wait.
-// shortcut: a thread past its deadline is left to finish (no memory cap as poppler has); move
-// to a child process if a crafted PDF ever hangs one
+/// A PDF read without poppler, with the same refusals and limits. The parsing runs in a child
+/// process (this program's hidden `read-pdf` verb) with the same address-space cap poppler gets,
+/// so a crafted file can crash only the child; `stop` and the deadline kill it.
+// shortcut: the cap is RLIMIT_AS, which only exists on Unix; the Windows branch adds a Job memory
+// limit where it builds this command
 fn read_pdf_rust(
-    bytes: &[u8],
+    bytes: Vec<u8>,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(u32, u32),
     lim: &Limits,
     deadline: Instant,
 ) -> Result<Vec<String>, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (bytes, pages, text) = (bytes.to_vec(), lim.pages, lim.text);
-    std::thread::spawn(move || {
-        let done = std::panic::catch_unwind(|| extract(&bytes, pages, text))
-            .unwrap_or_else(|_| Err(BROKEN_PDF.into()));
-        let _ = tx.send(done);
-    });
-    let pages = loop {
-        if stop.load(Ordering::SeqCst) {
-            return Err(STOPPED.into());
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(TOO_LONG.into());
-        }
-        match rx.recv_timeout((deadline - now).min(Duration::from_millis(100))) {
-            Ok(done) => break done?,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(_) => return Err(BROKEN_PDF.into()),
-        }
-    };
+    let me = std::env::current_exe().map_err(|_| CANT_READ.to_string())?;
+    let mut cmd = Command::new(me);
+    // The extra arguments let a test binary answer too (it runs its `pdf_child` test); the real
+    // program looks only at the first.
+    cmd.args(["read-pdf", "--exact", "pdf_child", "--nocapture"])
+        .env(CHILD_ENV, format!("{},{}", lim.pages, lim.text));
+    // JSON can spell a control character in six bytes
+    let out = run(
+        cmd,
+        Some(bytes),
+        stop,
+        deadline,
+        lim.text * 6 + 65536,
+        lim.mem,
+    )?;
+    let out = String::from_utf8_lossy(&out);
+    let line = out
+        .lines()
+        .find_map(|l| l.strip_prefix(CHILD_MARK))
+        .ok_or(BROKEN_PDF)?;
+    let v: serde_json::Value = serde_json::from_str(line).map_err(|_| BROKEN_PDF.to_string())?;
+    if let Some(e) = v.get("err").and_then(|e| e.as_str()) {
+        return Err(e.to_string());
+    }
+    let pages: Vec<String> = serde_json::from_value(v["pages"].clone()).map_err(|_| BROKEN_PDF)?;
     let total = pages.len() as u32;
     progress(total, total);
     // a slow progress callback counts against the time, as poppler's next call would
@@ -457,6 +465,36 @@ fn read_pdf_rust(
         return Err(TOO_LONG.into());
     }
     Ok(pages)
+}
+
+const CHILD_ENV: &str = "WILCO_READ_PDF";
+const CHILD_MARK: &str = "WILCO-PDF ";
+
+/// The `read-pdf` child: the PDF on stdin, one line `WILCO-PDF {json}` on stdout, then exit.
+pub fn pdf_child() -> ! {
+    let mut bytes = Vec::new();
+    let _ = std::io::stdin().lock().read_to_end(&mut bytes);
+    let (pages, text) = std::env::var(CHILD_ENV)
+        .ok()
+        .and_then(|v| {
+            let (a, b) = v.split_once(',')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .unwrap_or((Limits::default().pages, Limits::default().text));
+    let v = match extract(&bytes, pages, text) {
+        Ok(p) => serde_json::json!({ "pages": p }),
+        Err(e) => serde_json::json!({ "err": e }),
+    };
+    println!("{CHILD_MARK}{v}");
+    std::process::exit(0)
+}
+
+/// For a test binary's `pdf_child` test: becomes the reader when `read_pdf_rust` started this
+/// binary as one, and does nothing in an ordinary test run.
+pub fn pdf_child_if_asked() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        pdf_child();
+    }
 }
 
 /// `'` is "next line, then show" and `"` is "set spacing, next line, then show": spelled out
@@ -547,8 +585,8 @@ fn extract(bytes: &[u8], max_pages: u32, max_text: usize) -> Result<Vec<String>,
 /// Runs a poppler tool with no input, killing it when `stop` is raised, at `deadline`, or when it
 /// prints more than `cap` bytes. `mem` bounds its address space. Returns its output.
 fn run(
-    bin: &str,
-    args: &[&OsStr],
+    mut cmd: Command,
+    input: Option<Vec<u8>>,
     stop: &AtomicBool,
     deadline: Instant,
     cap: usize,
@@ -561,11 +599,13 @@ fn run(
     if Instant::now() >= deadline {
         return Err(TOO_LONG.into());
     }
-    let mut cmd = Command::new(bin);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     // SAFETY: setrlimit is async-signal-safe; a crafted file cannot make poppler eat all memory
     unsafe {
         cmd.pre_exec(move || {
@@ -580,7 +620,14 @@ fn run(
         });
     }
     // a missing tool never gets here: PDFs only go to poppler when it is on PATH
-    let mut child = cmd.spawn().map_err(|_| CANT_READ.to_string())?;
+    let mut child = crate::router::spawn_tied(&mut cmd).map_err(|_| CANT_READ.to_string())?;
+    if let Some(bytes) = input {
+        let mut si = child.stdin.take().expect("piped");
+        // a child that dies early closes the pipe: the exit status says what happened
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut si, &bytes);
+        });
+    }
     let mut so = child.stdout.take().expect("piped");
     let mut se = child.stderr.take().expect("piped");
     let over = std::sync::Arc::new(AtomicBool::new(false));
@@ -651,7 +698,7 @@ mod tests {
     }
     /// Runs `f` once through the Rust reader and, where poppler is installed, once through poppler.
     fn both(f: impl Fn()) {
-        let modes: &[bool] = if crate::distro::on_path("pdfinfo") {
+        let modes: &[bool] = if poppler_here() {
             &[false, true]
         } else {
             &[false]
@@ -721,7 +768,7 @@ mod tests {
         let mut l = Limits::default();
         edit(&mut l);
         read_pdf_rust(
-            bytes,
+            bytes.to_vec(),
             &AtomicBool::new(false),
             &mut |_, _| {},
             &l,
@@ -751,6 +798,106 @@ mod tests {
         assert_eq!(rust(b"%PDF-1.4 not really").unwrap_err(), BROKEN_PDF);
     }
 
+    /// pdf_child is how a test binary answers `read_pdf_rust`: see `pdf_child_if_asked`.
+    #[test]
+    fn a_decompression_bomb_is_refused_and_we_live() {
+        use std::io::Write;
+        // 600 MB of zeros, a few hundred KB packed, as a page's content stream
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        let block = vec![b' '; 1 << 20];
+        for _ in 0..600 {
+            z.write_all(&block).unwrap();
+        }
+        let packed = z.finish().unwrap();
+        let mut o: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        ];
+        let mut c = format!(
+            "<< /Length {} /Filter /FlateDecode >>\nstream\n",
+            packed.len()
+        )
+        .into_bytes();
+        c.extend(&packed);
+        c.extend(b"\nendstream");
+        o.push(c);
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut at = vec![];
+        for (i, b) in o.iter().enumerate() {
+            at.push(out.len());
+            out.extend(format!("{} 0 obj\n", i + 1).bytes());
+            out.extend(b);
+            out.extend(b"\nendobj\n");
+        }
+        let x = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", o.len() + 1).bytes());
+        for a in at {
+            out.extend(format!("{a:010} 00000 n \n").bytes());
+        }
+        out.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n",
+                o.len() + 1
+            )
+            .bytes(),
+        );
+        let got = rust_with(&out, |l| l.mem = 256 << 20);
+        assert_eq!(got.unwrap_err(), BROKEN_PDF);
+        // and this process is still here to say so
+    }
+
+    #[test]
+    fn a_reader_that_crashes_is_a_broken_pdf() {
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo boom >&2; exit 101"]);
+        let got = run(
+            c,
+            None,
+            &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(10),
+            1 << 20,
+            3 << 30,
+        );
+        assert_eq!(got.unwrap_err(), BROKEN_PDF);
+    }
+
+    #[test]
+    fn poppler_needs_both_tools() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let put = |n: &str| {
+            let f = d.path().join(n);
+            std::fs::write(&f, "").unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        put("pdfinfo");
+        assert!(!poppler_in(d.path().as_os_str()));
+        put("pdftotext");
+        assert!(poppler_in(d.path().as_os_str()));
+    }
+
+    #[test]
+    fn the_double_quote_operator_sets_spacing_before_the_line() {
+        use lopdf::content::Operation;
+        use lopdf::Object::{Integer, String as Str};
+        use lopdf::StringFormat::Literal;
+        let t = Str(b"hi".to_vec(), Literal);
+        let mut ops = vec![Operation::new(
+            "\"",
+            vec![Integer(2), Integer(1), t.clone()],
+        )];
+        assert!(expand_quotes(&mut ops));
+        let got: Vec<(&str, usize)> = ops
+            .iter()
+            .map(|o| (o.operator.as_str(), o.operands.len()))
+            .collect();
+        assert_eq!(got, [("Tw", 1), ("Tc", 1), ("T*", 0), ("Tj", 1)]);
+        assert_eq!(ops[0].operands[0], Integer(2)); // word spacing is the first operand
+        assert_eq!(ops[1].operands[0], Integer(1));
+        assert_eq!(ops[3].operands[0], t);
+    }
+
     #[test]
     fn an_encrypted_pdf_that_allows_copying_is_read() {
         assert_eq!(rust(&pdf_file("open-encrypted.pdf")).unwrap().len(), 3);
@@ -769,7 +916,13 @@ mod tests {
             } else {
                 Instant::now() + Duration::from_secs(60)
             };
-            read_pdf_rust(&bytes, &AtomicBool::new(stop), &mut |_, _| {}, &l, at)
+            read_pdf_rust(
+                bytes.clone(),
+                &AtomicBool::new(stop),
+                &mut |_, _| {},
+                &l,
+                at,
+            )
         };
         assert_eq!(go(true, false, 1 << 20).unwrap_err(), STOPPED);
         assert_eq!(go(false, true, 1 << 20).unwrap_err(), TOO_LONG);
@@ -953,14 +1106,12 @@ mod tests {
         cap: usize,
         mem: u64,
     ) -> Result<Vec<u8>, String> {
-        run(
-            "sh",
-            &[OsStr::new("-c"), OsStr::new(c)],
-            stop,
-            deadline,
-            cap,
-            mem,
-        )
+        run(cmd("sh", &["-c", c]), None, stop, deadline, cap, mem)
+    }
+    fn cmd(bin: &str, args: &[&str]) -> Command {
+        let mut c = Command::new(bin);
+        c.args(args);
+        c
     }
     fn small(f: impl FnOnce(&mut Limits)) -> Limits {
         let mut l = Limits::default();
@@ -980,8 +1131,8 @@ mod tests {
     #[test]
     fn a_tool_that_will_not_start_is_not_read() {
         let e = run(
-            "wilco-no-such-tool",
-            &[],
+            cmd("wilco-no-such-tool", &[]),
+            None,
             &AtomicBool::new(false),
             far(),
             10,
@@ -1006,7 +1157,7 @@ mod tests {
             s2.store(true, Ordering::SeqCst);
         });
         let t = Instant::now();
-        let r = run("sleep", &[OsStr::new("30")], &stop, far(), 10, 3 << 30);
+        let r = run(cmd("sleep", &["30"]), None, &stop, far(), 10, 3 << 30);
         assert_eq!(r.err().as_deref(), Some(STOPPED));
         assert!(t.elapsed() < Duration::from_secs(5));
     }
@@ -1016,8 +1167,8 @@ mod tests {
         let t = Instant::now();
         let d = t + Duration::from_secs(1);
         let r = run(
-            "sleep",
-            &[OsStr::new("30")],
+            cmd("sleep", &["30"]),
+            None,
             &AtomicBool::new(false),
             d,
             10,

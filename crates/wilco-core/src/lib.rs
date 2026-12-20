@@ -43,6 +43,7 @@ pub mod router;
 pub mod scanner;
 pub mod screen;
 pub mod sheets;
+pub mod shell;
 pub mod speak;
 pub mod spill;
 pub mod status;
@@ -51,3 +52,10 @@ pub mod toolcheck;
 pub mod voices;
 pub mod work;
 pub mod workshop;
+
+/// Answers `docs::read_pdf_rust` when it starts this test binary as its reader.
+#[cfg(test)]
+#[test]
+fn pdf_child() {
+    docs::pdf_child_if_asked();
+}
