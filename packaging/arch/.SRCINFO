@@ -5,6 +5,7 @@ pkgbase = wilco
 	url = https://github.com/superbird-labs/wilco
 	install = wilco.install
 	arch = x86_64
+	arch = aarch64
 	license = MIT
 	makedepends = cargo
 	makedepends = git

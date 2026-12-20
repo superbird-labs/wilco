@@ -958,6 +958,7 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::working::open_attached,
             crate::working::attached_page,
             crate::working::tools_available,
+            crate::working::can,
             crate::working::desk_seen,
             crate::working::desk_apps,
             crate::working::open_app,

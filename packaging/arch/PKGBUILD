@@ -1,9 +1,9 @@
-# Maintainer: superbird labs <hello@superbirdlabs.com>
+# Maintainer: madalintat <madalintat@users.noreply.github.com>
 pkgname=wilco
 pkgver=0.10.0
 pkgrel=1
-pkgdesc='Local AI in your Linux top bar: ask, draw, write out recordings, read aloud, talk'
-arch=('x86_64')
+pkgdesc='Every kind of AI, running on your own computer: talk, draw, listen, read aloud'
+arch=('x86_64' 'aarch64')
 url='https://github.com/superbird-labs/wilco'
 license=('MIT')
 # libayatana-appindicator is loaded at run time for the tray icon

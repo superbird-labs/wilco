@@ -29,6 +29,8 @@ const MOST_UNPACKED: u64 = 2 << 30;
 const MOST_ENTRIES: usize = 5_000;
 
 /// What a job says when it needs a browser and the crew has none.
+/// Where Chrome for Testing has no build, the line says to install Chromium.
+pub const INSTALL_CHROMIUM: &str = "Install Chromium from your package manager.";
 pub const NEEDS_BROWSER: &str = "Needs a browser";
 const STOPPED: &str = "Stopped.";
 const THERE: &str = "A browser is already there. Wilco does not replace it.";
@@ -52,7 +54,7 @@ pub fn no_browser_line(arch: &str, install: Option<String>) -> String {
     match (get_offered(arch), install) {
         (true, _) => NEEDS_BROWSER.into(),
         (false, Some(c)) => format!("Install Chromium from your package manager: {c}"),
-        (false, None) => "Install Chromium from your package manager.".into(),
+        (false, None) => INSTALL_CHROMIUM.into(),
     }
 }
 

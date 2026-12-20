@@ -18,8 +18,10 @@ VER=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/crates/wilco/Cargo.toml" | head
 TAURI=${TAURI:-$(command -v cargo-tauri || echo "$HOME/.cache/sph-tools/tauri-cli/bin/cargo-tauri")}
 mkdir -p "$OUT"
 ARCH=$(uname -m)
-case $ARCH in x86_64) DEB=amd64 ;; aarch64) DEB=arm64 ;; *) echo "FAIL: no packages for $ARCH"; exit 1 ;; esac
+case $ARCH in x86_64) DEB=amd64; AIMG=amd64 ;; aarch64) DEB=arm64; AIMG=aarch64 ;; *) echo "FAIL: no packages for $ARCH"; exit 1 ;; esac
 DONE=""
+# has <text> <name>: <name> is one whole package name in <text>, not part of another
+has() { printf '%s\n' "$1" | grep -Eq "(^|[ ,|])$2([ ,(<>=]|\$)"; }
 # have <tool> <what it checks>: true when the tool is here; else a failure under CHECK_ALL
 have() {
   command -v "$1" >/dev/null && return 0
@@ -54,7 +56,7 @@ if command -v makepkg >/dev/null; then
   sed -i "s|^source=.*|source=(\"\$pkgname::git+file://$ROOT#commit=$REV\")|" "$A/PKGBUILD"
   # --nodeps: cargo may come from rustup rather than pacman; the libraries are checked below
   (cd "$A" && PKGDEST="$A" SRCDEST="$A/sources" BUILDDIR="$A/build" makepkg --cleanbuild --nodeps --noconfirm -f)
-  PKG=$(ls "$A"/wilco-"$VER"-*-x86_64.pkg.tar.* | grep -v debug)
+  PKG=$(ls "$A"/wilco-"$VER"-*-$ARCH.pkg.tar.* | grep -v debug)
   bsdtar -tf "$PKG" | grep -v '^\.' | sort
   bsdtar -xf "$PKG" -C "$A/root"
   missing=$(ldd "$A/root/usr/bin/wilco" | grep 'not found' || true)
@@ -73,7 +75,7 @@ S="$OUT/bundle-src"; rm -rf "$S"; git clone -q "$ROOT" "$S"; git -C "$S" checkou
   "$TAURI" build --bundles appimage,deb,rpm)
 B="$OUT/bundle-target/release/bundle"
 
-IMG=$(ls "$B"/appimage/*_"$VER"_"$DEB".AppImage)
+IMG=$(ls "$B"/appimage/*_"$VER"_"$AIMG".AppImage)
 # FUSE 2 is often missing; the AppImage then unpacks itself to run
 export APPIMAGE_EXTRACT_AND_RUN=1
 smoke "$IMG" appimage
@@ -92,16 +94,18 @@ if have dpkg-deb "the .deb"; then
   dpkg-deb -I "$D"
   info=$(dpkg-deb -f "$D" Depends Recommends)
   for n in $(want deb depends) $(want deb recommends) libwebkit2gtk-4.1-0; do
-    echo "$info" | grep -q "$n" || { echo "FAIL: the .deb does not list $n"; exit 1; }
+    has "$info" "$n" || { echo "FAIL: the .deb does not list $n"; exit 1; }
   done
   list=$(dpkg-deb -c "$D"); echo "$list"
   for f in $expect_files usr/share/wilco/apparmor/wilco-bwrap usr/share/icons; do
-    echo "$list" | grep -q "[ .]/$f" || { echo "FAIL: the .deb has no $f"; exit 1; }
+    # dpkg-deb prints "./usr/..." or "usr/..." depending on its version
+    echo "$list" | grep -Eq " (\./|/)?$f( |/|\$)" || { echo "FAIL: the .deb has no $f"; exit 1; }
   done
   X="$OUT/deb-root"; rm -rf "$X"; mkdir -p "$X"; dpkg-deb -x "$D" "$X"
   missing=$(ldd "$X/usr/bin/wilco" | grep 'not found' || true)
   [ -z "$missing" ] || { echo "FAIL: libraries missing: $missing"; exit 1; }
-  for m in postinst prerm; do dpkg-deb -e "$D" "$OUT/deb-ctl"; [ -x "$OUT/deb-ctl/$m" ] || { echo "FAIL: the .deb has no $m"; exit 1; }; done
+  rm -rf "$OUT/deb-ctl"; dpkg-deb -e "$D" "$OUT/deb-ctl"
+  for m in postinst prerm; do [ -x "$OUT/deb-ctl/$m" ] || { echo "FAIL: the .deb has no $m"; exit 1; }; done
   smoke "$X/usr/bin/wilco" deb
   DONE="$DONE the .deb,"
 fi
@@ -116,7 +120,8 @@ if have rpm "the .rpm"; then
   req=$(rpm -qpR "$RPM"); echo "$req"
   for n in $(want rpm depends) $(want rpm recommends); do
     # recommends show as "(weak)" lines in newer rpm and are listed by --recommends
-    { echo "$req"; rpm -qp --recommends "$RPM"; } | grep -q "$n" || { echo "FAIL: the .rpm does not list $n"; exit 1; }
+    has "$req
+$(rpm -qp --recommends "$RPM")" "$n" || { echo "FAIL: the .rpm does not list $n"; exit 1; }
   done
   list=$(rpm -qpl "$RPM"); echo "$list"
   for f in $expect_files; do

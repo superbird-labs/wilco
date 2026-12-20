@@ -732,7 +732,8 @@ function finish(me, error) {
   liveNow();
   if (me.words) {
     aloud.dataset.words = me.words;
-    aloud.hidden = copyBtn.hidden = false;
+    aloud.hidden = !!canHere.voice;
+    copyBtn.hidden = false;
     if (me.kind === 'documents') docs.cite(turn.querySelector('.acts'), me.words);
   }
   if (me.model && me.words) logEl.textContent = `${nameOf(me.model)}, ${end - me.t0 < 500 ? '<1' : Math.round((end - me.t0) / 1000)} s, over`;
@@ -765,6 +766,7 @@ let adding = null;           // 'recording' or 'photo', chosen from the menu: it
 let added = null;            // what was added, shown as a chip in the field: { kind, name, path } or a pasted { kind: 'photo', name, data }
 const PLACEHOLDER = { ask: 'Ask anything', draw: 'Describe a picture', recording: "Paste a recording's path, or drop it here", photo: "Paste a screenshot or a picture's path, or drop it here" };
 function pickMode(m) {
+  if (m === 'draw' && canHere.draw) return foot('Not here', canHere.draw);
   adding = null;
   mode = m;
   card.dataset.mode = m;
@@ -943,6 +945,8 @@ $('.ask').addEventListener('submit', e => {
   if (docs.count) return sendDocs(q);
   if (drawing.active && isRecording(q)) return foot('Drawing', 'Give the recording once the picture is done');
   const g = flip ? { mode: flip.to, text: q } : guess(q, mode);
+  if (g.mode === 'draw' && canHere.draw) return foot('Not here', canHere.draw);
+  if (g.mode === 'speak' && canHere.voice) return foot('Not here', canHere.voice);
   if (g.mode === 'draw' && drawing.active) return foot('Drawing', 'One picture at a time. Ask again once this one is done');
   input.value = '';
   flip = null;
@@ -999,6 +1003,7 @@ let drawsWith = null;        // the drawing model's name, from models(); drawing
 let drawsId = null;          // and its id
 let roleIds = {};            // the model for each role (talk, see, listen), by id
 let toolsHere = {};          // the tools that work here, by id: { works, who, why }, from tools_available()
+let canHere = {};            // what this computer cannot do, by field: the one line shown instead (none: it works), from can()
 function enterDoes() {
   const t = input.value.trim();
   if (!t) return mode;
@@ -1011,7 +1016,7 @@ function showField() {
   const typed = slashing ? '' : input.value.trim(), does = added ? 'ask' : pc.isOpen ? 'computer' : browse.isOpen ? 'browse' : docs.count ? 'documents' : enterDoes();
   drawBtn.setAttribute('aria-pressed', String(does === 'draw'));
   // a chip takes the tools' place
-  drawBtn.hidden = !!added || does === 'documents' || does === 'computer' || does === 'browse';
+  drawBtn.hidden = !!canHere.draw || !!added || does === 'documents' || does === 'computer' || does === 'browse';
   docsBtn.hidden = drawBtn.hidden || !toolsHere.documents?.works;
   pcBtn.hidden = drawBtn.hidden || !toolsHere.computer?.works;
   sendBtn.disabled = !typed && !added;
@@ -1038,6 +1043,7 @@ function showField() {
 }
 function flipHint() {
   const t = input.value.trim(), to = enterDoes() === 'draw' ? 'ask' : 'draw';
+  if (to === 'draw' && canHere.draw) return foot('Not here', canHere.draw);
   if (!t) return pickMode(to);
   const g = guess(t, mode).mode;
   flip = g === to ? null : { from: g, to };
@@ -1062,7 +1068,11 @@ input.addEventListener('keydown', e => {
    shortcut: items already drawn keep their old face until redrawn; fine while a look changes rarely */
 const readLooks = () => invoke('looks').then(v => { setLooks(v); return whoDoesIt(); }).catch(() => {});
 async function whoDoesIt() {
-  const [r, m] = await Promise.all([invoke('roles').catch(() => null), invoke('models').catch(() => null), readTools()]);
+  const [r, m, , c] = await Promise.all([invoke('roles').catch(() => null), invoke('models').catch(() => null), readTools(), invoke('can').catch(() => null)]);
+  // no answer: everything works, as on Linux
+  canHere = c || {};
+  for (const el of [$('#mic'), $('#voice'), $('[data-job=talk]').parentElement]) el.hidden = !!canHere.voice;
+  $('[data-job=draw]').parentElement.hidden = !!canHere.draw;
   roleIds = Object.fromEntries((r?.roles || []).map(x => [x.role, x.current]));
   const talk = roleIds.talk;
   who = { ask: talk && nameOf(talk) };
@@ -1244,6 +1254,7 @@ function talkPress() {
 const call = setupCall(card, $('.call'), { mute: muteCall, hangUp, reduce, tell: c => invoke('call_state', c) });
 call.onview = () => liveNow();
 function startCall() {
+  if (canHere.voice) return foot('Not here', canHere.voice);
   if (call.open || hearing) return talkPress();
   if (status.kind !== 'Ready') return foot('Getting ready', 'Talk once it is');
   call.start(roleIds.talk);
@@ -1307,6 +1318,7 @@ function leaveCall() {
 }
 // outside a call the microphone only dictates; a reading stops for it
 function micPress() {
+  if (canHere.voice) return foot('Not here', canHere.voice);
   if (hearing) return talkPress();
   if (status.kind !== 'Ready') return foot('Getting ready', 'Talk once it is');
   if (reading) quiet();
@@ -1668,11 +1680,11 @@ const tools = setupTools({
     ...(roleIds.see ? [{ id: 'photo', group: 'Add', icon: 'img', name: 'Photo or screenshot', who: `${nameOf(roleIds.see)} looks at it`, key: 'Ctrl V', word: 'photo' }] : []),
     ...toolRow('documents', { id: 'documents', group: 'Add', icon: 'doc', name: 'Document', who: 'PDF, text, notes', key: '/doc', word: 'doc' }),
     { id: 'recording', group: 'Add', icon: 'ear', name: 'Recording to write out', who: `${roleIds.listen ? nameOf(roleIds.listen) : 'Wilco'} writes every word`, key: '/rec', word: 'rec' },
-    { id: 'draw', group: 'Do', icon: 'brush', name: 'Draw', who: `${drawsWith || 'Wilco'} paints what you describe`, key: 'Tab', word: 'draw' },
+    ...canHere.draw ? [] : [{ id: 'draw', group: 'Do', icon: 'brush', name: 'Draw', who: `${drawsWith || 'Wilco'} paints what you describe`, key: 'Tab', word: 'draw' }],
     ...toolRow('computer', { id: 'computer', group: 'Do', icon: 'monitor', name: 'Use this computer', who: 'Looks, asks before it acts', key: '/pc', word: 'pc' }),
     ...toolRow('browse', { id: 'browse', group: 'Do', icon: 'compass', name: 'Browse', who: toolsHere.browse?.who ? nameOf(toolsHere.browse.who) : 'Wilco', key: '/browse', word: 'browse' }),
     ...(toolsHere.code?.works ? [{ id: 'code', group: 'Do', icon: 'term', name: 'Code in a project', who: `${nameOf(toolsHere.code.who)} works in ${toolsHere.code.place ?? 'the project you open in the workshop'}`, key: '/code', word: 'code' }] : []),
-    { id: 'talk', group: 'Do', icon: 'wave', name: 'Talk out loud', who: 'Say it, hear the answer', key: 'Ctrl Space', word: 'talk' },
+    ...canHere.voice ? [] : [{ id: 'talk', group: 'Do', icon: 'wave', name: 'Talk out loud', who: 'Say it, hear the answer', key: 'Ctrl Space', word: 'talk' }],
   ],
   onToggle: on => {
     addBtn.setAttribute('aria-expanded', String(on));

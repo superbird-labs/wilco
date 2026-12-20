@@ -10,15 +10,28 @@ OURS=$DIR/wilco-bwrap
 [ -f "$SHIPPED" ] && [ -d "$DIR" ] || exit 0
 [ "$(cat "$R/proc/sys/kernel/apparmor_restrict_unprivileged_userns" 2>/dev/null)" = 1 ] || exit 0
 command -v apparmor_parser >/dev/null 2>&1 || exit 0
+# the sandbox as an ordinary user: root passes whatever AppArmor says, so it proves nothing
+probe() {
+  command -v bwrap >/dev/null 2>&1 || return 0
+  if command -v setpriv >/dev/null 2>&1; then
+    setpriv --reuid=65534 --regid=65534 --clear-groups bwrap --unshare-all --ro-bind / / true >/dev/null 2>&1
+  elif command -v runuser >/dev/null 2>&1; then
+    runuser -u nobody -- bwrap --unshare-all --ro-bind / / true >/dev/null 2>&1
+  fi
+}
+broken() {
+  echo "wilco: the Workshop sandbox does not start for an ordinary user ($1). Workshop jobs will fail until it does."
+}
 # someone else's bwrap profile (Ubuntu's own): a second one on the same path would clash
 for f in "$DIR"/*bwrap*; do
-  [ -e "$f" ] && [ "$f" != "$OURS" ] && exit 0
+  if [ -e "$f" ] && [ "$f" != "$OURS" ]; then
+    probe || broken "another AppArmor profile for bwrap exists, so wilco left it alone"
+    exit 0
+  fi
 done
 if cp "$SHIPPED" "$OURS" && apparmor_parser -r "$OURS"; then
-  # shortcut: this probe runs as root, which may pass where the owner's login would not
-  if command -v bwrap >/dev/null 2>&1 && ! bwrap --unshare-all --ro-bind / / true >/dev/null 2>&1; then
-    echo "wilco: the Workshop sandbox still does not start after loading $OURS (tried: apparmor_parser -r)."
-  fi
+  echo "wilco: loaded the AppArmor profile $OURS so the Workshop sandbox can start; add your own rules in $DIR/local/wilco-bwrap."
+  probe || broken "tried: apparmor_parser -r $OURS"
 else
   echo "wilco: could not load $OURS; the Workshop sandbox may not start."
 fi

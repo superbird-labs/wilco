@@ -5861,3 +5861,32 @@ test('row_works_after_the_download', async () => {
   assert.equal(await row.locator('.n span').innerText(), 'Qwen3.6');
   assert.equal(await row.locator('kbd').innerText(), '/browse');
 });
+
+test('what this computer cannot do is not shown, and asking for it says so in one line', async () => {
+  const can = { draw: 'Draw is not on Linux ARM yet.', voice: 'Read aloud and Talk are not on macOS yet.' };
+  const page = await open({ ...READY, pieces: [...words('Blue.'), { kind: 'Done' }], replies: { can } });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
+  for (const sel of ['#draw', '[data-job=draw]', '#mic', '#voice', '[data-job=talk]'])
+    assert.equal(await page.locator(sel).isVisible(), false, sel);
+  await page.fill('#q', 'a red kite over a field');
+  await page.keyboard.press('Alt+Enter');
+  assert.ok((await page.locator('.foot').innerText()).includes('Draw is not on Linux ARM yet.'));
+  assert.equal(await page.getAttribute('.card', 'data-mode'), 'ask');
+  // a typed draw is not drawn either
+  await page.fill('#q', 'draw a red kite');
+  await page.press('#q', 'Enter');
+  assert.ok((await page.locator('.foot').innerText()).includes('Draw is not on Linux ARM yet.'));
+  assert.equal((await calls(page, 'draw')).length, 0);
+  // an answer has no Read aloud
+  await page.fill('#q', 'What colour is the sky?');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.locator('.turn .aloud').isVisible(), false);
+});
+
+test('with no answer about this computer, everything shows as before', async () => {
+  const page = await open(READY);   // no `can` reply: invoke returns null
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
+  assert.equal(await page.locator('#draw').isVisible(), true);
+  assert.equal(await page.locator('#voice').isVisible(), true);
+});

@@ -1011,7 +1011,7 @@ pub fn attached_page(name: String, page: u32, state: State<Shared>) -> Result<St
 }
 
 /// A tool of the field and the "/" list: whether it works here, and who does it.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, PartialEq, Debug, Clone)]
 pub struct ToolState {
     pub id: String,
     pub works: bool,
@@ -1054,10 +1054,39 @@ pub async fn tools_available(app: AppHandle) -> Vec<ToolState> {
             model_for(&state, false),
             crate::workshop::last_project(),
         ));
+        apply_can(&mut v, &wilco_core::platform::can());
         v
     })
     .await
     .unwrap_or_default()
+}
+
+/// What this computer can do, as the platform's table says: the UI reads it once at start.
+#[tauri::command]
+pub fn can() -> wilco_core::platform::Can {
+    wilco_core::platform::can()
+}
+
+/// Turns off the tools this platform lacks, with its line. A row already off keeps its own why.
+/// Use this computer is off only when it has neither the private desk nor the person's screen.
+pub fn apply_can(v: &mut [ToolState], c: &wilco_core::platform::Can) {
+    for t in v.iter_mut().filter(|t| t.works) {
+        let line = match t.id.as_str() {
+            "computer" => c.private_desk.and(c.your_screen),
+            "browse" => c.browse,
+            "code" => c.code,
+            _ => None,
+        };
+        if let Some(why) = line {
+            *t = ToolState {
+                works: false,
+                who: None,
+                why: Some(why.into()),
+                fix: None,
+                ..t.clone()
+            };
+        }
+    }
 }
 
 fn code_tool(
@@ -2281,6 +2310,61 @@ mod tests {
             model_from(&aliases, &[], |_| None, false),
             Err((NO_HANDS, true))
         );
+    }
+
+    fn four_tools() -> Vec<ToolState> {
+        let mut v = tools_here(
+            Some("qwen".into()),
+            Ok("qwen".into()),
+            true,
+            true,
+            crate::browse::NO_BROWSER,
+        );
+        v.push(code_tool(None, Ok("qwen".into()), None));
+        v
+    }
+
+    #[test]
+    fn apply_can_on_linux_changes_nothing() {
+        use wilco_core::platform::{can_on, Arch, Os, Target};
+        let before = four_tools();
+        let mut v = before.clone();
+        apply_can(
+            &mut v,
+            &can_on(Target {
+                os: Os::Linux,
+                arch: Arch::X86_64,
+            }),
+        );
+        assert_eq!(v, before);
+    }
+
+    #[test]
+    fn apply_can_turns_off_what_the_platform_lacks() {
+        use wilco_core::platform::{can_on, Arch, Os, Target};
+        let mac = can_on(Target {
+            os: Os::Macos,
+            arch: Arch::Aarch64,
+        });
+        let before = four_tools();
+        let mut v = before.clone();
+        // a row already off keeps its own why
+        v[2].works = false;
+        v[2].why = Some(crate::browse::NO_BROWSER.into());
+        apply_can(&mut v, &mac);
+        let row = |id: &str| v.iter().find(|t| t.id == id).unwrap();
+        for (id, why) in [
+            ("computer", mac.your_screen.unwrap()),
+            ("browse", crate::browse::NO_BROWSER),
+            ("code", mac.code.unwrap()),
+        ] {
+            assert!(!row(id).works, "{id}");
+            assert_eq!(row(id).why.as_deref(), Some(why), "{id}");
+        }
+        assert_eq!(row("documents"), &before[0]);
+        let mut fresh = before.clone();
+        apply_can(&mut fresh, &mac);
+        assert_eq!(fresh[2].why.as_deref(), mac.browse);
     }
 
     #[test]

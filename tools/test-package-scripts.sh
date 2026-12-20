@@ -22,6 +22,8 @@ machine() {
     1) printf '#!/bin/sh\nexit 0\n' > "$M/bin/bwrap" ;;
     0) printf '#!/bin/sh\nexit 1\n' > "$M/bin/bwrap" ;;
   esac
+  # stands in for setpriv: drops its options and runs bwrap
+  printf '#!/bin/sh\nwhile [ "$1" != bwrap ]; do shift; done\nexec "$@"\n' > "$M/bin/setpriv"
   chmod +x "$M"/bin/* 2>/dev/null || true
   LOG=$M/parser.log
 }
@@ -31,7 +33,7 @@ machine 1 1 1
 out=$(run "$POST" configure); rc=$?
 check "postinst loads the profile when Ubuntu restricts userns" "cmp -s $M/etc/apparmor.d/wilco-bwrap $PROFILE && grep -q '^-r .*wilco-bwrap' $LOG"
 check "postinst exits 0" "[ $rc = 0 ]"
-check "a working sandbox prints nothing" "[ -z \"$out\" ]"
+check "a working sandbox prints one line, the install note" "[ \$(echo \"$out\" | wc -l) = 1 ] && echo \"$out\" | grep -q 'local/wilco-bwrap'"
 
 machine 0 1 1; run "$POST" configure >/dev/null
 check "no profile when userns is not restricted" "[ ! -e $M/etc/apparmor.d/wilco-bwrap ]"
@@ -52,7 +54,13 @@ machine 1 1 1; rm -r "$M/etc/apparmor.d"; run "$POST" configure >/dev/null; rc=$
 check "no /etc/apparmor.d: installs cleanly" "[ $rc = 0 ]"
 
 machine 1 1 0; out=$(run "$POST" configure); rc=$?
-check "a sandbox that still fails prints one line and exits 0" "[ $rc = 0 ] && [ \$(echo \"$out\" | wc -l) = 1 ] && echo \"$out\" | grep -q 'sandbox'"
+check "a sandbox that still fails says so and exits 0" "[ $rc = 0 ] && echo \"$out\" | grep -q 'does not start for an ordinary user'"
+
+machine 1 1 0; : > "$M/etc/apparmor.d/bwrap-userns-restrict"; out=$(run "$POST" configure); rc=$?
+check "another profile that leaves the sandbox broken is named, exit 0" "[ $rc = 0 ] && [ ! -e $M/etc/apparmor.d/wilco-bwrap ] && echo \"$out\" | grep -q 'left it alone'"
+
+machine 1 1 1; : > "$M/etc/apparmor.d/bwrap-userns-restrict"; out=$(run "$POST" configure)
+check "another profile with a working sandbox prints nothing" "[ -z \"$out\" ]"
 
 machine 1 1 1; run "$POST" abort-upgrade >/dev/null
 check "postinst does nothing but on configure" "[ ! -e $M/etc/apparmor.d/wilco-bwrap ]"
