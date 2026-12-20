@@ -42,16 +42,11 @@ pub fn folder(downloads: &Path, date: &str, job: &str) -> PathBuf {
 
 /// Today, local time, as `2026-12-19`: the date in a job's downloads folder.
 pub fn today() -> String {
-    // SAFETY: time and localtime_r only fill what they are given
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    format!(
-        "{}-{:02}-{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday
-    )
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let t = crate::platform::fs::local_time(now);
+    format!("{}-{:02}-{:02}", t.year, t.month, t.day)
 }
 
 /// The person's Downloads folder, where saved downloads go (under `Wilco/`).
@@ -322,6 +317,15 @@ mod tests {
     use serde_json::Value;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn today_is_a_date_on_the_persons_clock() {
+        let d = today();
+        let b = d.as_bytes();
+        assert_eq!(b.len(), 10, "{d}");
+        assert!(b[4] == b'-' && b[7] == b'-', "{d}");
+        assert!(d.starts_with("20"), "{d}");
+    }
 
     #[test]
     fn names_are_cleaned() {

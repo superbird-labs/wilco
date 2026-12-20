@@ -10,6 +10,10 @@ that leaves the group with setsid and names the profile, as Chromium's crashpad 
 --fake-log=<file>: gets each call's method, one a line, as it comes.
 --fake-cookie=<value>: Storage.getCookies answers with one cookie for linia.test holding it.
 --fake-refuse=<method>: that method is answered with an error.
+--fake-close-takes=<secs>: on Browser.close, writes "<profile>/Default/Cookies" that long after
+answering, then ends, as Chromium finishes writing a profile.
+--fake-lock: leaves "<profile>/SingletonLock" and "<profile>/lockfile" behind, as a killed
+Chromium does.
 """
 import json, os, sys, time
 
@@ -40,6 +44,9 @@ if opt("--fake-env"):
         json.dump(dict(os.environ), f)
 if "--fake-profile" in sys.argv:
     open(os.path.join(profile, "Local State"), "w").write("{}")
+if "--fake-lock" in sys.argv:
+    for name in ["SingletonLock", "lockfile"]:
+        open(os.path.join(profile, name), "w").write(str(os.getpid()))
 
 buf = b""
 while True:
@@ -59,6 +66,9 @@ while True:
             os.write(4, json.dumps({"id": m["id"], "result": {"product": "Fake/1"}}).encode() + b"\0")
         elif m["method"] == "Browser.close":
             os.write(4, json.dumps({"id": m["id"], "result": {}}).encode() + b"\0")
+            if opt("--fake-close-takes"):
+                time.sleep(float(opt("--fake-close-takes")))
+                open(os.path.join(profile, "Default", "Cookies"), "w").write("kept")
             sys.exit(0)
         elif m["method"] == opt("--fake-refuse"):
             err = {"code": -32000, "message": "Refused by the stand-in"}

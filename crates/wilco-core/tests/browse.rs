@@ -127,6 +127,8 @@ fn close_ends_the_whole_group_and_removes_the_profile() {
     .unwrap();
     assert_eq!(b.version, "Fake/1");
     let profile = b.profile.clone();
+    // by its real path, as sweep looks for it (a Mac's temp folder is under /var -> /private/var)
+    assert_eq!(profile, profile.canonicalize().unwrap());
     assert!(profile.join("Local State").exists());
     // written before the browser started: no network prediction, no search engine
     let prefs: Value = serde_json::from_str(
@@ -166,6 +168,31 @@ fn close_ends_the_whole_group_and_removes_the_profile() {
         "the browser, its child and the one that left the group are gone"
     );
     assert_eq!(naming(&profile), Vec::<String>::new());
+    assert!(!profile.exists());
+}
+
+#[test]
+fn a_hand_off_lets_the_browser_finish_writing_and_leaves_the_profile_unlocked() {
+    let t = tempfile::tempdir().unwrap();
+    let opts = ["--fake-profile", "--fake-close-takes=4", "--fake-lock"];
+    let proxy = NO_PROXY.parse().unwrap();
+    let b = launch::launch(fake(t.path(), &opts), t.path(), proxy).unwrap();
+    let p = pids(t.path());
+    let profile = b.hand_off();
+    assert!(all_gone(&p), "the old browser is gone");
+    assert_eq!(
+        std::fs::read_to_string(profile.join("Default/Cookies")).unwrap(),
+        "kept",
+        "its close was let finish, never cut short"
+    );
+    for lock in ["SingletonLock", "lockfile"] {
+        assert!(!profile.join(lock).exists(), "{lock} is left for no one");
+    }
+    assert!(profile.join("Local State").exists(), "the profile is kept");
+    // and the next browser opens on it
+    let again = launch::relaunch(fake(t.path(), &[]), profile.clone(), proxy, true).unwrap();
+    assert_eq!(again.profile, profile);
+    again.close();
     assert!(!profile.exists());
 }
 

@@ -147,11 +147,12 @@ fn refusal(said: &str) -> String {
 
 // arguments as the OS gives them, so a file name that is not UTF-8 reaches ffmpeg as it is
 fn ffmpeg(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Result<std::process::Output, String> {
-    crate::platform::process::command("ffmpeg")
-        .args(["-nostdin", "-hide_banner"])
-        .args(args.iter().map(|a| a.as_ref()))
-        .output()
-        .map_err(|_| "Listening needs ffmpeg. Install it and try again.".to_string())
+    crate::platform::process::output(
+        crate::platform::process::command("ffmpeg")
+            .args(["-nostdin", "-hide_banner"])
+            .args(args.iter().map(|a| a.as_ref())),
+    )
+    .map_err(|_| "Listening needs ffmpeg. Install it and try again.".to_string())
 }
 
 /// Whether an address answers on `port` with this key and knows the name `listen`.

@@ -14,6 +14,30 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// Held while Wilco starts a process. On Windows a child inherits every handle marked
+/// inheritable at that moment: the browser marks its pipe ends so only while holding this, and
+/// Wilco's other starts take it, so none of them inherits the browser's pipe.
+pub fn starting() -> std::sync::MutexGuard<'static, ()> {
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    STARTING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `cmd.spawn()`, holding [`starting`].
+pub fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
+    let _starting = starting();
+    cmd.spawn()
+}
+
+/// `cmd.output()`, holding [`starting`] only while it starts: nothing read in, its output and
+/// errors read back.
+pub fn output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn(cmd)?.wait_with_output()
+}
+
 /// Process `pid` is running (or is a process we may not look at, on Linux).
 pub fn alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
@@ -60,7 +84,7 @@ pub fn spawn_tied(cmd: &mut Command) -> std::io::Result<Child> {
     // the job `job::tie_children_to_us` put Wilco in ties it
     #[cfg(windows)]
     {
-        cmd.spawn()
+        spawn(cmd)
     }
 }
 

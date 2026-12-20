@@ -79,23 +79,28 @@ impl Slot {
         self.taken.store(true, Ordering::SeqCst);
     }
 
-    /// The person takes the browser: every call says so until `give_back`.
-    pub fn take_over(&self) {
+    /// The person takes the browser: every call says so until `give_back`. Off Linux this shows
+    /// the crew's headless browser, which can fail.
+    pub fn take_over(&self) -> Result<(), String> {
         // the person's own: it lasts until they give it back
         self.paused.store(false, Ordering::SeqCst);
         self.taken.store(true, Ordering::SeqCst);
-        if let Some(c) = self.crew.lock().unwrap().as_mut() {
-            c.take_over();
-            c.touch();
+        match self.crew.lock().unwrap().as_mut() {
+            Some(c) => {
+                c.touch();
+                c.take_over()
+            }
+            None => Ok(()),
         }
     }
 
     /// The person gives the browser back; the model's next answer starts with
     /// `crew::GIVEN_BACK`.
-    pub fn give_back(&self) {
+    pub fn give_back(&self) -> Result<(), String> {
         let paused = self.taken.load(Ordering::SeqCst);
+        let mut done = Ok(());
         if let Some(c) = self.crew.lock().unwrap().as_mut() {
-            c.give_back();
+            done = c.give_back();
             if paused {
                 c.resumed();
             }
@@ -104,5 +109,6 @@ impl Slot {
         }
         self.paused.store(false, Ordering::SeqCst);
         self.taken.store(false, Ordering::SeqCst);
+        done
     }
 }

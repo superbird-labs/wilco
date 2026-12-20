@@ -769,6 +769,33 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_logins_folder_that_is_a_junction_is_refused() {
+        let t = private();
+        let (real, dir) = (t.path().join("elsewhere"), t.path().join("logins"));
+        std::fs::create_dir(&real).unwrap();
+        let made = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&dir)
+            .arg(&real)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let l = open(dir.clone(), Box::new(Memory::default()));
+        assert_eq!(
+            l.save("A", "linia.test", &signed_in()).unwrap_err(),
+            NOT_PRIVATE
+        );
+        assert_eq!(
+            std::fs::read_dir(&real).unwrap().count(),
+            0,
+            "nothing written through it"
+        );
+    }
+
     #[test]
     fn rows_round_trip_with_defaults() {
         let t = private();

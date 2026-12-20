@@ -255,8 +255,14 @@ pub(crate) fn crew_for_job(
     let bin = browser();
     let (pick, line) = picked(&state.browse);
     crew_with(&state.browse, task, pick, |sites, home| {
-        let (cmd, runtime) = on_place(place, &bin.ok_or(NO_BROWSER)?)?;
-        open_crew(cmd, &runtime, sites, home)
+        let bin = bin.ok_or(NO_BROWSER)?;
+        let (cmd, runtime) = on_place(place, &bin)?;
+        #[allow(unused_mut)]
+        let mut crew = open_crew(cmd, &runtime, sites, home)?;
+        // headless off Linux: a take over reopens it where the person sees it
+        #[cfg(not(target_os = "linux"))]
+        crew.reopens_with(Box::new(move || std::process::Command::new(&bin)));
+        Ok(crew)
     })?;
     Ok(line)
 }
@@ -426,7 +432,8 @@ fn crew_with(
     *slot.seen.lock().unwrap() = None;
     *slot.saved.lock().unwrap() = None;
     if slot.paused.load(Ordering::SeqCst) {
-        slot.give_back();
+        // a page's pause shows nothing: only a person's take over reopens a browser
+        let _ = slot.give_back();
     }
     // the job's first line names its downloads folder
     let title = task.lines().next().unwrap_or_default().trim();
@@ -1032,12 +1039,12 @@ pub async fn browse_view(app: AppHandle) -> Result<BrowseView, String> {
 
 #[tauri::command]
 pub async fn browse_take_over(app: AppHandle) -> Result<(), String> {
-    blocking(app, |s| s.browse.take_over()).await
+    blocking(app, |s| s.browse.take_over()).await?
 }
 
 #[tauri::command]
 pub async fn browse_give_back(app: AppHandle) -> Result<(), String> {
-    blocking(app, |s| s.browse.give_back()).await
+    blocking(app, |s| s.browse.give_back()).await?
 }
 
 /// The person's switch: remembered, and the running job sees it at its next step.
@@ -1068,7 +1075,8 @@ pub async fn browse_dialog(
 /// The job goes on after the person answered the dialog, unless they had taken over themselves.
 fn after_dialog(slot: &Slot) {
     if slot.paused.load(Ordering::SeqCst) {
-        slot.give_back();
+        // a page's pause shows nothing: only a person's take over reopens a browser
+        let _ = slot.give_back();
     }
 }
 
@@ -1302,11 +1310,11 @@ pub(crate) mod tests {
         *slot.crew.lock().unwrap() = Some(fake_crew(rt.path()));
         let short = Duration::from_millis(100);
         std::thread::sleep(short * 2);
-        slot.take_over();
+        slot.take_over().unwrap();
         assert!(!close_if_idle(&state, Duration::ZERO));
         std::thread::sleep(short * 2);
         // given back: the ten minutes start from then
-        slot.give_back();
+        slot.give_back().unwrap();
         assert!(!close_if_idle(&state, short));
         std::thread::sleep(short * 2);
         assert!(close_if_idle(&state, short));
@@ -1339,7 +1347,7 @@ pub(crate) mod tests {
     fn a_browser_that_will_not_open_leaves_none() {
         let slot = Slot::default();
         // pressed with no browser open: the next browser still starts with the crew driving
-        slot.take_over();
+        slot.take_over().unwrap();
         let rt = tempfile::tempdir().unwrap();
         crew_with(&slot, "", None, |s, h| Ok(fake_crew_on(rt.path(), s, h))).unwrap();
         assert!(!slot.taken.load(Ordering::SeqCst));
@@ -1366,16 +1374,16 @@ pub(crate) mod tests {
             (Mode::Everything, false, false)
         );
         assert!(v.dialog.is_none() && v.held.is_none() && v.picture.is_none());
-        state.browse.take_over();
+        state.browse.take_over().unwrap();
         let v = view(&state);
         assert!(v.taken && !v.paused, "the person has it");
-        state.browse.give_back();
+        state.browse.give_back().unwrap();
         assert!(!view(&state).taken);
         // the page paused it: the tray offers Take over, which lets the person's clicks go unasked
         state.browse.pause();
         let v = view(&state);
         assert!(v.taken && v.paused);
-        state.browse.give_back();
+        state.browse.give_back().unwrap();
         close(&state.browse);
         let v = view(&state);
         assert!(v.address.is_none() && v.browser.is_none());
@@ -1395,8 +1403,8 @@ pub(crate) mod tests {
         });
         std::thread::sleep(Duration::from_millis(200));
         let t0 = std::time::Instant::now();
-        slot.take_over();
-        slot.give_back();
+        slot.take_over().unwrap();
+        slot.give_back().unwrap();
         close(&slot);
         assert!(
             t0.elapsed() < Duration::from_millis(300),
@@ -1467,7 +1475,7 @@ pub(crate) mod tests {
             slot.saved.lock().unwrap().is_none(),
             "no file from before this job to read"
         );
-        slot.take_over();
+        slot.take_over().unwrap();
         crew_with(&slot, "", None, |_, _| panic!("open already")).unwrap();
         assert!(slot.taken.load(Ordering::SeqCst), "the person still has it");
         close(&slot);
@@ -1479,7 +1487,7 @@ pub(crate) mod tests {
         slot.pause();
         after_dialog(&slot);
         assert!(!slot.taken.load(Ordering::SeqCst));
-        slot.take_over();
+        slot.take_over().unwrap();
         after_dialog(&slot);
         assert!(
             slot.taken.load(Ordering::SeqCst),

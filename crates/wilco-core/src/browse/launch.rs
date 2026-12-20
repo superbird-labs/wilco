@@ -215,6 +215,8 @@ pub struct Launched {
     /// The browser and everything it starts, ended together on close (Windows has no groups).
     #[cfg(windows)]
     job: Option<crate::platform::job::Job>,
+    /// The profile outlives this browser: another opens it next (a hand-off).
+    keep: bool,
 }
 
 #[cfg(unix)]
@@ -275,17 +277,34 @@ fn log_file(path: &Path) -> std::io::Result<File> {
 /// Starts `cmd` (the browser, already pointed at the desk) with a fresh profile in `runtime`,
 /// the pipe on fds 3/4 and only our flags after its own, and checks it used that profile.
 pub fn launch(cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Launched, String> {
-    launch_as(cmd, runtime, proxy, false)
+    launch_as(cmd, runtime, None, proxy, false)
 }
 
 /// [`launch`] in a window the person sees: off Linux, only for signing in.
 pub fn launch_shown(cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Launched, String> {
-    launch_as(cmd, runtime, proxy, true)
+    launch_as(cmd, runtime, None, proxy, true)
+}
+
+/// A browser on `profile`, which a browser [`Launched::hand_off`] left: shown for the person, or
+/// headless again. A failure deletes the profile, as closing would.
+pub fn relaunch(
+    cmd: Command,
+    profile: PathBuf,
+    proxy: SocketAddr,
+    shown: bool,
+) -> Result<Launched, String> {
+    let runtime = profile.parent().unwrap_or(Path::new("")).to_path_buf();
+    let opened = launch_as(cmd, &runtime, Some(profile.clone()), proxy, shown);
+    if opened.is_err() {
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+    opened
 }
 
 fn launch_as(
     mut cmd: Command,
     runtime: &Path,
+    reuse: Option<PathBuf>,
     proxy: SocketAddr,
     shown: bool,
 ) -> Result<Launched, String> {
@@ -294,15 +313,27 @@ fn launch_as(
         "The browser did not start. Its log is in {}.",
         log_path.display()
     );
-    let profile = runtime.join(format!("browse-{}", random_name()));
-    let private = crate::platform::fs::private_dir;
+    // the folder's real path: `sweep` finds leftovers by it (a Mac's /var is /private/var)
+    #[cfg(unix)]
+    let runtime = &runtime
+        .canonicalize()
+        .unwrap_or_else(|_| runtime.to_path_buf());
+    let fresh = reuse.is_none();
+    let profile = reuse.unwrap_or_else(|| runtime.join(format!("browse-{}", random_name())));
+    // a reused profile's folders are there already
+    let private = |d: &Path| match fresh {
+        true => crate::platform::fs::private_dir(d),
+        false => Ok(()),
+    };
     private(&profile).map_err(|e| format!("Could not make the crew's browser profile: {e}"))?;
     let started = Instant::now();
     let spawned = (|| {
         // no guessing the next page, no search engine: the browser opens no connection unasked
         let default = profile.join("Default");
         private(&default)?;
-        std::fs::write(default.join("Preferences"), PREFERENCES)?;
+        if fresh {
+            std::fs::write(default.join("Preferences"), PREFERENCES)?;
+        }
         let kept: Vec<_> = PASSES
             .iter()
             .filter_map(|&k| {
@@ -334,12 +365,16 @@ fn launch_as(
                 .env("TMP", profile.join("cache"));
         }
         // its own HOME and XDG folders: no wrapper reads the person's *-flags.conf, NSS never
-        // opens the real ~/.pki
+        // opens the real ~/.pki; on Windows its own user folders, for Edge and Brave
         for (var, dir) in [
             ("HOME", "home"),
             ("XDG_CONFIG_HOME", "config"),
             ("XDG_CACHE_HOME", "cache"),
             ("XDG_DATA_HOME", "data"),
+            #[cfg(windows)]
+            ("USERPROFILE", "home"),
+            #[cfg(windows)]
+            ("LOCALAPPDATA", "data"),
         ] {
             let dir = profile.join(dir);
             private(&dir)?;
@@ -364,6 +399,7 @@ fn launch_as(
         child: Some(child),
         #[cfg(windows)]
         job: Some(_job),
+        keep: false,
     };
     match b.cdp.send("Browser.getVersion", json!({}), None, START) {
         Ok(v) => b.version = v["product"].as_str().unwrap_or_default().to_string(),
@@ -419,9 +455,9 @@ fn spawn(
     use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
     let (to_browser_r, to_browser_w) = std::io::pipe()?;
     let (from_browser_r, from_browser_w) = std::io::pipe()?;
-    // only the browser's ends are inherited; ours stay as std made them, not inheritable
-    // shortcut: a process another thread spawns while these are inheritable inherits them too;
-    // use PROC_THREAD_ATTRIBUTE_HANDLE_LIST if a stray end ever keeps a browser's pipe open
+    // only the browser's ends are inherited; ours stay as std made them, not inheritable. Held
+    // until they are closed here, so no other start of Wilco's inherits them meanwhile.
+    let starting = crate::platform::process::starting();
     for h in [to_browser_r.as_raw_handle(), from_browser_w.as_raw_handle()] {
         // SAFETY: a handle this function owns
         unsafe { SetHandleInformation(HANDLE(h), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
@@ -447,6 +483,7 @@ fn spawn(
         return Err(e);
     }
     drop((to_browser_r, from_browser_w));
+    drop(starting);
     Ok((
         child,
         File::from(OwnedHandle::from(from_browser_r)),
@@ -627,6 +664,12 @@ impl Launched {
         drop(self);
     }
 
+    /// Closes the browser as `close` does but keeps its profile, for [`relaunch`].
+    pub fn hand_off(mut self) -> PathBuf {
+        self.keep = true;
+        self.profile.clone()
+    }
+
     fn shut(&mut self) {
         let Some(mut child) = self.child.take() else {
             return;
@@ -636,9 +679,10 @@ impl Launched {
             .send("Browser.close", json!({}), None, Duration::from_secs(3));
         #[cfg(unix)]
         self.end_group(&mut child);
+        // Windows lets go of the profile's files a moment after the processes end
         #[cfg(windows)]
         {
-            let end = Instant::now() + Duration::from_secs(3);
+            let end = Instant::now() + self.grace();
             while child.try_wait().is_ok_and(|s| s.is_none()) && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -649,14 +693,41 @@ impl Launched {
             let _ = child.wait();
             // the files of processes just ended are let go a moment later
             let end = Instant::now() + Duration::from_secs(2);
-            while std::fs::remove_dir_all(&self.profile).is_err()
+            while !self.keep
+                && std::fs::remove_dir_all(&self.profile).is_err()
                 && self.profile.exists()
                 && Instant::now() < end
             {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-        let _ = std::fs::remove_dir_all(&self.profile);
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.profile);
+            return;
+        }
+        // the browser that held the profile is gone: its lock is left for no one, and the next
+        // browser must not take the profile for one still in use
+        for lock in [
+            "SingletonLock",
+            "SingletonSocket",
+            "SingletonCookie",
+            "lockfile",
+        ] {
+            let lock = self.profile.join(lock);
+            let end = Instant::now() + Duration::from_secs(2);
+            while std::fs::remove_file(&lock).is_err()
+                && lock.symlink_metadata().is_ok()
+                && Instant::now() < end
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    /// How long a closing browser is given to end by itself: longer when its profile is kept,
+    /// so it finishes writing cookies and sessions for the next browser.
+    fn grace(&self) -> Duration {
+        Duration::from_secs(if self.keep { 10 } else { 3 })
     }
 
     /// The main process and its whole group, then what left the group naming the profile.
@@ -677,7 +748,7 @@ impl Launched {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        gone_within(child, Duration::from_secs(3), false);
+        gone_within(child, self.grace(), false);
         // renderers, zygotes and crashpad stay behind a closed browser: the group goes too
         if group_alive(pgid) {
             // SAFETY: pgid is the group the browser was started in
@@ -842,7 +913,9 @@ mod tests {
     #[test]
     fn stale_profiles_and_what_still_names_them_go_at_start() {
         let t = tempfile::tempdir().unwrap();
-        let (crew, sign) = (t.path().join("browse-ab12"), t.path().join("browse-cd34"));
+        // launch gives a browser its folder's real path
+        let real = t.path().canonicalize().unwrap();
+        let (crew, sign) = (real.join("browse-ab12"), real.join("browse-cd34"));
         for p in [&crew, &sign] {
             std::fs::create_dir(p).unwrap();
             std::fs::write(p.join("Local State"), "{}").unwrap();

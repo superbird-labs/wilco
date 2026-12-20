@@ -1035,14 +1035,11 @@ pub fn parse_gpu_memory(csv: &str) -> Option<(u64, u64)> {
 pub fn machine_memory() -> MachineMemory {
     let (ram_total, avail) =
         parse_meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
-    let gpu = crate::platform::process::command("nvidia-smi")
-        .args([
+    let gpu =
+        crate::platform::process::output(crate::platform::process::command("nvidia-smi").args([
             "--query-gpu=memory.used,memory.total",
             "--format=csv,noheader,nounits",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
+        ]))
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| parse_gpu_memory(&String::from_utf8_lossy(&o.stdout)));

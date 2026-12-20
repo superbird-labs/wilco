@@ -339,10 +339,10 @@ impl Server {
         // one folder per process: `wilco draw` beside the app never touches the app's key
         let dir = &run.join(format!("draw-{}", std::process::id()));
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let devices = crate::platform::process::command(bin)
-            .arg("--list-devices")
-            .output()
-            .map_err(|e| e.to_string())?;
+        let devices = crate::platform::process::output(
+            crate::platform::process::command(bin).arg("--list-devices"),
+        )
+        .map_err(|e| e.to_string())?;
         let backend = pick_backend(&String::from_utf8_lossy(&devices.stdout));
         let key = crate::gateway::new_key();
         let key_file = dir.join("draw.key");

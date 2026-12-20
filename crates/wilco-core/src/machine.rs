@@ -218,10 +218,8 @@ pub fn class_for(cards: &[Card], total_ram: u64) -> MachineClass {
 }
 
 pub(crate) fn run(cmd: &str, args: &[&str]) -> Option<String> {
-    let out = crate::platform::process::command(cmd)
-        .args(args)
-        .output()
-        .ok()?;
+    let out =
+        crate::platform::process::output(crate::platform::process::command(cmd).args(args)).ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
