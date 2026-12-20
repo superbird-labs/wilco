@@ -1811,10 +1811,14 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     fn ran_checked(sb: &Sandbox, command: &str, must_pass: bool) -> (Option<i32>, String) {
+        // a unit of its own: tests run side by side, and the end of one run kills its unit's
+        // process group, which with a shared name was another test's still-running command
+        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = RUNS.fetch_add(1, Ordering::SeqCst);
         let mut log = Vec::new();
         let r = run(
             sb,
-            "wilco-shop-test-0",
+            &format!("wilco-shop-test-{n}"),
             &sb.root,
             command,
             &Deadline::in_(Duration::from_secs(30)),
@@ -1834,7 +1838,7 @@ mod tests {
         let failed = r.signal.is_some() || (must_pass && r.exit != Some(0));
         let why = match failed {
             true => {
-                let n = r.signal;
+                let sig = r.signal;
                 let reason = crash_reason();
                 let trace = tempfile::NamedTempFile::new().unwrap();
                 let rule = format!(
@@ -1844,7 +1848,7 @@ mod tests {
                 PROFILE_TAIL.with(|t| *t.borrow_mut() = rule);
                 let again = run(
                     sb,
-                    "wilco-shop-test-trace",
+                    &format!("wilco-shop-test-{n}-trace"),
                     &sb.root,
                     command,
                     &Deadline::in_(Duration::from_secs(30)),
@@ -1860,7 +1864,7 @@ mod tests {
                     .take(40)
                     .collect();
                 format!(
-                    "{why} (signal {n:?}{reason}; traced run: {:?}; trace: {needed:?}; denied: {:?})",
+                    "{why} (signal {sig:?}{reason}; traced run: {:?}; trace: {needed:?}; denied: {:?})",
                     again.map(|r| (r.exit, r.signal, r.head)),
                     denials()
                 )
