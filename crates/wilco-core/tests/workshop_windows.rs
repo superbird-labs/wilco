@@ -98,3 +98,34 @@ fn stop_ends_a_long_command() {
         began.elapsed()
     );
 }
+
+/// The real data folder has spaces and, for many, letters past ASCII: a command runs from one
+/// like it, in a project named the same way.
+#[test]
+fn a_command_runs_with_wilcos_data_in_a_folder_with_spaces_and_accents() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("My Projects").join("linia é");
+    fs::create_dir_all(&root).unwrap();
+    let sb = Sandbox {
+        root: wilco_core::platform::fs::canonical(&root).unwrap(),
+        real_home: dir.path().join("home"),
+        data: dir
+            .path()
+            .join("Application Support")
+            .join("wilco é")
+            .join("workshop")
+            .join("linia"),
+        net: false,
+    };
+    let (ran, shown) = run(
+        &sb,
+        "echo hi > made.txt; cat made.txt",
+        &AtomicBool::new(false),
+    );
+    assert_eq!(ran.exit, Some(0), "{shown}");
+    assert_eq!(shown.trim(), "hi");
+    assert_eq!(
+        fs::read_to_string(sb.root.join("made.txt")).unwrap().trim(),
+        "hi"
+    );
+}

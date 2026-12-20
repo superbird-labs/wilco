@@ -75,3 +75,31 @@ fn tauri_reads_each_platform_bundle() {
         serde_json::from_value::<tauri_utils::config::BundleConfig>(b).unwrap();
     }
 }
+
+/// Only the job that adds the installers to a tag's release may write to the repository; the
+/// jobs that build them read only.
+#[test]
+fn only_the_release_job_may_write() {
+    let w = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/workflows/installers.yml"
+    ))
+    .unwrap()
+    .replace("\r\n", "\n");
+    // a job's lines: from "  name:" to the next line indented by two spaces only
+    let job = |name: &str| -> String {
+        let mut lines = w.lines().skip_while(|l| *l != format!("  {name}:"));
+        let head = lines.next().unwrap_or_else(|| panic!("no job {name}"));
+        let body = lines.take_while(|l| !(l.starts_with("  ") && !l.starts_with("   ")));
+        std::iter::once(head)
+            .chain(body)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(!w[..w.find("\njobs:\n").unwrap()].contains("contents: write"));
+    assert!(!job("package").contains("contents: write"));
+    assert!(!job("package").contains("gh release"));
+    let release = job("release");
+    assert!(release.contains("contents: write"), "{release}");
+    assert!(release.contains("gh release upload"), "{release}");
+}

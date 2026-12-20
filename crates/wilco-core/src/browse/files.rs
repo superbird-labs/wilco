@@ -137,6 +137,7 @@ pub fn place(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
         if let Ok(d) = fs::File::open(dir) {
             let _ = d.sync_all();
         }
+        mark_from_web(&path);
         // the part sits in the job's private folder, which goes when the job ends
         let _ = fs::remove_file(from);
         return Ok(path);
@@ -145,6 +146,70 @@ pub fn place(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
         io::ErrorKind::AlreadyExists,
         "That folder already has 1,000 files of this name.",
     ))
+}
+
+/// Marks `path` as come from the web, as a browser marks its downloads: Gatekeeper (macOS) or
+/// SmartScreen (Windows) then checks an app or program before it first opens. Best effort: a
+/// disk that keeps no such mark (FAT, exFAT) still gets the file.
+fn mark_from_web(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        // flags;time;agent;event: 0083 is "downloaded, check before opening", as Safari writes
+        let mark = format!("0083;{secs:08x};Wilco;");
+        let Ok(p) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return;
+        };
+        // SAFETY: both strings are NUL-terminated and mark outlives the call
+        unsafe {
+            mac_xattr::setxattr(
+                p.as_ptr(),
+                c"com.apple.quarantine".as_ptr(),
+                mark.as_ptr().cast(),
+                mark.len(),
+                0,
+                mac_xattr::XATTR_NOFOLLOW,
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut zone = path.as_os_str().to_owned();
+        zone.push(":Zone.Identifier");
+        let _ = fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(target_os = "linux")]
+    let _ = path;
+}
+
+/// macOS's xattr calls, declared as Apple's headers give them (they take a position and
+/// options Linux's do not).
+#[cfg(target_os = "macos")]
+mod mac_xattr {
+    use std::ffi::{c_char, c_int, c_void};
+    pub const XATTR_NOFOLLOW: c_int = 0x0001;
+    extern "C" {
+        pub fn setxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *const c_void,
+            size: usize,
+            position: u32,
+            options: c_int,
+        ) -> c_int;
+        #[cfg(test)]
+        pub fn getxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *mut c_void,
+            size: usize,
+            position: u32,
+            options: c_int,
+        ) -> isize;
+    }
 }
 
 const FILE: &str = "Over 200 MB, so Wilco cancelled it.";
@@ -357,6 +422,53 @@ mod tests {
         ] {
             assert_eq!(clean(&clean(n)), clean(n));
         }
+    }
+
+    /// macOS: what Wilco places carries the mark a browser's download does, so Gatekeeper
+    /// checks an app or a program from the web before it first opens.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_placed_download_is_quarantined() {
+        let t = tempfile::tempdir().unwrap();
+        let part = t.path().join("part");
+        fs::write(&part, "x").unwrap();
+        let placed = place(&part, &t.path().join("out"), "setup.dmg").unwrap();
+        let path = std::ffi::CString::new(placed.as_os_str().as_encoded_bytes()).unwrap();
+        let mut buf = [0u8; 256];
+        // SAFETY: reads at most buf's length into buf
+        let n = unsafe {
+            mac_xattr::getxattr(
+                path.as_ptr(),
+                c"com.apple.quarantine".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                0,
+            )
+        };
+        assert!(n > 0, "no quarantine mark: {}", io::Error::last_os_error());
+        let mark = String::from_utf8_lossy(&buf[..n as usize]).into_owned();
+        assert!(
+            mark.starts_with("0083;") && mark.contains(";Wilco;"),
+            "{mark}"
+        );
+    }
+
+    /// Windows: what Wilco places carries the Internet zone a browser's download does, so
+    /// SmartScreen checks a program from the web before it first runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_placed_download_is_marked_from_the_internet() {
+        let t = tempfile::tempdir().unwrap();
+        let part = t.path().join("part");
+        fs::write(&part, "x").unwrap();
+        let placed = place(&part, &t.path().join("out"), "setup.exe").unwrap();
+        let mut zone = placed.into_os_string();
+        zone.push(":Zone.Identifier");
+        assert_eq!(
+            fs::read_to_string(&zone).unwrap(),
+            "[ZoneTransfer]\r\nZoneId=3\r\n"
+        );
     }
 
     #[test]

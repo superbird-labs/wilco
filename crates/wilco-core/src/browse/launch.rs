@@ -493,6 +493,9 @@ fn spawn(mut cmd: Command, flags: Vec<String>, log: File) -> std::io::Result<(Ch
             Ok(())
         });
     }
+    // no PDEATHSIG on a Mac: a watcher in its group ends it if Wilco is killed outright
+    #[cfg(target_os = "macos")]
+    crate::platform::process::watch_us(&mut cmd);
     cmd.args(flags)
         .process_group(0)
         .stdin(Stdio::null())
@@ -835,6 +838,108 @@ impl Drop for Launched {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The stand-in browser of tests/fixtures, with its profile and `opts`.
+    fn stand_in(opts: &[String]) -> Command {
+        let mut c = Command::new(real_python());
+        c.args([
+            "-I",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/browse/fake-browser.py"
+            ),
+            "--fake-profile",
+        ])
+        .args(opts);
+        c
+    }
+
+    /// The real data folder has spaces and, for many, letters past ASCII (a Mac's is always
+    /// ~/Library/Application Support/wilco): the browser starts from one like it.
+    #[test]
+    fn the_browser_starts_from_a_data_folder_with_spaces_and_accents() {
+        let t = tempfile::tempdir().unwrap();
+        let runtime = t.path().join("Application Support").join("wilco é");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let b = launch(stand_in(&[]), &runtime, "127.0.0.1:9".parse().unwrap()).unwrap();
+        assert_eq!(b.version, "Fake/1");
+        assert!(
+            b.profile.starts_with(runtime.canonicalize().unwrap()),
+            "{:?}",
+            b.profile
+        );
+        b.close();
+    }
+
+    /// Stands in for Wilco in the next test: starts the crew's browser, says where its pids
+    /// are, and waits to be killed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn crew_browser_child() {
+        use std::io::Write;
+        let Some(runtime) = std::env::var_os("WILCO_CREW_CHILD") else {
+            return;
+        };
+        let pids = Path::new(&runtime).join("pids");
+        let opts = [format!("--fake-pids={}", pids.display())];
+        let b = launch(
+            stand_in(&opts),
+            Path::new(&runtime),
+            "127.0.0.1:9".parse().unwrap(),
+        );
+        println!("READY={}", b.is_ok());
+        std::io::stdout().flush().unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+        drop(b);
+    }
+
+    /// macOS has no PDEATHSIG: the crew's browser and all its group end when Wilco is killed
+    /// outright, as every other helper does.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_crew_browser_dies_when_wilco_is_killed_outright() {
+        use crate::platform::process::alive;
+        use std::io::BufRead;
+        let t = tempfile::tempdir().unwrap();
+        let mut me = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "browse::launch::tests::crew_browser_child",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("WILCO_CREW_CHILD", t.path())
+            .stdout(Stdio::piped())
+            .spawn_held()
+            .unwrap();
+        let out = std::io::BufReader::new(me.stdout.take().unwrap());
+        let ready = out
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|l| Some(l.split_once("READY=")?.1.trim().to_string()));
+        assert_eq!(ready.as_deref(), Some("true"));
+        let pids: Vec<u32> = std::fs::read_to_string(t.path().join("pids"))
+            .unwrap()
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        // SIGKILL: no handler, no Drop, nothing of ours runs
+        me.kill().unwrap();
+        me.wait().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let (browser, its_child) = (pids[0], pids[1]);
+        while alive(browser) || alive(its_child) {
+            if Instant::now() > until {
+                for p in &pids {
+                    unsafe { libc::kill(*p as i32, libc::SIGKILL) };
+                }
+                panic!("the crew's browser outlived the Wilco that started it");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // the one that left the group, as crashpad does, goes with the profile's sweep
+        unsafe { libc::kill(pids[2] as i32, libc::SIGKILL) };
+    }
 
     #[test]
     fn the_browsers_log_starts_over_past_a_megabyte() {

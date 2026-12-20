@@ -40,13 +40,17 @@ pub fn private_dir(p: &Path) -> io::Result<()> {
     }
 }
 
-/// Gives an unpacked file its run permission: the archive's mode (or 0755 without one),
-/// never more than 0755. Nothing on Windows.
+/// Gives an unpacked file its run permission: the archive's mode, never more than 0755.
+/// Without one it stays as unpacked on Linux, and is 0755 on a Mac. Nothing on Windows.
 pub fn set_runnable(p: &Path, zip_mode: Option<u32>) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = zip_mode.unwrap_or(0o755) & 0o755;
+        let mode = match zip_mode {
+            Some(m) => m,
+            None if cfg!(target_os = "linux") => return Ok(()),
+            None => 0o755,
+        } & 0o755;
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
     }
     #[cfg(windows)]
@@ -491,12 +495,20 @@ mod tests {
     fn runnable_keeps_only_the_run_bits_we_allow() {
         use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
-        for zip_mode in [Some(0o4777), None] {
+        // an entry with no unix mode: as it was unpacked on Linux, runnable elsewhere
+        let none = if cfg!(target_os = "linux") {
+            0o644
+        } else {
+            0o755
+        };
+        for (zip_mode, want) in [(Some(0o4777), 0o755), (Some(0o644), 0o644), (None, none)] {
             let p = t.path().join("f");
+            let _ = std::fs::remove_file(&p);
             std::fs::write(&p, "x").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
             set_runnable(&p, zip_mode).unwrap();
             let mode = std::fs::metadata(&p).unwrap().permissions().mode();
-            assert_eq!(mode & 0o7777, 0o755, "{zip_mode:?}");
+            assert_eq!(mode & 0o7777, want, "{zip_mode:?}");
         }
     }
 

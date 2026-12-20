@@ -1401,3 +1401,25 @@ fn ending_one_command_never_kills_another_under_the_same_name() {
     let (exit, said) = first.join().unwrap();
     assert_eq!((exit, said.trim()), (Some(0), "alive"));
 }
+
+/// The real data folder has spaces and, for many, letters past ASCII: a command runs from one
+/// like it, in a project named the same way.
+#[test]
+fn a_command_runs_with_wilcos_data_in_a_folder_with_spaces_and_accents() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let wilco = dir.path().join("Application Support").join("wilco é");
+    let root = dir.path().join("My Projects").join("linia é");
+    fs::create_dir_all(&root).unwrap();
+    let t = T {
+        sb: Sandbox {
+            root: root.clone(),
+            real_home: dir.path().join("home"),
+            data: wilco.join("workshop").join("linia"),
+            net: false,
+        },
+        other: dir.path().join("elsewhere"),
+        _dir: dir,
+    };
+    assert_eq!(ok(&t, "echo hi > made.txt; cat made.txt"), "hi\n");
+    assert_eq!(fs::read_to_string(root.join("made.txt")).unwrap(), "hi\n");
+}

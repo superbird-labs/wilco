@@ -1934,6 +1934,26 @@ mod tests {
         )
     }
 
+    /// Real sandbox-exec, on a Mac (CI): Wilco's data is always under ~/Library/Application
+    /// Support, with a space; a command runs from there, in a project named with an accent.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_runs_with_wilcos_data_in_application_support() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("My Projects").join("linia é");
+        fs::create_dir_all(&root).unwrap();
+        let sb = Sandbox {
+            data: t.path().join("Application Support/wilco é/workshop/linia"),
+            ..sandbox_at(t.path(), root.clone())
+        };
+        prepare(&sb).unwrap();
+        assert_eq!(
+            ran_in(&sb, "echo hi > made.txt; cat made.txt"),
+            (Some(0), "hi\n".into())
+        );
+        assert_eq!(fs::read_to_string(root.join("made.txt")).unwrap(), "hi\n");
+    }
+
     /// Real sandbox-exec, on a Mac (CI): the internet on never reaches this computer itself.
     #[cfg(target_os = "macos")]
     #[test]
