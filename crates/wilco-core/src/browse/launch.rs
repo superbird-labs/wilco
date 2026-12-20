@@ -14,7 +14,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Chromium-family browsers looked for on `PATH`, in this order.
-pub const NAMES: [&str; 4] = ["chromium", "google-chrome-stable", "brave", "vivaldi"];
+pub const NAMES: [&str; 5] = [
+    "chromium",
+    "chromium-browser",
+    "google-chrome-stable",
+    "brave",
+    "vivaldi",
+];
 
 /// What the browser gets of the caller's environment (the desk, its bus, the language), each as
 /// the caller's command would pass it. Everything else is cleared, so no env-only flag input
@@ -45,6 +51,20 @@ fn runs(p: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// `snap` when `program` is a shim that only execs `via` (Ubuntu's chromium-browser) and the
+/// snap runs.
+fn snap_shim(program: &Path, via: &Path, snap: &Path) -> Option<PathBuf> {
+    let mut head = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(File::open(program).ok()?, 4096),
+        &mut head,
+    )
+    .ok()?;
+    let text = String::from_utf8_lossy(&head);
+    let tiny = head.len() < 4096 && text.starts_with("#!");
+    (tiny && text.contains(&*via.to_string_lossy()) && runs(snap)).then(|| snap.to_path_buf())
+}
+
 pub(crate) fn find_in(path: &OsStr, data_root: &Path) -> Option<PathBuf> {
     for name in NAMES {
         for dir in std::env::split_paths(path) {
@@ -55,7 +75,11 @@ pub(crate) fn find_in(path: &OsStr, data_root: &Path) -> Option<PathBuf> {
             // person's keyring, extensions): the real program beside it in lib/ gets only ours.
             // shortcut: only the <prefix>/lib/<name>/<name> layout, add others when a browser needs it
             let real = dir.parent().map(|p| p.join("lib").join(name).join(name));
-            return Some(real.filter(|r| runs(r)).unwrap_or(dir.join(name)));
+            let found = real.filter(|r| runs(r)).unwrap_or(dir.join(name));
+            // Ubuntu's /usr/bin/chromium-browser only execs the snap: use the snap itself, so
+            // its profile goes where a snap can reach
+            let snap = Path::new("/snap/bin/chromium");
+            return Some(snap_shim(&found, snap, snap).unwrap_or(found));
         }
     }
     Some(data_root.join("browser/chrome-linux64/chrome")).filter(|p| runs(p))
@@ -155,6 +179,26 @@ fn log_file(path: &Path) -> std::io::Result<File> {
         })
 }
 
+/// Where a browser's profiles go. A snap-confined one cannot reach a hidden folder under
+/// $HOME or the desk's runtime folder, but it can use `~/snap/<name>/common`.
+pub(crate) fn profile_parent(program: &Path, runtime: &Path, home: Option<&Path>) -> PathBuf {
+    let mut parts = program.components().filter_map(|c| c.as_os_str().to_str());
+    let name = (parts.nth(1) == Some("snap")).then(|| {
+        // /snap/bin/<name>, or /snap/<name>/<revision>/...
+        let next = parts.next();
+        let n = if next == Some("bin") {
+            parts.next()
+        } else {
+            next
+        };
+        n.map(String::from)
+    });
+    match (name.flatten(), home) {
+        (Some(n), Some(h)) => h.join("snap").join(n).join("common/wilco-browse"),
+        _ => runtime.to_path_buf(),
+    }
+}
+
 /// Starts `cmd` (the browser, already pointed at the desk) with a fresh profile in `runtime`,
 /// the pipe on fds 3/4 and only our flags after its own, and checks it used that profile.
 pub fn launch(mut cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Launched, String> {
@@ -163,8 +207,11 @@ pub fn launch(mut cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Lau
         "The browser did not start. Its log is in {}.",
         log_path.display()
     );
-    let profile = runtime.join(format!("browse-{}", random_name()));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let parent = profile_parent(cmd.get_program().as_ref(), runtime, home.as_deref());
+    let profile = parent.join(format!("browse-{}", random_name()));
     std::fs::DirBuilder::new()
+        .recursive(true)
         .mode(0o700)
         .create(&profile)
         .map_err(|e| format!("Could not make the crew's browser profile: {e}"))?;
@@ -332,6 +379,24 @@ fn end_naming(profile: &Path) {
 /// crew's and sign-in ones alike: whatever still names one is ended, then the folder goes. Called
 /// at start, before any browser of this Wilco is open.
 pub fn sweep(runtime: &Path) {
+    sweep_in(runtime);
+    if let Some(home) = std::env::var_os("HOME") {
+        sweep_snap(Path::new(&home));
+    }
+}
+
+/// The same for a snap browser's profiles, in `<home>/snap/<name>/common/wilco-browse`.
+fn sweep_snap(home: &Path) {
+    for e in std::fs::read_dir(home.join("snap"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        sweep_in(&e.path().join("common/wilco-browse"));
+    }
+}
+
+fn sweep_in(runtime: &Path) {
     // browsers were given the folder's real path
     let Ok(runtime) = runtime.canonicalize() else {
         return;
@@ -561,6 +626,93 @@ mod tests {
         );
         // no folder at all is nothing to do
         sweep(&t.path().join("none"));
+    }
+
+    #[test]
+    fn a_snap_browser_gets_its_profile_inside_its_snap() {
+        let (run, home) = (
+            Path::new("/run/user/1000/wilco/desk"),
+            Path::new("/home/ana"),
+        );
+        assert_eq!(
+            profile_parent(Path::new("/snap/bin/chromium"), run, Some(home)),
+            Path::new("/home/ana/snap/chromium/common/wilco-browse")
+        );
+        assert_eq!(
+            profile_parent(
+                Path::new("/snap/chromium/3000/usr/lib/chromium-browser/chrome"),
+                run,
+                Some(home)
+            ),
+            Path::new("/home/ana/snap/chromium/common/wilco-browse")
+        );
+        // not a snap, or nowhere to put it: the desk's folder as before
+        assert_eq!(
+            profile_parent(Path::new("/usr/bin/chromium"), run, Some(home)),
+            run
+        );
+        assert_eq!(
+            profile_parent(Path::new("/snap/bin/chromium"), run, None),
+            run
+        );
+    }
+
+    #[test]
+    fn ubuntus_chromium_browser_shim_is_the_snap() {
+        let t = tempfile::tempdir().unwrap();
+        let (shim, snap, other) = (
+            t.path().join("chromium-browser"),
+            t.path().join("snap-chromium"),
+            t.path().join("real-chromium-browser"),
+        );
+        program(&shim);
+        program(&snap);
+        program(&other);
+        // (program() makes empty scripts: put the contents in after)
+        std::fs::write(&shim, "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n").unwrap();
+        std::fs::write(&other, "#!/bin/sh\necho a browser\n").unwrap();
+        assert_eq!(
+            snap_shim(&shim, Path::new("/snap/bin/chromium"), &snap),
+            Some(snap.clone())
+        );
+        // not a shim to it, or the snap is not there: left as found
+        assert_eq!(
+            snap_shim(&other, Path::new("/snap/bin/chromium"), &snap),
+            None
+        );
+        assert_eq!(
+            snap_shim(
+                &shim,
+                Path::new("/snap/bin/chromium"),
+                &t.path().join("nope")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn stale_snap_profiles_are_swept_too() {
+        let t = tempfile::tempdir().unwrap();
+        let mine = t
+            .path()
+            .join("snap/chromium/common/wilco-browse/browse-abc");
+        let theirs = t.path().join("snap/chromium/common/other");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::create_dir_all(&theirs).unwrap();
+        sweep_snap(t.path());
+        assert!(!mine.exists() && theirs.exists());
+        sweep_snap(&t.path().join("none"));
+    }
+
+    #[test]
+    fn find_knows_chromium_under_its_older_name() {
+        // older Pi OS and Ubuntu call it chromium-browser
+        let t = tempfile::tempdir().unwrap();
+        program(&t.path().join("bin/chromium-browser"));
+        assert_eq!(
+            find_in(t.path().join("bin").as_os_str(), t.path()),
+            Some(t.path().join("bin/chromium-browser"))
+        );
     }
 
     #[test]

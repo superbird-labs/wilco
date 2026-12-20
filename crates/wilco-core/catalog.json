@@ -68,7 +68,8 @@
         "gpu8",
         "gpu12plus",
         "cpu8",
-        "cpu16plus"
+        "cpu16plus",
+        "pi5"
       ],
       "files": [
         {

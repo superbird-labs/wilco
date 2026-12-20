@@ -467,7 +467,7 @@ pub fn trim(wav: &Path, start: usize) -> Result<std::path::PathBuf, String> {
 }
 
 /// 16 kHz mono 16-bit samples as a WAV file.
-fn wav_bytes(samples: &[i16]) -> Vec<u8> {
+pub(crate) fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     let mut w = crate::speak::wav_head(16000, samples.len() as u32 * 2);
     w.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
     w

@@ -228,9 +228,35 @@ pub fn written(
     on_piece: &mut dyn FnMut(usize, usize),
     stop: &AtomicBool,
 ) -> Result<Written, String> {
+    written_with(
+        file,
+        port,
+        key,
+        model,
+        on_piece,
+        stop,
+        crate::distro::on_path("ffmpeg"),
+    )
+}
+
+/// [`written`], with ffmpeg's presence given: without it the sound is read in Rust
+/// (recordings only; a video needs ffmpeg).
+pub fn written_with(
+    file: &Path,
+    port: u16,
+    key: &str,
+    model: &str,
+    on_piece: &mut dyn FnMut(usize, usize),
+    stop: &AtomicBool,
+    has_ffmpeg: bool,
+) -> Result<Written, String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     if !file.is_file() {
         return Err(format!("There is no file at {}.", file.display()));
+    }
+    let unreadable = || format!("Could not read the sound in {name}.");
+    if !has_ffmpeg {
+        return written_in_rust(file, port, key, model, on_piece, stop);
     }
     let found = ffmpeg(&[
         &"-i",
@@ -246,21 +272,12 @@ pub fn written(
     let said = String::from_utf8_lossy(&found.stderr);
     let length = duration(&said).filter(|_| found.status.success());
     let Some(length) = length else {
-        return Err(format!("Could not read the sound in {name}."));
+        return Err(unreadable());
     };
     let pieces = cut_points(length, &silences(&said), MAX_PIECE);
     let scratch = Scratch::new()?;
     let wav = scratch.path().join("piece.wav");
-    let mut w = Written {
-        parts: vec![],
-        length,
-        peaks: vec![],
-    };
-    for (i, &(at, b)) in pieces.iter().enumerate() {
-        on_piece(i + 1, pieces.len());
-        if stop.load(Ordering::SeqCst) {
-            return Err("Stopped.".into());
-        }
+    let mut piece = |at: f64, b: f64| -> Result<Vec<u8>, String> {
         let (a, len) = (format!("{at:.3}"), format!("{:.3}", b - at));
         let made = ffmpeg(&[
             &"-v",
@@ -283,9 +300,41 @@ pub fn written(
             &wav,
         ])?;
         if !made.status.success() {
-            return Err(format!("Could not read the sound in {name}."));
+            return Err(unreadable());
         }
-        let bytes = std::fs::read(&wav).map_err(|e| e.to_string())?;
+        std::fs::read(&wav).map_err(|e| e.to_string())
+    };
+    send_pieces(
+        &pieces,
+        length,
+        (port, key, model),
+        on_piece,
+        stop,
+        &mut piece,
+    )
+}
+
+/// The one loop both readers share: each piece's 16 kHz mono WAV from `bytes_of(from, to)`,
+/// sent in order, with where it starts, how loud it is, and Stop checked around each call.
+fn send_pieces(
+    pieces: &[(f64, f64)],
+    length: f64,
+    (port, key, model): (u16, &str, &str),
+    on_piece: &mut dyn FnMut(usize, usize),
+    stop: &AtomicBool,
+    bytes_of: &mut dyn FnMut(f64, f64) -> Result<Vec<u8>, String>,
+) -> Result<Written, String> {
+    let mut w = Written {
+        parts: vec![],
+        length,
+        peaks: vec![],
+    };
+    for (i, &(at, b)) in pieces.iter().enumerate() {
+        on_piece(i + 1, pieces.len());
+        if stop.load(Ordering::SeqCst) {
+            return Err("Stopped.".into());
+        }
+        let bytes = bytes_of(at, b)?;
         let text = transcribe(port, key, model, &bytes)?;
         if stop.load(Ordering::SeqCst) {
             return Err("Stopped.".into());
@@ -296,6 +345,55 @@ pub fn written(
         }
     }
     Ok(w)
+}
+
+/// The samples of the piece from `at` to `b` seconds: both ends rounded the same way, so
+/// pieces that meet share their boundary sample and none is sent twice.
+fn sample_range(at: f64, b: f64, len: usize) -> (usize, usize) {
+    let at_sample = |t: f64| ((t * 16000.0).round().max(0.0) as usize).min(len);
+    (at_sample(at), at_sample(b))
+}
+
+fn written_in_rust(
+    file: &Path,
+    port: u16,
+    key: &str,
+    model: &str,
+    on_piece: &mut dyn FnMut(usize, usize),
+    stop: &AtomicBool,
+) -> Result<Written, String> {
+    use crate::decode;
+    let install = crate::distro::install("ffmpeg");
+    if decode::is_video(file) {
+        return Err(match install {
+            Some(c) => format!("Install ffmpeg to write out videos: {c}"),
+            None => "Install ffmpeg to write out videos.".into(),
+        });
+    }
+    let samples = decode::sound_16k_with(file, stop).map_err(|e| {
+        // opus, wma and the like: only ffmpeg reads them
+        if e == "Stopped." {
+            return e;
+        }
+        match install {
+            Some(c) => format!("{e} Install ffmpeg to read more kinds of sound: {c}"),
+            None => format!("{e} Install ffmpeg to read more kinds of sound."),
+        }
+    })?;
+    let length = samples.len() as f64 / 16000.0;
+    let pieces = cut_points(length, &decode::quiet(&samples, 16000), MAX_PIECE);
+    let mut piece = |at: f64, b: f64| {
+        let (from, to) = sample_range(at, b, samples.len());
+        Ok(crate::talk::wav_bytes(&samples[from..to.max(from)]))
+    };
+    send_pieces(
+        &pieces,
+        length,
+        (port, key, model),
+        on_piece,
+        stop,
+        &mut piece,
+    )
 }
 
 /// The microphone, recorded by PipeWire's pw-record into a private folder,
@@ -652,6 +750,107 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         // a peak each half second: the tone (at an eighth of full) sounds, the pauses are quiet
         assert!((w.peaks.len() as i64 - 140).abs() <= 3, "{}", w.peaks.len());
         assert!(w.peaks[10] > 5 && w.peaks.contains(&0), "{:?}", w.peaks);
+    }
+
+    /// The 70 s recording, built in Rust at 16 kHz: tone, 2 s quiet, tone, 2 s quiet, tone.
+    fn recording_wav(dir: &Path, name: &str) -> PathBuf {
+        let tone = |s: f64| {
+            (0..(s * 16000.0) as usize).map(|i| ((i as f64 * 0.1178).sin() * 4096.0) as i16)
+        };
+        let mut v: Vec<i16> = tone(25.0).collect();
+        v.extend(vec![0; 32000]);
+        v.extend(tone(25.0));
+        v.extend(vec![0; 32000]);
+        v.extend(tone(16.0));
+        let p = dir.join(name);
+        std::fs::write(&p, crate::talk::wav_bytes(&v)).unwrap();
+        p
+    }
+
+    #[test]
+    fn without_ffmpeg_a_recording_is_cut_and_sent_in_order() {
+        let d = tempfile::tempdir().unwrap();
+        let (port, heard) = fake();
+        let mut seen = vec![];
+        let w = written_with(
+            &recording_wav(d.path(), "talk.wav"),
+            port,
+            "k",
+            "listen",
+            &mut |i, n| seen.push((i, n)),
+            &AtomicBool::new(false),
+            false,
+        )
+        .unwrap();
+        assert_eq!(w.text(), "piece 1 piece 2 piece 3");
+        assert_eq!(seen, vec![(1, 3), (2, 3), (3, 3)]);
+        assert!((w.length - 70.0).abs() < 0.1, "{}", w.length);
+        for (_, body) in heard.0.lock().unwrap().iter() {
+            let at = body.windows(4).position(|w| w == b"RIFF").unwrap();
+            let wav = &body[at..];
+            assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1);
+            assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16000);
+            assert!(wav.len() < 44 + 30 * 32000 + 1000);
+        }
+    }
+
+    #[test]
+    fn without_ffmpeg_a_video_says_how_to_get_it_and_asks_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let clip = d.path().join("clip.mp4");
+        std::fs::write(&clip, b"not really").unwrap();
+        // no server at this port: a call would say "not running"
+        let e = written_with(
+            &clip,
+            crate::router::free_port(),
+            "k",
+            "listen",
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+            false,
+        )
+        .err()
+        .unwrap();
+        assert!(e.starts_with("Install ffmpeg to write out videos"), "{e}");
+    }
+
+    #[test]
+    fn pieces_cut_from_samples_never_overlap() {
+        let pieces = cut_points(2.00005, &[(1.00003, 1.5)], 30.0);
+        let ranges: Vec<(usize, usize)> = pieces
+            .iter()
+            .map(|&(a, b)| sample_range(a, b, 32_001))
+            .collect();
+        assert_eq!(ranges[0].0, 0);
+        for w in ranges.windows(2) {
+            assert_eq!(w[0].1, w[1].0, "{ranges:?}");
+        }
+        assert_eq!(ranges.last().unwrap().1, 32_001);
+        // a boundary past the end is held there
+        assert_eq!(sample_range(1.0, 9.0, 20_000), (16_000, 20_000));
+    }
+
+    #[test]
+    fn without_ffmpeg_a_sound_symphonia_cannot_read_says_how_to_get_it() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("voice.opus");
+        std::fs::write(&f, vec![7u8; 3000]).unwrap();
+        let e = written_with(
+            &f,
+            crate::router::free_port(),
+            "k",
+            "listen",
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+            false,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            e.starts_with("Could not read the sound in voice.opus."),
+            "{e}"
+        );
+        assert!(e.contains("Install ffmpeg"), "{e}");
     }
 
     #[test]

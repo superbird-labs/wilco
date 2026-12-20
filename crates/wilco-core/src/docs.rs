@@ -1,4 +1,5 @@
-//! Reading documents the person drops in: text, PDF (through poppler) and Word files.
+//! Reading documents the person drops in: text, PDF (through poppler, or in Rust where it is
+//! missing) and Word files.
 //! Files are untrusted: sizes, text and run time are bounded, nothing in them is run,
 //! and every refusal is said in plain words.
 use quick_xml::events::Event;
@@ -21,7 +22,6 @@ const UNKNOWN: &str = "Wilco reads .txt, .md, .pdf and .docx files.";
 const SCAN: &str = "This PDF is pictures of pages. Wilco cannot read those yet.";
 const LOCKED: &str = "This PDF is locked with a password.";
 const NO_COPY: &str = "This PDF does not allow its text to be copied.";
-const NO_POPPLER: &str = "Reading PDFs needs poppler. Install it with: sudo pacman -S poppler";
 const BROKEN_PDF: &str = "This PDF could not be read.";
 const BROKEN_DOCX: &str = "This Word file could not be read.";
 const TOO_MUCH: &str = "This file has more text than Wilco can read.";
@@ -102,6 +102,18 @@ pub fn read_with(
     progress: &mut dyn FnMut(u32, u32),
     lim: &Limits,
 ) -> Result<Doc, String> {
+    read_using(path, stop, progress, lim, crate::distro::on_path("pdfinfo"))
+}
+
+/// [`read_with`], with whether poppler is there given: PDFs go through it when it is, else
+/// through the Rust reader.
+pub fn read_using(
+    path: &Path,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u32, u32),
+    lim: &Limits,
+    poppler: bool,
+) -> Result<Doc, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let deadline = Instant::now() + lim.time;
     let name = clean_name(&path.file_name().unwrap_or_default().to_string_lossy());
@@ -132,9 +144,21 @@ pub fn read_with(
         if ext == "docx" {
             return Err("This file is named .docx but is a PDF. Give it a .pdf name.".into());
         }
-        // poppler opens the very file checked above, not whatever the path names by then
-        let same = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), f.as_raw_fd()));
-        (true, read_pdf(&same, stop, progress, lim, deadline)?)
+        if poppler {
+            // poppler opens the very file checked above, not whatever the path names by then
+            let same = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), f.as_raw_fd()));
+            (true, read_pdf(&same, stop, progress, lim, deadline)?)
+        } else {
+            if len > lim.file {
+                return Err(TOO_BIG.into());
+            }
+            let mut bytes = head;
+            bytes.extend(bounded(
+                &mut f,
+                lim.file.saturating_sub(bytes.len() as u64),
+            )?);
+            (true, read_pdf_rust(&bytes, stop, progress, lim, deadline)?)
+        }
     } else if head.starts_with(b"PK\x03\x04") {
         if len > lim.file {
             return Err(TOO_BIG.into());
@@ -394,6 +418,132 @@ fn read_pdf(
     Ok(pages)
 }
 
+/// A PDF read without poppler, with the same refusals and limits. It runs on its own thread so
+/// that `stop` and the deadline still end the wait.
+// shortcut: a thread past its deadline is left to finish (no memory cap as poppler has); move
+// to a child process if a crafted PDF ever hangs one
+fn read_pdf_rust(
+    bytes: &[u8],
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u32, u32),
+    lim: &Limits,
+    deadline: Instant,
+) -> Result<Vec<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (bytes, pages, text) = (bytes.to_vec(), lim.pages, lim.text);
+    std::thread::spawn(move || {
+        let done = std::panic::catch_unwind(|| extract(&bytes, pages, text))
+            .unwrap_or_else(|_| Err(BROKEN_PDF.into()));
+        let _ = tx.send(done);
+    });
+    let pages = loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(STOPPED.into());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(TOO_LONG.into());
+        }
+        match rx.recv_timeout((deadline - now).min(Duration::from_millis(100))) {
+            Ok(done) => break done?,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return Err(BROKEN_PDF.into()),
+        }
+    };
+    let total = pages.len() as u32;
+    progress(total, total);
+    // a slow progress callback counts against the time, as poppler's next call would
+    if Instant::now() >= deadline {
+        return Err(TOO_LONG.into());
+    }
+    Ok(pages)
+}
+
+/// `'` is "next line, then show" and `"` is "set spacing, next line, then show": spelled out
+/// with operators pdf-extract knows. True when anything changed.
+fn expand_quotes(ops: &mut Vec<lopdf::content::Operation>) -> bool {
+    use lopdf::content::Operation;
+    if !ops.iter().any(|o| o.operator == "'" || o.operator == "\"") {
+        return false;
+    }
+    let mut out = Vec::with_capacity(ops.len() + 8);
+    for op in ops.drain(..) {
+        match (op.operator.as_str(), op.operands.as_slice()) {
+            ("'", [text]) => {
+                out.push(Operation::new("T*", vec![]));
+                out.push(Operation::new("Tj", vec![text.clone()]));
+            }
+            ("\"", [word, chars, text]) => {
+                out.push(Operation::new("Tw", vec![word.clone()]));
+                out.push(Operation::new("Tc", vec![chars.clone()]));
+                out.push(Operation::new("T*", vec![]));
+                out.push(Operation::new("Tj", vec![text.clone()]));
+            }
+            _ => out.push(op),
+        }
+    }
+    *ops = out;
+    true
+}
+
+/// The checks and the text, in the order poppler's path makes them.
+fn extract(bytes: &[u8], max_pages: u32, max_text: usize) -> Result<Vec<String>, String> {
+    let mut doc = lopdf::Document::load_mem(bytes).map_err(|e| {
+        if e.to_string().to_lowercase().contains("password") {
+            LOCKED.to_string()
+        } else {
+            BROKEN_PDF.to_string()
+        }
+    })?;
+    // load opened it with the empty password, which drops /Encrypt: the permissions are kept in
+    // the state. /P bit 5 (value 16) is "copy text".
+    if let Some(st) = &doc.encryption_state {
+        if st.permissions().bits() & 16 == 0 {
+            return Err(NO_COPY.into());
+        }
+    }
+    // still encrypted: the empty password did not open it
+    if doc.is_encrypted() {
+        return Err(LOCKED.into());
+    }
+    let total = doc.get_pages().len() as u32;
+    if total == 0 {
+        return Err(EMPTY.into());
+    }
+    if total > max_pages {
+        return Err(format!("This PDF has more than {max_pages} pages."));
+    }
+    // pdf-extract drops text shown with the ' and " operators: say them as T* and Tj first
+    for id in doc.get_pages().into_values() {
+        if let Ok(mut content) = doc.get_and_decode_page_content(id) {
+            if expand_quotes(&mut content.operations) {
+                if let Ok(fixed) = content.encode() {
+                    let _ = doc.change_page_content(id, fixed);
+                }
+            }
+        }
+    }
+    let pages = (1..=total)
+        .map(|n| {
+            let mut text = String::new();
+            let mut out = pdf_extract::PlainTextOutput::new(&mut text);
+            pdf_extract::output_doc_page(&doc, &mut out, n).map_err(|_| BROKEN_PDF.to_string())?;
+            Ok(text)
+        })
+        .collect::<Result<Vec<String>, String>>()?;
+    if pages.iter().map(String::len).sum::<usize>() > max_text {
+        return Err(TOO_MUCH.into());
+    }
+    let letters: usize = pages
+        .iter()
+        .map(|p| p.chars().filter(|c| !c.is_whitespace()).count())
+        .sum();
+    if letters < 20 * pages.len().max(1) {
+        return Err(SCAN.into());
+    }
+    Ok(pages)
+}
+
 /// Runs a poppler tool with no input, killing it when `stop` is raised, at `deadline`, or when it
 /// prints more than `cap` bytes. `mem` bounds its address space. Returns its output.
 fn run(
@@ -429,13 +579,8 @@ fn run(
             Ok(())
         });
     }
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            NO_POPPLER.to_string()
-        } else {
-            CANT_READ.to_string()
-        }
-    })?;
+    // a missing tool never gets here: PDFs only go to poppler when it is on PATH
+    let mut child = cmd.spawn().map_err(|_| CANT_READ.to_string())?;
     let mut so = child.stdout.take().expect("piped");
     let mut se = child.stderr.take().expect("piped");
     let over = std::sync::Arc::new(AtomicBool::new(false));
@@ -500,8 +645,30 @@ mod tests {
             .join("tests/fixtures/docs")
             .join(n)
     }
+    thread_local! {
+        /// Which PDF reader this test runs: poppler (true) or the Rust one (false).
+        static MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    /// Runs `f` once through the Rust reader and, where poppler is installed, once through poppler.
+    fn both(f: impl Fn()) {
+        let modes: &[bool] = if crate::distro::on_path("pdfinfo") {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &m in modes {
+            MODE.with(|c| c.set(m));
+            f();
+        }
+    }
     fn go(p: &Path) -> Result<Doc, String> {
-        read(p, &AtomicBool::new(false), &mut |_, _| {})
+        read_using(
+            p,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+            &Limits::default(),
+            MODE.with(|c| c.get()),
+        )
     }
     fn tmp(name: &str, bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
         let d = tempfile::tempdir().unwrap();
@@ -544,6 +711,72 @@ mod tests {
         out
     }
 
+    fn pdf_file(name: &str) -> Vec<u8> {
+        std::fs::read(fx(name)).unwrap()
+    }
+    fn rust(bytes: &[u8]) -> Result<Vec<String>, String> {
+        rust_with(bytes, |_| {})
+    }
+    fn rust_with(bytes: &[u8], edit: impl FnOnce(&mut Limits)) -> Result<Vec<String>, String> {
+        let mut l = Limits::default();
+        edit(&mut l);
+        read_pdf_rust(
+            bytes,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+            &l,
+            Instant::now() + Duration::from_secs(60),
+        )
+    }
+
+    #[test]
+    fn the_rust_reader_keeps_pages_apart() {
+        let p = rust(&pdf_file("three-pages.pdf")).unwrap();
+        assert_eq!(p.len(), 3);
+        assert!(p[1].contains("two months notice"), "{p:?}");
+        // that line is shown with the ' operator, which pdf-extract alone drops
+        assert!(p[1].contains("Notice given in March"), "{p:?}");
+        assert!(p[2].contains("Signed by both sides"), "{p:?}");
+    }
+
+    #[test]
+    fn the_rust_reader_refuses_what_poppler_refuses() {
+        assert_eq!(rust(&pdf_file("locked.pdf")).unwrap_err(), LOCKED);
+        assert_eq!(rust(&pdf_file("nocopy.pdf")).unwrap_err(), NO_COPY);
+        assert_eq!(rust(&pdf_file("scan.pdf")).unwrap_err(), SCAN);
+        assert_eq!(
+            rust_with(&pdf_file("three-pages.pdf"), |l| l.pages = 2).unwrap_err(),
+            "This PDF has more than 2 pages."
+        );
+        assert_eq!(rust(b"%PDF-1.4 not really").unwrap_err(), BROKEN_PDF);
+    }
+
+    #[test]
+    fn an_encrypted_pdf_that_allows_copying_is_read() {
+        assert_eq!(rust(&pdf_file("open-encrypted.pdf")).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_rust_reader_stops_and_keeps_to_its_time_and_text() {
+        let bytes = pdf_file("three-pages.pdf");
+        let go = |stop: bool, late: bool, text: usize| {
+            let l = Limits {
+                text,
+                ..Limits::default()
+            };
+            let at = if late {
+                Instant::now() - Duration::from_secs(1)
+            } else {
+                Instant::now() + Duration::from_secs(60)
+            };
+            read_pdf_rust(&bytes, &AtomicBool::new(stop), &mut |_, _| {}, &l, at)
+        };
+        assert_eq!(go(true, false, 1 << 20).unwrap_err(), STOPPED);
+        assert_eq!(go(false, true, 1 << 20).unwrap_err(), TOO_LONG);
+        assert_eq!(go(false, false, 100).unwrap_err(), TOO_MUCH);
+        assert!(go(false, false, 1 << 20).is_ok());
+    }
+
     #[test]
     fn reads_text_and_markdown() {
         let d = go(&fx("notes.txt")).unwrap();
@@ -579,39 +812,68 @@ mod tests {
 
     #[test]
     fn pdf_pages_follow_form_feeds() {
-        let d = go(&fx("three-pages.pdf")).unwrap();
-        assert!(d.paged);
-        assert_eq!(d.pages.len(), 3);
-        assert!(d.pages[1].contains("terminate"));
-        assert!(!d.pages[0].contains("terminate"));
+        both(|| {
+            let d = go(&fx("three-pages.pdf")).unwrap();
+            assert!(d.paged);
+            assert_eq!(d.pages.len(), 3);
+            assert!(d.pages[1].contains("terminate"));
+            assert!(!d.pages[0].contains("terminate"));
+        });
     }
 
     #[test]
     fn progress_counts_pages() {
         let (_k, p) = tmp("big.pdf", &pdf(25));
-        let mut seen = vec![];
-        let d = read(&p, &AtomicBool::new(false), &mut |a, b| seen.push((a, b))).unwrap();
-        assert_eq!(d.pages.len(), 25);
-        assert!(d.pages[24].contains("page 25 of Linia"));
-        assert_eq!(seen, vec![(20, 25), (25, 25)]);
+        let read_as = |poppler| {
+            let mut seen = vec![];
+            let d = read_using(
+                &p,
+                &AtomicBool::new(false),
+                &mut |a, b| seen.push((a, b)),
+                &Limits::default(),
+                poppler,
+            )
+            .unwrap();
+            assert_eq!(d.pages.len(), 25);
+            assert!(d.pages[24].contains("page 25 of Linia"));
+            seen
+        };
+        // the Rust reader does it in one go
+        assert_eq!(read_as(false), vec![(25, 25)]);
+        if crate::distro::on_path("pdfinfo") {
+            // poppler is asked 20 pages at a time
+            assert_eq!(read_as(true), vec![(20, 25), (25, 25)]);
+        }
     }
 
     #[test]
     fn stop_between_batches() {
+        // poppler's batches; the Rust reader has none, and stops on its own (tested above)
+        if !crate::distro::on_path("pdfinfo") {
+            return;
+        }
         let (_k, p) = tmp("big.pdf", &pdf(45));
         let stop = AtomicBool::new(false);
         let mut seen = 0;
-        let r = read(&p, &stop, &mut |_, _| {
-            seen += 1;
-            stop.store(true, Ordering::SeqCst);
-        });
+        let r = read_using(
+            &p,
+            &stop,
+            &mut |_, _| {
+                seen += 1;
+                stop.store(true, Ordering::SeqCst);
+            },
+            &Limits::default(),
+            true,
+        );
         assert_eq!(r.err().as_deref(), Some(STOPPED));
         assert_eq!(seen, 1);
     }
 
     #[test]
     fn a_scan_says_so() {
-        assert_eq!(go(&fx("scan.pdf")).err().as_deref(), Some(SCAN));
+        both(|| {
+            assert_eq!(go(&fx("scan.pdf")).err().as_deref(), Some(SCAN));
+        });
     }
 
     #[test]
@@ -632,25 +894,27 @@ mod tests {
 
     #[test]
     fn bad_files_say_why() {
-        let (_a, p) = tmp("e.txt", b"");
-        assert_eq!(go(&p).err().as_deref(), Some(EMPTY));
-        let (_b, p) = tmp("blank.txt", b"  \n\n ");
-        assert_eq!(go(&p).err().as_deref(), Some(EMPTY));
-        assert_eq!(go(&fx("locked.pdf")).err().as_deref(), Some(LOCKED));
-        let (_c, p) = tmp(
-            "renamed.docx",
-            &std::fs::read(fx("three-pages.pdf")).unwrap(),
-        );
-        assert!(go(&p).err().unwrap().contains("named .docx but is a PDF"));
-        let (_d, p) = tmp("big.txt", &vec![b'a'; 21 * 1024 * 1024]);
-        assert_eq!(go(&p).err().as_deref(), Some(TOO_BIG));
-        let (_e, p) = tmp("pic.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
-        assert_eq!(go(&p).err().as_deref(), Some(UNKNOWN));
-        let (_f, p) = tmp("plain.docx", b"just words");
-        assert!(go(&p).err().unwrap().contains("not a Word file"));
-        let (_g, p) = tmp("x.zip", &std::fs::read(fx("table.docx")).unwrap()[..40]);
-        assert_eq!(go(&p).err().as_deref(), Some(UNKNOWN));
-        assert!(go(&fx("missing.txt")).is_err());
+        both(|| {
+            let (_a, p) = tmp("e.txt", b"");
+            assert_eq!(go(&p).err().as_deref(), Some(EMPTY));
+            let (_b, p) = tmp("blank.txt", b"  \n\n ");
+            assert_eq!(go(&p).err().as_deref(), Some(EMPTY));
+            assert_eq!(go(&fx("locked.pdf")).err().as_deref(), Some(LOCKED));
+            let (_c, p) = tmp(
+                "renamed.docx",
+                &std::fs::read(fx("three-pages.pdf")).unwrap(),
+            );
+            assert!(go(&p).err().unwrap().contains("named .docx but is a PDF"));
+            let (_d, p) = tmp("big.txt", &vec![b'a'; 21 * 1024 * 1024]);
+            assert_eq!(go(&p).err().as_deref(), Some(TOO_BIG));
+            let (_e, p) = tmp("pic.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+            assert_eq!(go(&p).err().as_deref(), Some(UNKNOWN));
+            let (_f, p) = tmp("plain.docx", b"just words");
+            assert!(go(&p).err().unwrap().contains("not a Word file"));
+            let (_g, p) = tmp("x.zip", &std::fs::read(fx("table.docx")).unwrap()[..40]);
+            assert_eq!(go(&p).err().as_deref(), Some(UNKNOWN));
+            assert!(go(&fx("missing.txt")).is_err());
+        });
     }
 
     #[test]
@@ -704,11 +968,17 @@ mod tests {
         l
     }
     fn rd(p: &Path, l: &Limits) -> Result<Doc, String> {
-        read_with(p, &AtomicBool::new(false), &mut |_, _| {}, l)
+        read_using(
+            p,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+            l,
+            MODE.with(|c| c.get()),
+        )
     }
 
     #[test]
-    fn a_missing_poppler_says_how_to_get_it() {
+    fn a_tool_that_will_not_start_is_not_read() {
         let e = run(
             "wilco-no-such-tool",
             &[],
@@ -718,7 +988,7 @@ mod tests {
             1 << 30,
         )
         .err();
-        assert_eq!(e.as_deref(), Some(NO_POPPLER));
+        assert_eq!(e.as_deref(), Some(CANT_READ));
     }
 
     #[test]
@@ -759,11 +1029,13 @@ mod tests {
 
     #[test]
     fn one_deadline_covers_the_whole_read() {
-        let l = small(|l| l.time = Duration::ZERO);
-        assert_eq!(
-            rd(&fx("three-pages.pdf"), &l).err().as_deref(),
-            Some(TOO_LONG)
-        );
+        both(|| {
+            let l = small(|l| l.time = Duration::ZERO);
+            assert_eq!(
+                rd(&fx("three-pages.pdf"), &l).err().as_deref(),
+                Some(TOO_LONG)
+            );
+        });
     }
 
     #[test]
@@ -787,17 +1059,19 @@ mod tests {
 
     #[test]
     fn the_text_budget_is_for_the_whole_pdf() {
-        // each batch of 20 pages is under the budget, both together are not
-        let (_k, p) = tmp("big.pdf", &pdf(40));
-        let one = go(&p).unwrap().pages[..20].join("").len();
-        let l = small(|l| l.text = one + one / 2);
-        assert_eq!(rd(&p, &l).err().as_deref(), Some(TOO_MUCH));
-        assert_eq!(
-            rd(&fx("three-pages.pdf"), &small(|l| l.text = 100))
-                .err()
-                .as_deref(),
-            Some(TOO_MUCH)
-        );
+        both(|| {
+            // each batch of 20 pages is under the budget, both together are not
+            let (_k, p) = tmp("big.pdf", &pdf(40));
+            let one = go(&p).unwrap().pages[..20].join("").len();
+            let l = small(|l| l.text = one + one / 2);
+            assert_eq!(rd(&p, &l).err().as_deref(), Some(TOO_MUCH));
+            assert_eq!(
+                rd(&fx("three-pages.pdf"), &small(|l| l.text = 100))
+                    .err()
+                    .as_deref(),
+                Some(TOO_MUCH)
+            );
+        });
     }
 
     #[test]
@@ -850,8 +1124,10 @@ mod tests {
 
     #[test]
     fn a_name_starting_with_a_dash_reads() {
-        let (_k, p) = tmp("-v.pdf", &pdf(1));
-        assert!(go(&p).unwrap().pages[0].contains("page 1 of Linia"));
+        both(|| {
+            let (_k, p) = tmp("-v.pdf", &pdf(1));
+            assert!(go(&p).unwrap().pages[0].contains("page 1 of Linia"));
+        });
     }
 
     #[test]
@@ -863,7 +1139,9 @@ mod tests {
 
     #[test]
     fn a_pdf_that_forbids_copying_is_refused() {
-        assert_eq!(go(&fx("nocopy.pdf")).err().as_deref(), Some(NO_COPY));
+        both(|| {
+            assert_eq!(go(&fx("nocopy.pdf")).err().as_deref(), Some(NO_COPY));
+        });
     }
 
     #[test]

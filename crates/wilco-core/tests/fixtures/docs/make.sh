@@ -62,3 +62,7 @@ ls -l locked.pdf
 # a PDF whose owner forbids copying its text
 gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=pdfwrite -sOwnerPassword=linia-owner -dEncryptionR=3 -dKeyLength=128 -dPermissions=-3904 -o nocopy.pdf three-pages.pdf
 ls -l nocopy.pdf
+
+# an encrypted PDF that allows everything, including copying: only an owner password
+gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=pdfwrite -sOwnerPassword=linia-owner -dEncryptionR=3 -dKeyLength=128 -dPermissions=-4 -o open-encrypted.pdf three-pages.pdf
+ls -l open-encrypted.pdf

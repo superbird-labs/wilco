@@ -15,6 +15,8 @@ pub enum Cmd {
     UnloadAll,
     /// End the private desk and the job working on it.
     DeskStop,
+    /// Stop the job that is running: Super+Esc runs it during a job on the person's own screen.
+    Stop,
     /// Start with the computer, or not.
     Autostart(bool),
     Machine,
@@ -47,6 +49,7 @@ pub const USAGE: &str = "Usage: wilco [command]
   call mute|unmute|hangup  mute, unmute or hang up the call going on
   unload-all  give back the memory every model holds
   desk stop   end the private desk and the job working on it
+  stop      stop the job that is running (Super+Esc while Wilco works on your screen)
   autostart on|off  start Wilco with the computer, or not
   quit      stop Wilco and its engine
   machine   what this computer has
@@ -90,6 +93,8 @@ pub fn parse<S: AsRef<std::ffi::OsStr>>(raw: &[S]) -> Result<Cmd, String> {
         Some("unload-all") => Ok(Cmd::UnloadAll),
         Some("desk") if args.len() == 3 && args[2] == "stop" => Ok(Cmd::DeskStop),
         Some("desk") => Err("Say stop: wilco desk stop".into()),
+        Some("stop") if args.len() == 2 => Ok(Cmd::Stop),
+        Some("stop") => Err("Say it alone: wilco stop".into()),
         Some("autostart") => match args.get(2).map(String::as_str) {
             Some("on") if args.len() == 3 => Ok(Cmd::Autostart(true)),
             Some("off") if args.len() == 3 => Ok(Cmd::Autostart(false)),
@@ -214,6 +219,14 @@ mod tests {
             assert!(e.contains(says), "{bad:?}: {e}");
         }
         assert!(USAGE.contains("browse"));
+    }
+    #[test]
+    fn super_esc_runs_wilco_stop() {
+        assert_eq!(parse(&args(&["stop"])), Ok(Cmd::Stop));
+        assert!(parse(&args(&["stop", "now"]))
+            .unwrap_err()
+            .contains("wilco stop"));
+        assert!(USAGE.contains("\n  stop      stop the job that is running"));
     }
     #[test]
     fn the_private_desk_is_stopped() {

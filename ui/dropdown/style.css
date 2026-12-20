@@ -154,7 +154,8 @@ button { font: inherit; color: inherit; }
 .approve .typed { align-self: stretch; padding: 8px 10px; border-radius: 8px; background: var(--stone); box-shadow: inset 0 0 0 1px var(--hair); color: var(--t75); white-space: pre-wrap; overflow-wrap: anywhere; }
 .approve .note { padding: 0; color: var(--t60); font-size: 13px; }
 .approve .rule { color: var(--t50); font-size: 13px; }
-.approve img { max-width: 100%; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); }
+/* low enough that the whole card, words to buttons, fits above an open tray */
+.approve img { max-width: 100%; max-height: 180px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); }
 .approve .fix { grid-column: auto; padding: 2px 0 0; }
 .approve .fix .again { align-self: center; color: var(--t60); font-size: 12.5px; }
 .approve:focus-visible .fix .btn:first-child { outline: 2px solid var(--t60); outline-offset: 2px; }
@@ -566,6 +567,7 @@ button.job-line[aria-expanded="true"] { background: var(--stone); }
 .page b { overflow-wrap: anywhere; }
 /* the private desk's tray: what Wilco may do, the screen as it last saw it, live only while it looks */
 .pc { display: grid; gap: 8px; }
+.pc[hidden] { display: none; }
 .pc .help { margin: 0; color: var(--t60); font-size: 12.5px; line-height: 1.45; }
 .pc .seen { justify-self: start; width: 120px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); cursor: zoom-in; }
 .pc .seen.big { width: 100%; cursor: zoom-out; }
@@ -584,11 +586,14 @@ button.job-line[aria-expanded="true"] { background: var(--stone); }
 /* a thumbnail at the tray's height for it, as wide as the page's shape makes it; a tap shows it whole */
 .browse .seen { justify-self: start; width: auto; height: 96px; max-width: 100%; object-fit: contain; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); cursor: zoom-in; }
 .browse .seen.big { width: 100%; height: auto; cursor: zoom-out; }
-.browse .mode { display: flex; gap: 0; justify-self: start; }
-.browse .mode .act { border-radius: 0; color: var(--t60); }
-.browse .mode .act:first-child { border-radius: var(--r-ctl) 0 0 var(--r-ctl); }
-.browse .mode .act:last-child { border-radius: 0 var(--r-ctl) var(--r-ctl) 0; margin-left: -1px; }
-.browse .mode .act[aria-pressed="true"] { background: var(--stone); color: var(--ink); }
+.browse .mode, .pc .mode { display: flex; gap: 0; justify-self: start; }
+.pc .mode[hidden] { display: none; }
+.browse .mode .act, .pc .mode .act { border-radius: 0; color: var(--t60); }
+.browse .mode .act:first-child, .pc .mode .act:first-child { border-radius: var(--r-ctl) 0 0 var(--r-ctl); }
+.browse .mode .act:last-child, .pc .mode .act:last-child { border-radius: 0 var(--r-ctl) var(--r-ctl) 0; margin-left: -1px; }
+.browse .mode .act[aria-pressed="true"], .pc .mode .act[aria-pressed="true"] { background: var(--stone); color: var(--ink); }
+.pc .stop kbd { font: inherit; font-weight: 400; color: var(--t60); margin-left: 6px; }
+.pc .stop kbd[hidden] { display: none; }
 .browse .why { margin: 0; color: var(--t60); font-size: 12.5px; }
 .browse .why.needs { color: var(--red); }
 .browse .dialog { display: grid; gap: 6px; padding: 8px 10px; border-radius: 8px; outline: 1px solid var(--red); }

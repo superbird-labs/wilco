@@ -48,6 +48,8 @@ const MASK_DIRS: [&str; 7] = [
     "/etc/credstore.encrypted",
 ];
 const NO_BWRAP: &str = "The workshop needs bubblewrap (bwrap). Install the bubblewrap package.";
+const NO_USERNS_APPARMOR: &str = "Ubuntu's AppArmor stops the workshop's sandbox. Allow it with: sudo cp /usr/share/wilco/apparmor/wilco-bwrap /etc/apparmor.d/ && sudo systemctl reload apparmor";
+const NO_USERNS: &str = "This computer's kernel does not allow the workshop's sandbox. Ask an administrator to allow unprivileged user namespaces (user.max_user_namespaces above 0, kernel.unprivileged_userns_clone=1).";
 const NO_RESOLVER: &str = "The internet cannot go on: /etc/resolv.conf points to a file that is not there. Check this computer's network settings, then turn the internet on again.";
 const NO_SYSTEMD: &str = "The workshop needs systemd's user session (systemd-run --user).";
 
@@ -689,6 +691,30 @@ pub fn for_model(r: &Ran) -> String {
     m
 }
 
+/// What bwrap said when the kernel or AppArmor would not let it make a
+/// namespace. Ubuntu 24.04 lets it start, then refuses the loopback address.
+fn userns_refusal(stderr: &str, apparmor_restricts: bool) -> Option<&'static str> {
+    const SIGNS: [&str; 4] = [
+        "loopback: Failed RTM_NEWADDR",
+        "No permissions to create new namespace",
+        "Creating new namespace failed",
+        "setting up uid map",
+    ];
+    SIGNS
+        .iter()
+        .any(|s| stderr.contains(s))
+        .then_some(if apparmor_restricts {
+            NO_USERNS_APPARMOR
+        } else {
+            NO_USERNS
+        })
+}
+
+/// A `missing()` answer that is the kernel or AppArmor refusing, not a missing program.
+pub fn userns_refused(why: &str) -> bool {
+    why == NO_USERNS || why == NO_USERNS_APPARMOR
+}
+
 pub fn missing() -> Option<String> {
     let works = |c: &mut Command| {
         c.stdout(Stdio::null())
@@ -704,8 +730,23 @@ pub fn missing() -> Option<String> {
         "--",
         "/usr/bin/true",
     ];
-    if !works(Command::new("bwrap").args(bwrap)) {
-        return Some(NO_BWRAP.into());
+    match Command::new("bwrap")
+        .args(bwrap)
+        .stdout(Stdio::null())
+        .output()
+    {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let restricts =
+                fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+                    .is_ok_and(|v| v.trim() == "1");
+            return Some(
+                userns_refusal(&String::from_utf8_lossy(&o.stderr), restricts)
+                    .unwrap_or(NO_BWRAP)
+                    .into(),
+            );
+        }
+        Err(_) => return Some(NO_BWRAP.into()),
     }
     let scope = [
         "--user",
@@ -746,6 +787,22 @@ mod tests {
         assert!(!any_live(""));
         let both = line("inactive", "dead") + &line("deactivating", "stop-sigkill");
         assert!(any_live(&both), "one live scope among the gone ones");
+    }
+
+    #[test]
+    fn a_refused_namespace_says_apparmor_or_the_kernel() {
+        let ubuntu = "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n";
+        assert_eq!(userns_refusal(ubuntu, true), Some(NO_USERNS_APPARMOR));
+        assert_eq!(userns_refusal(ubuntu, false), Some(NO_USERNS));
+        let off = "bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces.\n";
+        assert_eq!(userns_refusal(off, false), Some(NO_USERNS));
+        assert_eq!(userns_refusal("", true), None);
+        assert_eq!(
+            userns_refusal("bwrap: execvp true: No such file or directory\n", true),
+            None
+        );
+        assert!(userns_refused(NO_USERNS) && userns_refused(NO_USERNS_APPARMOR));
+        assert!(!userns_refused(NO_BWRAP));
     }
 
     fn s(v: &[&str]) -> Vec<String> {

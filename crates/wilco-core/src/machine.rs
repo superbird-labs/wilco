@@ -29,6 +29,7 @@ pub enum MachineClass {
     Gpu12Plus,
     Cpu8,
     Cpu16Plus,
+    Pi5,
 }
 
 impl MachineClass {
@@ -39,6 +40,7 @@ impl MachineClass {
             MachineClass::Gpu12Plus => "gpu12plus",
             MachineClass::Cpu8 => "cpu8",
             MachineClass::Cpu16Plus => "cpu16plus",
+            MachineClass::Pi5 => "pi5",
         }
     }
 }
@@ -50,6 +52,10 @@ pub struct Machine {
     pub cards: Vec<Card>,
     pub nvidia_driver: Option<String>,
     pub class: MachineClass,
+    /// The device-tree model on boards such as the Pi (`Raspberry Pi 5 Model B Rev 1.0`).
+    pub board: Option<String>,
+    /// Built-in graphics with a Vulkan driver the engine can use (Apple's, on Asahi).
+    pub soc_vulkan: bool,
 }
 
 fn vendor_of(id: &str) -> Vendor {
@@ -139,8 +145,11 @@ pub fn cards_from(
         .collect()
 }
 
-/// Class from the largest discrete card, else from memory.
-pub fn class_for(cards: &[Card], total_ram: u64) -> MachineClass {
+/// Class from the board (a Pi 5), else the largest discrete card, else memory.
+pub fn class_for(cards: &[Card], total_ram: u64, board: Option<&str>) -> MachineClass {
+    if board.is_some_and(|b| b.starts_with("Raspberry Pi 5")) {
+        return MachineClass::Pi5;
+    }
     let vram = cards
         .iter()
         .filter(|c| matches!(c.vendor, Vendor::Nvidia | Vendor::Amd))
@@ -201,9 +210,57 @@ fn parse_cpu(txt: &str) -> (String, usize) {
             .and_then(|r| r.trim_start().strip_prefix(':'))
             .map(|v| v.trim().to_string())
     };
-    let name = txt.lines().find_map(|l| field(l, "model name"));
+    let name = txt
+        .lines()
+        .find_map(|l| field(l, "model name"))
+        .or_else(|| {
+            let imp = txt.lines().find_map(|l| field(l, "CPU implementer"))?;
+            let part = txt
+                .lines()
+                .find_map(|l| field(l, "CPU part"))
+                .unwrap_or_default();
+            Some(
+                match (imp.as_str(), part.as_str()) {
+                    ("0x41", "0xd0b") => "Arm Cortex-A76",
+                    ("0x41", "0xd08") => "Arm Cortex-A72",
+                    ("0x41", "0xd03") => "Arm Cortex-A53",
+                    ("0x61", _) => "Apple silicon",
+                    _ => "Arm processor",
+                }
+                .into(),
+            )
+        });
     let threads = txt.lines().filter_map(|l| field(l, "processor")).count();
     (name.unwrap_or_default(), threads)
+}
+
+/// The device-tree model, without its trailing NUL; None off boards or when empty.
+pub fn read_board(path: &Path) -> Option<String> {
+    let b = std::fs::read(path).ok()?;
+    let s = String::from_utf8_lossy(&b);
+    let s = s.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// True when a card under `drm_root` runs the asahi driver and an `asahi_icd*`
+/// Vulkan file sits in one of `icd_dirs`.
+pub fn soc_vulkan(drm_root: &Path, icd_dirs: &[&Path]) -> bool {
+    let driver = std::fs::read_dir(drm_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            std::fs::read_link(e.path().join("device/driver"))
+                .is_ok_and(|l| l.file_name().is_some_and(|n| n == "asahi"))
+        });
+    driver
+        && icd_dirs.iter().any(|d| {
+            std::fs::read_dir(d)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("asahi_icd"))
+        })
 }
 
 pub fn detect() -> Machine {
@@ -216,13 +273,31 @@ pub fn detect() -> Machine {
         ],
     )
     .and_then(|s| parse_nvidia_gpu(&s));
-    let cards = cards_from(&read_drm(Path::new("/sys/class/drm")), nv.as_ref());
-    let class = class_for(&cards, ram);
+    let drm = Path::new("/sys/class/drm");
+    let mut cards = cards_from(&read_drm(drm), nv.as_ref());
+    let soc = soc_vulkan(
+        drm,
+        &[
+            Path::new("/usr/share/vulkan/icd.d"),
+            Path::new("/etc/vulkan/icd.d"),
+        ],
+    );
+    if soc {
+        cards.push(Card {
+            vendor: Vendor::Other,
+            name: "Apple graphics".into(),
+            vram: 0,
+        });
+    }
+    let board = read_board(Path::new("/proc/device-tree/model"));
+    let class = class_for(&cards, ram, board.as_deref());
     Machine {
         ram,
         cards,
         nvidia_driver: nv.map(|n| n.2),
         class,
+        board,
+        soc_vulkan: soc,
     }
 }
 
@@ -334,7 +409,7 @@ mod tests {
 
     #[test]
     fn this_laptop_is_gpu4() {
-        assert_eq!(class_for(&cards_4gb(), 31 * GIB), MachineClass::Gpu4);
+        assert_eq!(class_for(&cards_4gb(), 31 * GIB, None), MachineClass::Gpu4);
         assert_eq!(MachineClass::Gpu4.as_str(), "gpu4");
     }
 
@@ -347,13 +422,16 @@ mod tests {
                 vram: g * GIB,
             }]
         };
-        assert_eq!(class_for(&card(8), 16 * GIB), MachineClass::Gpu8);
-        assert_eq!(class_for(&card(24), 16 * GIB), MachineClass::Gpu12Plus);
+        assert_eq!(class_for(&card(8), 16 * GIB, None), MachineClass::Gpu8);
+        assert_eq!(
+            class_for(&card(24), 16 * GIB, None),
+            MachineClass::Gpu12Plus
+        );
     }
 
     #[test]
     fn no_card_and_8gb_is_cpu8() {
-        assert_eq!(class_for(&[], 8 * GIB), MachineClass::Cpu8);
+        assert_eq!(class_for(&[], 8 * GIB, None), MachineClass::Cpu8);
     }
 
     #[test]
@@ -363,6 +441,88 @@ mod tests {
             name: "i".into(),
             vram: 0,
         }];
-        assert_eq!(class_for(&intel, 32 * GIB), MachineClass::Cpu16Plus);
+        assert_eq!(class_for(&intel, 32 * GIB, None), MachineClass::Cpu16Plus);
+    }
+
+    #[test]
+    fn reads_the_pi5_processor_and_board() {
+        let t = include_str!("../tests/fixtures/machine/pi5-cpuinfo");
+        assert_eq!(parse_cpu(t), ("Arm Cortex-A76".into(), 4));
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("model");
+        std::fs::write(
+            &f,
+            include_bytes!("../tests/fixtures/machine/pi5-device-tree-model"),
+        )
+        .unwrap();
+        assert_eq!(
+            read_board(&f).as_deref(),
+            Some("Raspberry Pi 5 Model B Rev 1.0")
+        );
+        assert_eq!(read_board(&d.path().join("none")), None);
+    }
+
+    #[test]
+    fn reads_apple_silicon_under_asahi() {
+        let t = include_str!("../tests/fixtures/machine/asahi-m2-cpuinfo");
+        assert_eq!(parse_cpu(t), ("Apple silicon".into(), 8));
+    }
+
+    #[test]
+    fn other_arm_cores_are_named() {
+        let t = |imp: &str, part: &str| {
+            format!("processor\t: 0\nCPU implementer\t: {imp}\nCPU part\t: {part}\n")
+        };
+        assert_eq!(parse_cpu(&t("0x41", "0xd08")).0, "Arm Cortex-A72");
+        assert_eq!(parse_cpu(&t("0x41", "0xd03")).0, "Arm Cortex-A53");
+        assert_eq!(parse_cpu(&t("0x51", "0x001")).0, "Arm processor");
+    }
+
+    #[test]
+    fn only_a_pi5_gets_the_pi5_class() {
+        let pi5 = Some("Raspberry Pi 5 Model B Rev 1.0");
+        assert_eq!(class_for(&[], 8 * GIB, pi5), MachineClass::Pi5);
+        assert_eq!(
+            class_for(&[], 8 * GIB, Some("Raspberry Pi 4 Model B Rev 1.4")),
+            MachineClass::Cpu8
+        );
+        assert_eq!(
+            class_for(&[], 16 * GIB, Some("Apple MacBook Air (13-inch, M2, 2022)")),
+            MachineClass::Cpu16Plus
+        );
+        assert_eq!(class_for(&[], 8 * GIB, None), MachineClass::Cpu8);
+        assert_eq!(MachineClass::Pi5.as_str(), "pi5");
+    }
+
+    #[test]
+    fn asahi_vulkan_needs_the_asahi_driver_and_its_icd() {
+        let d = tempfile::tempdir().unwrap();
+        let drm_with = |name: &str, driver: &str| {
+            let root = d.path().join(name);
+            let dev = root.join("card0/device");
+            let target = d.path().join(format!("{name}-bus/drivers/{driver}"));
+            std::fs::create_dir_all(&dev).unwrap();
+            std::fs::create_dir_all(&target).unwrap();
+            std::os::unix::fs::symlink(&target, dev.join("driver")).unwrap();
+            root
+        };
+        let icd = |name: &str, file: Option<&str>| {
+            let dir = d.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            if let Some(f) = file {
+                std::fs::write(dir.join(f), "{}").unwrap();
+            }
+            dir
+        };
+        let asahi = drm_with("asahi", "asahi");
+        let pi = drm_with("pi", "v3d");
+        let with = icd("with", Some("asahi_icd.aarch64.json"));
+        let broadcom = icd("broadcom", Some("broadcom_icd.aarch64.json"));
+        let empty = icd("empty", None);
+        assert!(soc_vulkan(&asahi, &[&empty, &with]));
+        assert!(!soc_vulkan(&asahi, &[&empty]));
+        assert!(!soc_vulkan(&asahi, &[&d.path().join("nowhere")]));
+        assert!(!soc_vulkan(&pi, &[&broadcom]));
+        assert!(!soc_vulkan(&pi, &[&with]));
     }
 }

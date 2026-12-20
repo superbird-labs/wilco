@@ -28,6 +28,8 @@ const MOST_DOWNLOAD: u64 = 600 << 20;
 const MOST_UNPACKED: u64 = 2 << 30;
 const MOST_ENTRIES: usize = 5_000;
 
+/// What a job says when it needs a browser and the crew has none.
+pub const NEEDS_BROWSER: &str = "Needs a browser";
 const STOPPED: &str = "Stopped.";
 const THERE: &str = "A browser is already there. Wilco does not replace it.";
 const FINGERPRINT: &str =
@@ -39,6 +41,20 @@ const NO_BROWSER: &str =
 const SLOW_LOOKUP: &str =
     "Could not reach Chrome for Testing: the name lookup took too long. Check the network and try again.";
 const TOO_BIG: &str = "The download was far bigger than the browser is, so Wilco deleted it.";
+
+/// Chrome for Testing has a Linux build for x86-64 only.
+pub fn get_offered(arch: &str) -> bool {
+    arch == "x86_64"
+}
+
+/// Why the crew has no browser and what to do: Get one where it is offered, else install Chromium.
+pub fn no_browser_line(arch: &str, install: Option<String>) -> String {
+    match (get_offered(arch), install) {
+        (true, _) => NEEDS_BROWSER.into(),
+        (false, Some(c)) => format!("Install Chromium from your package manager: {c}"),
+        (false, None) => "Install Chromium from your package manager.".into(),
+    }
+}
 
 pub fn url(version: &str) -> String {
     format!("{HOME}{version}/linux64/chrome-linux64.zip")
@@ -340,6 +356,20 @@ mod tests {
         "The download did not match the fingerprint kept in Wilco, so Wilco deleted it.";
     const OUTSIDE: &str =
         "The download held a file that would land outside its folder, so Wilco deleted it.";
+
+    #[test]
+    fn on_arm_linux_the_browser_line_says_how_to_install_chromium() {
+        assert!(get_offered("x86_64") && !get_offered("aarch64"));
+        assert_eq!(
+            no_browser_line("aarch64", Some("sudo apt install chromium".into())),
+            "Install Chromium from your package manager: sudo apt install chromium"
+        );
+        assert_eq!(
+            no_browser_line("aarch64", None),
+            "Install Chromium from your package manager."
+        );
+        assert_eq!(no_browser_line("x86_64", None), NEEDS_BROWSER);
+    }
 
     fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));

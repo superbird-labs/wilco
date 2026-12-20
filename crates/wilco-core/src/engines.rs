@@ -11,12 +11,18 @@ pub const LLAMA_BUILD: &str = "b13265";
 /// stable-diffusion.cpp, for Draw. Its Linux builds are Vulkan or CPU (no CUDA).
 pub const SD_BUILD: &str = "master-1243-999f489";
 
-pub fn sd_asset(v: Variant) -> String {
+pub const NO_DRAW: &str = "Draw is not on Linux ARM yet.";
+
+/// None on aarch64: there is no drawing engine for it.
+pub fn sd_asset(v: Variant, arch: &str) -> Option<String> {
+    if arch == "aarch64" {
+        return None;
+    }
     let commit = SD_BUILD.rsplit('-').next().unwrap_or_default();
-    match v {
+    Some(match v {
         Variant::Cpu => format!("sd-master-{commit}-bin-Linux-Ubuntu-24.04-x86_64.zip"),
         _ => format!("sd-master-{commit}-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"),
-    }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +50,12 @@ impl Variant {
 /// needs 570+), else Vulkan for any discrete card, else the CPU build.
 /// ROCm is never picked automatically yet: Vulkan covers AMD cards.
 pub fn variant_for(m: &Machine) -> Variant {
+    variant_on(m, std::env::consts::ARCH)
+}
+
+/// On aarch64 there is no CUDA 12 build: a 570 to 579 driver gets Vulkan, and
+/// built-in graphics with a Vulkan driver (Asahi) gets Vulkan too.
+pub fn variant_on(m: &Machine, arch: &str) -> Variant {
     let has = |v: Vendor| m.cards.iter().any(|c| c.vendor == v);
     let major = m
         .nvidia_driver
@@ -51,21 +63,24 @@ pub fn variant_for(m: &Machine) -> Variant {
         .and_then(|d| d.split('.').next()?.parse::<u32>().ok());
     match major {
         Some(d) if has(Vendor::Nvidia) && d >= 580 => Variant::Cuda13,
-        Some(d) if has(Vendor::Nvidia) && d >= 570 => Variant::Cuda12,
-        _ if has(Vendor::Nvidia) || has(Vendor::Amd) => Variant::Vulkan,
+        Some(d) if has(Vendor::Nvidia) && d >= 570 && arch != "aarch64" => Variant::Cuda12,
+        _ if has(Vendor::Nvidia) || has(Vendor::Amd) || (arch == "aarch64" && m.soc_vulkan) => {
+            Variant::Vulkan
+        }
         _ => Variant::Cpu,
     }
 }
 
-pub fn asset_names(build: &str, v: Variant) -> Vec<String> {
+pub fn asset_names(build: &str, v: Variant, arch: &str) -> Vec<String> {
+    let a = if arch == "aarch64" { "arm64" } else { "x64" };
     match v {
-        Variant::Cpu => vec![format!("llama-{build}-bin-ubuntu-x64.tar.gz")],
+        Variant::Cpu => vec![format!("llama-{build}-bin-ubuntu-{a}.tar.gz")],
         Variant::Cuda12 | Variant::Cuda13 => vec![
-            format!("llama-{build}-bin-ubuntu-{}-x64.tar.gz", v.as_str()),
-            format!("cudart-llama-{build}-bin-ubuntu-{}-x64.tar.gz", v.as_str()),
+            format!("llama-{build}-bin-ubuntu-{}-{a}.tar.gz", v.as_str()),
+            format!("cudart-llama-{build}-bin-ubuntu-{}-{a}.tar.gz", v.as_str()),
         ],
         _ => vec![format!(
-            "llama-{build}-bin-ubuntu-{}-x64.tar.gz",
+            "llama-{build}-bin-ubuntu-{}-{a}.tar.gz",
             v.as_str()
         )],
     }
@@ -282,7 +297,7 @@ pub fn ensure_llama_in(
     let dir = root
         .join("engines")
         .join(format!("{LLAMA_BUILD}-{}", v.as_str()));
-    let assets = asset_names(LLAMA_BUILD, v);
+    let assets = asset_names(LLAMA_BUILD, v, std::env::consts::ARCH);
     ensure_release(
         &dir,
         "ggml-org/llama.cpp",
@@ -294,8 +309,8 @@ pub fn ensure_llama_in(
     )
 }
 
-fn sd_dir(m: &Machine) -> PathBuf {
-    let kind = if sd_asset(variant_for(m)).ends_with("-vulkan.zip") {
+fn sd_dir(m: &Machine, arch: &str) -> PathBuf {
+    let kind = if sd_asset(variant_on(m, arch), arch).is_some_and(|a| a.ends_with("-vulkan.zip")) {
         "vulkan"
     } else {
         "cpu"
@@ -307,7 +322,12 @@ fn sd_dir(m: &Machine) -> PathBuf {
 
 /// The drawing engine is downloaded already.
 pub fn sd_ready(m: &Machine) -> bool {
-    find_file(&sd_dir(m), "sd-server").is_some()
+    sd_ready_on(m, std::env::consts::ARCH)
+}
+
+fn sd_ready_on(m: &Machine, arch: &str) -> bool {
+    sd_asset(variant_on(m, arch), arch).is_some()
+        && find_file(&sd_dir(m, arch), "sd-server").is_some()
 }
 
 /// `sd-server` for Draw, under `<data>/engines/sd-<commit>-<vulkan|cpu>/`.
@@ -317,9 +337,18 @@ pub fn ensure_sd(
     on_progress: &mut dyn FnMut(u64, u64),
     stop: &AtomicBool,
 ) -> Result<PathBuf, String> {
-    let asset = sd_asset(variant_for(m));
+    ensure_sd_on(m, std::env::consts::ARCH, on_progress, stop)
+}
+
+fn ensure_sd_on(
+    m: &Machine,
+    arch: &str,
+    on_progress: &mut dyn FnMut(u64, u64),
+    stop: &AtomicBool,
+) -> Result<PathBuf, String> {
+    let asset = sd_asset(variant_on(m, arch), arch).ok_or(NO_DRAW)?;
     ensure_release(
-        &sd_dir(m),
+        &sd_dir(m, arch),
         "leejet/stable-diffusion.cpp",
         SD_BUILD,
         &[asset],
@@ -368,18 +397,19 @@ mod tests {
 
     #[test]
     fn the_drawing_engine_is_vulkan_on_a_graphics_card_and_cpu_without() {
+        let sd = |v| sd_asset(v, "x86_64").unwrap();
+        let vk = "sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip";
+        assert_eq!(sd(Variant::Cuda13), vk);
+        assert_eq!(sd(Variant::Vulkan), vk);
         assert_eq!(
-            sd_asset(Variant::Cuda13),
-            "sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"
-        );
-        assert_eq!(
-            sd_asset(Variant::Vulkan),
-            "sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"
-        );
-        assert_eq!(
-            sd_asset(Variant::Cpu),
+            sd(Variant::Cpu),
             "sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64.zip"
         );
+    }
+    #[test]
+    fn there_is_no_drawing_engine_on_arm() {
+        assert_eq!(sd_asset(Variant::Cpu, "aarch64"), None);
+        assert_eq!(sd_asset(Variant::Vulkan, "aarch64"), None);
     }
     use crate::machine::{Card, MachineClass};
 
@@ -389,6 +419,8 @@ mod tests {
             cards,
             nvidia_driver: driver.map(String::from),
             class: MachineClass::Gpu4,
+            board: None,
+            soc_vulkan: false,
         }
     }
     fn card(vendor: Vendor) -> Card {
@@ -407,38 +439,38 @@ mod tests {
 
     #[test]
     fn nvidia_driver_620_gets_cuda13() {
-        assert_eq!(variant_for(&nvidia("620.85.02")), Variant::Cuda13);
+        assert_eq!(variant_on(&nvidia("620.85.02"), "x86_64"), Variant::Cuda13);
     }
     #[test]
     fn nvidia_driver_570_gets_cuda12() {
-        assert_eq!(variant_for(&nvidia("570.10")), Variant::Cuda12);
+        assert_eq!(variant_on(&nvidia("570.10"), "x86_64"), Variant::Cuda12);
     }
     #[test]
     fn old_nvidia_driver_gets_vulkan() {
-        assert_eq!(variant_for(&nvidia("535.1")), Variant::Vulkan);
+        assert_eq!(variant_on(&nvidia("535.1"), "x86_64"), Variant::Vulkan);
     }
     #[test]
     fn nvidia_card_without_driver_gets_vulkan() {
         assert_eq!(
-            variant_for(&machine(vec![card(Vendor::Nvidia)], None)),
+            variant_on(&machine(vec![card(Vendor::Nvidia)], None), "x86_64"),
             Variant::Vulkan
         );
     }
     #[test]
     fn amd_card_gets_vulkan() {
         assert_eq!(
-            variant_for(&machine(vec![card(Vendor::Amd)], None)),
+            variant_on(&machine(vec![card(Vendor::Amd)], None), "x86_64"),
             Variant::Vulkan
         );
     }
     #[test]
     fn no_card_gets_cpu() {
-        assert_eq!(variant_for(&machine(vec![], None)), Variant::Cpu);
+        assert_eq!(variant_on(&machine(vec![], None), "x86_64"), Variant::Cpu);
     }
     #[test]
     fn cuda13_assets_include_cudart() {
         assert_eq!(
-            asset_names("b13171", Variant::Cuda13),
+            asset_names("b13171", Variant::Cuda13, "x86_64"),
             vec![
                 "llama-b13171-bin-ubuntu-cuda-13.5-x64.tar.gz".to_string(),
                 "cudart-llama-b13171-bin-ubuntu-cuda-13.5-x64.tar.gz".to_string()
@@ -448,13 +480,73 @@ mod tests {
     #[test]
     fn vulkan_and_cpu_asset_names() {
         assert_eq!(
-            asset_names("b13171", Variant::Vulkan),
+            asset_names("b13171", Variant::Vulkan, "x86_64"),
             vec!["llama-b13171-bin-ubuntu-vulkan-x64.tar.gz".to_string()]
         );
         assert_eq!(
-            asset_names("b13171", Variant::Cpu),
+            asset_names("b13171", Variant::Cpu, "x86_64"),
             vec!["llama-b13171-bin-ubuntu-x64.tar.gz".to_string()]
         );
+    }
+    #[test]
+    fn the_pi5_gets_the_arm_processor_build() {
+        let pi = machine(vec![], None);
+        assert_eq!(variant_on(&pi, "aarch64"), Variant::Cpu);
+        assert_eq!(
+            asset_names("b13265", Variant::Cpu, "aarch64"),
+            ["llama-b13265-bin-ubuntu-arm64.tar.gz"]
+        );
+    }
+    #[test]
+    fn asahi_gets_the_arm_vulkan_build() {
+        let mac = Machine {
+            soc_vulkan: true,
+            ..machine(vec![], None)
+        };
+        assert_eq!(variant_on(&mac, "aarch64"), Variant::Vulkan);
+        assert_eq!(variant_on(&mac, "x86_64"), Variant::Cpu);
+        assert_eq!(
+            asset_names("b13265", Variant::Vulkan, "aarch64"),
+            ["llama-b13265-bin-ubuntu-vulkan-arm64.tar.gz"]
+        );
+    }
+    #[test]
+    fn nvidia_on_arm_is_cuda13_or_vulkan_never_cuda12() {
+        assert_eq!(variant_on(&nvidia("620.85.02"), "aarch64"), Variant::Cuda13);
+        assert_eq!(variant_on(&nvidia("575.1"), "aarch64"), Variant::Vulkan);
+        assert_eq!(
+            asset_names("b13265", Variant::Cuda13, "aarch64"),
+            [
+                "llama-b13265-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+                "cudart-llama-b13265-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+            ]
+        );
+    }
+    #[test]
+    fn every_asset_we_ask_for_is_in_the_pinned_release() {
+        let have = include_str!("../tests/fixtures/llama-b13265-assets.txt");
+        for arch in ["x86_64", "aarch64"] {
+            for v in [
+                Variant::Cpu,
+                Variant::Vulkan,
+                Variant::Cuda12,
+                Variant::Cuda13,
+            ] {
+                if arch == "aarch64" && v == Variant::Cuda12 {
+                    continue;
+                }
+                for a in asset_names(LLAMA_BUILD, v, arch) {
+                    assert!(have.lines().any(|l| l == a), "{a}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn no_drawing_engine_means_not_ready_and_a_plain_line() {
+        let m = machine(vec![], None);
+        assert!(!sd_ready_on(&m, "aarch64"));
+        let r = ensure_sd_on(&m, "aarch64", &mut |_, _| {}, &AtomicBool::new(false));
+        assert_eq!(r, Err(NO_DRAW.to_string()));
     }
     #[test]
     fn a_second_engine_download_waits_for_the_first_and_uses_what_it_got() {

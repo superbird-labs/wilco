@@ -63,6 +63,25 @@ pub struct Desk {
     /// the focus between actions.
     /// It also types: see `type_text`.
     keyboard: Mutex<(Connection, ZwpVirtualKeyboardV1)>,
+    /// Your screen: the person's own desktop, where every action asks (see `Tool::always_asks`).
+    pub real: bool,
+    /// The person's Hyprland instance, on Your screen under Hyprland: windows and screens
+    /// come from hyprctl instead of swaymsg.
+    hypr: Option<String>,
+    /// On Your screen: hides Wilco's panel while a look or an action runs (true), shows it again.
+    /// An error: the panel is not known to be gone, and nothing may act.
+    aside: Option<Box<StepAside>>,
+}
+
+/// Wilco's panel out of the way while it lives (see `Desk::aside`).
+struct Aside<'a>(&'a Desk);
+
+impl Drop for Aside<'_> {
+    fn drop(&mut self) {
+        if let Some(f) = &self.0.aside {
+            let _ = f(false);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -197,9 +216,55 @@ impl Desk {
             helpers: vec![],
             guard: None,
             last: Mutex::new(None),
+            real: false,
+            hypr: None,
+            aside: None,
         };
         desk.size = desk.screen(&AtomicBool::new(false))?;
         Ok(desk)
+    }
+
+    /// Your screen: the person's own session `s`. Every action on it asks, whatever the
+    /// approval setting says; `aside` hides Wilco's panel while a look or an action runs, so
+    /// the picture and the input reach the person's windows, not the panel over them.
+    pub fn yours(
+        s: &crate::screen::Session,
+        aside: impl Fn(bool) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Result<Desk, String> {
+        use crate::screen::Ipc;
+        let (swaysock, hypr) = match &s.ipc {
+            Ipc::Sway(sock) => (sock.clone(), None),
+            Ipc::Hypr(sig) => (PathBuf::new(), Some(sig.clone())),
+        };
+        let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+            .ok()
+            .filter(|b| !b.is_empty());
+        let mut desk = Desk {
+            keyboard: Mutex::new(keyboard(&s.display)?),
+            display: s.display.clone(),
+            swaysock,
+            size: (0, 0),
+            bus,
+            sway: None,
+            helpers: vec![],
+            guard: None,
+            last: Mutex::new(None),
+            real: true,
+            hypr,
+            aside: Some(Box::new(aside)),
+        };
+        desk.size = desk.screen(&AtomicBool::new(false))?;
+        Ok(desk)
+    }
+
+    /// Wilco's panel steps aside until the returned guard goes (on Your screen only); an
+    /// error when it is not known to be gone: keys or clicks could reach the panel then.
+    fn aside(&self) -> Result<Aside<'_>, String> {
+        let guard = Aside(self);
+        if let Some(f) = &self.aside {
+            f(true)?; // the guard brings it back
+        }
+        Ok(guard)
     }
 
     pub fn stop(self) {}
@@ -207,17 +272,7 @@ impl Desk {
     /// The screen's size now, in the desk's own (logical) units: the person's desktop may
     /// have resized the desk's window.
     pub fn screen(&self, stop: &AtomicBool) -> Result<(u32, u32), String> {
-        let outputs = self.sway_json("get_outputs", stop)?;
-        let screen = outputs
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|o| o["active"] == true);
-        let rect = |k: &str| screen.and_then(|o| o["rect"][k].as_u64()).unwrap_or(0) as u32;
-        match (rect("width"), rect("height")) {
-            (0, _) | (_, 0) => Err("The desk has no screen yet.".into()),
-            size => Ok(size),
-        }
+        layout(&self.sway_json("get_outputs", stop)?, self.real)
     }
 
     /// `bin`, aimed at this desk only.
@@ -232,6 +287,12 @@ impl Desk {
             .env_remove("DISPLAY");
         if let Some(dir) = self.display.parent() {
             cmd.env("XDG_RUNTIME_DIR", dir);
+        }
+        if self.swaysock.as_os_str().is_empty() {
+            cmd.env_remove("SWAYSOCK");
+        }
+        if let Some(sig) = &self.hypr {
+            cmd.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
         }
         if let Some(bus) = &self.bus {
             cmd.env("DBUS_SESSION_BUS_ADDRESS", bus);
@@ -397,6 +458,19 @@ impl Desk {
         stop: &AtomicBool,
         until: Instant,
     ) -> Result<Value, String> {
+        if self.hypr.is_some() {
+            let get = |what: &str| -> Result<Value, String> {
+                let mut cmd = self.command("hyprctl");
+                cmd.args(["-j", what]);
+                let out = output_in(&mut cmd, None, stop, Some(until))?;
+                serde_json::from_slice(&out)
+                    .map_err(|_| "Hyprland gave an answer Wilco could not read.".into())
+            };
+            return match what {
+                "get_outputs" => Ok(hypr_outputs(&get("monitors")?)),
+                _ => Ok(hypr_tree(&get("clients")?, &get("activewindow")?)),
+            };
+        }
         let mut cmd = self.command("swaymsg");
         cmd.arg("-s").arg(&self.swaysock).args(["-r", "-t", what]);
         let out = output_in(&mut cmd, None, stop, Some(until))?;
@@ -1271,10 +1345,12 @@ impl Tool for Look {
         "eye"
     }
     fn says(&self, _: &Value) -> (String, String) {
-        (
-            "Looking at the private desk".into(),
-            "Looked at the screen".into(),
-        )
+        let at = if self.0.real {
+            "your screen"
+        } else {
+            "the private desk"
+        };
+        (format!("Looking at {at}"), "Looked at the screen".into())
     }
     fn asks(&self, _: &Value, _: &Asked) -> Option<Approval> {
         None
@@ -1286,6 +1362,7 @@ impl Tool for Look {
         false
     }
     fn run(&self, _: &Value, stop: &AtomicBool) -> Result<Answer, String> {
+        let _aside = self.0.aside()?;
         let (picture, short) = look(&self.0, stop)?;
         let front = short
             .strip_prefix("looked at the screen: ")
@@ -1343,6 +1420,7 @@ impl Tool for LookCloser {
     }
     fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
         let c = cell_name(cell_arg(args).ok_or(NO_CELL)?);
+        let _aside = self.0.aside()?;
         let picture = look_closer(&self.0, &c, stop)?;
         Ok(Answer {
             text: format!("{c} and the cells around it, split into a finer grid: columns a to d, rows 1 to 4. Name a place by both, like {c} b2."),
@@ -1463,6 +1541,13 @@ fn verdict_now(desk: &Desk) -> Option<(Window, Verdict, Option<Field>)> {
     Some((w, verdict, field))
 }
 
+/// [`verdict_now`] for a card: on Your screen the panel steps aside while the guard reads,
+/// since the panel holds the keyboard and the window in front would show no focused field.
+fn verdict_asked(desk: &Desk) -> Option<(Window, Verdict, Option<Field>)> {
+    let _aside = desk.aside().ok()?;
+    verdict_now(desk)
+}
+
 /// A window as an approval names it: its title (else its app), with nothing hidden in it.
 fn title_or_desk(w: Option<&Window>) -> String {
     w.map_or("the desk".into(), |w| {
@@ -1481,12 +1566,126 @@ fn checked(stop: &AtomicBool) -> Result<(), String> {
 fn focus(desk: &Desk, id: i64, stop: &AtomicBool) -> Result<Window, String> {
     let w = windows(desk, stop)?.into_iter().find(|w| w.id == id);
     let w = w.ok_or("That window is not open any more. List the windows again.")?;
-    let mut cmd = desk.command("swaymsg");
-    cmd.arg("-s")
-        .arg(&desk.swaysock)
-        .arg(format!("[con_id={id}] focus"));
-    output(&mut cmd, stop)?;
+    let mut cmd = match desk.hypr {
+        Some(_) => desk.command("hyprctl"),
+        None => desk.command("swaymsg"),
+    };
+    match desk.hypr {
+        Some(_) => cmd.args(["dispatch", "focuswindow", &hypr_address(id)]),
+        None => cmd
+            .arg("-s")
+            .arg(&desk.swaysock)
+            .arg(format!("[con_id={id}] focus")),
+    };
+    let said = output(&mut cmd, stop)?;
+    if desk.hypr.is_some() {
+        hypr_dispatched(&said)?;
+    }
+    // on Your screen another window may take the front as this one gets it
+    if desk.real && !until(Duration::from_millis(500), || front_id(desk) == Some(id)) {
+        return Err(NOT_IN_FRONT.into());
+    }
     Ok(w)
+}
+
+const NOT_IN_FRONT: &str =
+    "The window you approved did not come to the front, so Wilco did nothing. Look again.";
+
+/// hyprctl's dispatch says "ok", or why not, and ends well either way.
+fn hypr_dispatched(said: &[u8]) -> Result<(), String> {
+    let said = String::from_utf8_lossy(said);
+    match said.trim() {
+        "ok" => Ok(()),
+        "" => Err("Hyprland did not answer the focus.".into()),
+        why => Err(format!(
+            "Hyprland would not bring the window to the front: {}",
+            clean_name(why)
+        )),
+    }
+}
+
+/// The screen's size from sway's outputs (`get_outputs`, or Hyprland's as [`hypr_outputs`]
+/// gives them): the private desk's one screen; on Your screen the box around every screen that
+/// is on, which must start at 0,0, where grim and the virtual pointer start counting.
+fn layout(outputs: &Value, real: bool) -> Result<(u32, u32), String> {
+    let on: Vec<[i64; 4]> = outputs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|o| o["active"] == true)
+        .map(|o| ["x", "y", "width", "height"].map(|k| o["rect"][k].as_i64().unwrap_or(0)))
+        .collect();
+    let size = match (real, on.first()) {
+        (_, None) => (0, 0),
+        (false, Some([_, _, w, h])) => (*w, *h),
+        (true, _) => {
+            if on.iter().any(|r| r[0] < 0 || r[1] < 0)
+                || !on.iter().any(|r| r[0] == 0)
+                || !on.iter().any(|r| r[1] == 0)
+            {
+                return Err("Your screen works only when your screens' layout starts at the top left, at 0,0. Use the private desk instead.".into());
+            }
+            let w = on.iter().map(|r| r[0] + r[2]).max().unwrap_or(0);
+            let h = on.iter().map(|r| r[1] + r[3]).max().unwrap_or(0);
+            (w, h)
+        }
+    };
+    match size {
+        (w, h) if w <= 0 || h <= 0 => Err("The desk has no screen yet.".into()),
+        (w, h) => Ok((w as u32, h as u32)),
+    }
+}
+
+/// Hyprland's windows as a sway tree: the windows that show, each with its process, app,
+/// title and place, and the one in front (`active`, `hyprctl -j activewindow`) focused.
+/// A window's number is its address.
+fn hypr_tree(clients: &Value, active: &Value) -> Value {
+    let id = |c: &Value| {
+        let a = c["address"].as_str().unwrap_or("");
+        i64::from_str_radix(a.trim_start_matches("0x"), 16).ok()
+    };
+    let front = id(active);
+    let nodes: Vec<Value> = clients
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["mapped"] == true && c["hidden"] != true)
+        .filter_map(|c| {
+            let n = id(c)?;
+            let xy = |v: &str, i: usize| c[v][i].as_i64().unwrap_or(0);
+            Some(json!({
+                "id": n, "pid": c["pid"], "type": "con", "app_id": c["class"], "name": c["title"],
+                "focused": Some(n) == front,
+                "rect": {"x": xy("at", 0), "y": xy("at", 1), "width": xy("size", 0), "height": xy("size", 1)},
+            }))
+        })
+        .collect();
+    json!({"id": 0, "nodes": nodes})
+}
+
+/// Hyprland's screens as sway's outputs, in logical units ([`layout`] adds them up).
+fn hypr_outputs(monitors: &Value) -> Value {
+    let mut out = vec![];
+    for m in monitors.as_array().into_iter().flatten() {
+        let scale = m["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0);
+        let px = |k: &str| (m[k].as_f64().unwrap_or(0.0) / scale).round() as i64;
+        // a screen turned a quarter is as wide as it was high
+        let turned = m["transform"].as_i64().unwrap_or(0) % 2 == 1;
+        let (mw, mh) = if turned {
+            (px("height"), px("width"))
+        } else {
+            (px("width"), px("height"))
+        };
+        let at = |k: &str| m[k].as_i64().unwrap_or(0);
+        out.push(json!({"active": m["disabled"] != true,
+            "rect": {"x": at("x"), "y": at("y"), "width": mw, "height": mh}}));
+    }
+    Value::Array(out)
+}
+
+/// The window `id` as hyprctl's dispatchers name it.
+fn hypr_address(id: i64) -> String {
+    format!("address:0x{id:x}")
 }
 
 /// The window the person approved, in front again (focused when another came forward).
@@ -1609,6 +1808,61 @@ pub struct Scroll(pub Arc<Desk>);
 
 const NO_MIDDLE: &str = "Wilco does not middle-click: it pastes into the field under the pointer.";
 
+/// [`button_of`], where on Your screen there is no right-click: its menu's Paste would paste
+/// whatever the person copied, a password too.
+fn button_on(real: bool, args: &Value) -> Result<Button, String> {
+    match button_of(args)? {
+        Button::Right if real => Err(
+            "On your screen Wilco does not right-click: its menu could paste what you copied."
+                .into(),
+        ),
+        b => Ok(b),
+    }
+}
+
+/// Keys that reach past the window on Your screen: Super runs the desktop's own shortcuts (apps,
+/// menus, commands), Ctrl+Alt+F-keys and Ctrl+Alt+Delete reach the system, and a paste (or
+/// Shift+F10's context menu) would paste the person's own clipboard. The Menu key is no key
+/// [`keys`] knows.
+fn real_keys_refused(k: &Combo) -> Result<(), String> {
+    let has = |m: &str| k.mods.contains(&m);
+    let fkey = k
+        .key
+        .strip_prefix('F')
+        .is_some_and(|n| n.parse::<u8>().is_ok());
+    if has("logo") {
+        return Err(
+            "On your screen Wilco does not press Super: it runs your desktop's own shortcuts."
+                .into(),
+        );
+    }
+    if has("ctrl") && has("alt") && (fkey || k.key == "Delete") {
+        return Err("On your screen Wilco does not press keys that reach the system.".into());
+    }
+    // shift+F10 opens a context menu, whose Paste is a key away
+    if pastes(k) || (k.key == "F10" && has("shift")) {
+        return Err("On your screen Wilco does not paste: the clipboard is yours.".into());
+    }
+    Ok(())
+}
+
+/// Wilco's panel away (true) or back; an error when it is not known to be away.
+type StepAside = dyn Fn(bool) -> Result<(), String> + Send + Sync;
+
+/// The window in front must be the one the person approved.
+fn still_front(approved: i64, front: Option<&Window>) -> Result<(), String> {
+    match front {
+        Some(w) if w.id == approved => Ok(()),
+        _ => Err(MOVED.into()),
+    }
+}
+
+/// Whether typing asks for the window in front before character `i`: on Your screen before
+/// every one (no field may show where the keys go), on the desk every 8.
+fn checks_front(real: bool, i: usize) -> bool {
+    real || (i.is_multiple_of(8) && i > 0)
+}
+
 fn button_of(args: &Value) -> Result<Button, String> {
     match args["button"].as_str().unwrap_or("left") {
         "left" => Ok(Button::Left),
@@ -1706,11 +1960,15 @@ impl Tool for Focus {
     fn acts(&self) -> bool {
         true
     }
+    fn always_asks(&self) -> bool {
+        self.0.real
+    }
     fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
         let id = args["window"]
             .as_i64()
             .ok_or("Name a window by its number from windows().")?;
         checked(stop)?;
+        let _aside = self.0.aside()?;
         let w = focus(&self.0, id, stop)?;
         let t = title_or_desk(Some(&w));
         Ok(Answer {
@@ -1743,7 +2001,7 @@ impl Tool for Click {
         (format!("Clicking {t}"), format!("Clicked {t}"))
     }
     fn asks(&self, args: &Value, _: &Asked) -> Option<Approval> {
-        let how = match button_of(args).ok()? {
+        let how = match button_on(self.0.real, args).ok()? {
             Button::Left => "Click",
             Button::Right => "Right-click",
         };
@@ -1755,7 +2013,7 @@ impl Tool for Click {
         self.0.unplan();
     }
     fn why_not(&self, args: &Value) -> String {
-        match button_of(args) {
+        match button_on(self.0.real, args) {
             Err(e) => e,
             Ok(_) => why_not_at(&self.0, &target_of(args)),
         }
@@ -1766,15 +2024,22 @@ impl Tool for Click {
     fn acts(&self) -> bool {
         true
     }
+    fn always_asks(&self) -> bool {
+        self.0.real
+    }
     fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
-        let button = button_of(args)?;
+        let button = button_on(self.0.real, args)?;
         let t = target_of(args);
         if !pointable(&t) {
             return Err(NO_PLACE.into());
         }
+        let _aside = self.0.aside()?;
         let (x, y, size) = aim_now(&self.0, &t, stop)?;
-        // a menu's Paste would bypass every check: nothing is left to paste
-        self.0.clear_clipboard("click", stop)?;
+        // a menu's Paste would bypass every check: nothing is left to paste on the desk. On
+        // Your screen the clipboard is the person's own, and every action there is asked
+        if !self.0.real {
+            self.0.clear_clipboard("click", stop)?;
+        }
         crate::pointer::connect(&self.0.display)?.click(x, y, size, button)?;
         Ok(Answer {
             text: format!("Clicked {}. Look again to see what changed.", shown(&t)),
@@ -1808,7 +2073,7 @@ impl Tool for Type {
         self.desk.unplan();
         let text = text_arg(args, "text");
         text_refused(&text).ok()?;
-        let (front, verdict, _) = verdict_now(&self.desk)?;
+        let (front, verdict, _) = verdict_asked(&self.desk)?;
         let note = verdict.ok()?;
         *self.pinned.lock().unwrap() = Some(front.id);
         Some(Approval {
@@ -1826,7 +2091,7 @@ impl Tool for Type {
         if let Err(e) = text_refused(&text_arg(args, "text")) {
             return e;
         }
-        match verdict_now(&self.desk) {
+        match verdict_asked(&self.desk) {
             None => NO_FRONT.into(),
             Some((_, Err(e), _)) => e,
             Some(_) => "This step could not be shown to you first, so it did not run.".into(),
@@ -1838,10 +2103,14 @@ impl Tool for Type {
     fn acts(&self) -> bool {
         true
     }
+    fn always_asks(&self) -> bool {
+        self.desk.real
+    }
     fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
         let text = text_arg(args, "text");
         text_refused(&text)?;
         let pinned = self.pinned.lock().unwrap().take();
+        let _aside = self.desk.aside()?;
         let w = pinned_front(&self.desk, pinned, stop)?;
         // the field may have changed while the person read the approval
         let (front, verdict, field) = verdict_now(&self.desk).ok_or(NO_FRONT)?;
@@ -1859,8 +2128,8 @@ impl Tool for Type {
             if i < total {
                 checked(stop)?;
             }
-            // the window every 8 characters
-            if i % 8 == 0 && i > 0 && front_id(&self.desk) != Some(w.id) {
+            // the window: on Your screen before every character, on the desk every 8
+            if checks_front(self.desk.real, i) && front_id(&self.desk) != Some(w.id) {
                 return Err(moved(i));
             }
             let Some(field) = &field else { return Ok(()) };
@@ -1918,6 +2187,17 @@ fn pressable(combo: &str) -> Result<Combo, String> {
     Ok(k)
 }
 
+impl Keys {
+    /// The keys asked for, as `keys` may press them here.
+    fn pressable(&self, args: &Value) -> Result<Combo, String> {
+        let k = pressable(&text_arg(args, "keys"))?;
+        if self.desk.real {
+            real_keys_refused(&k)?;
+        }
+        Ok(k)
+    }
+}
+
 impl Tool for Keys {
     fn name(&self) -> &'static str {
         "keys"
@@ -1941,8 +2221,8 @@ impl Tool for Keys {
     fn asks(&self, args: &Value, _: &Asked) -> Option<Approval> {
         *self.pinned.lock().unwrap() = None;
         self.desk.unplan();
-        let k = pressable(&text_arg(args, "keys")).ok()?;
-        let (front, verdict, _) = verdict_now(&self.desk)?;
+        let k = self.pressable(args).ok()?;
+        let (front, verdict, _) = verdict_asked(&self.desk)?;
         keys_allowed(&k, &verdict).ok()?;
         *self.pinned.lock().unwrap() = Some(front.id);
         Some(Approval {
@@ -1957,11 +2237,11 @@ impl Tool for Keys {
         })
     }
     fn why_not(&self, args: &Value) -> String {
-        let k = match pressable(&text_arg(args, "keys")) {
+        let k = match self.pressable(args) {
             Ok(k) => k,
             Err(e) => return e,
         };
-        match verdict_now(&self.desk) {
+        match verdict_asked(&self.desk) {
             None => NO_FRONT.into(),
             Some((_, v, _)) => keys_allowed(&k, &v).err().unwrap_or_else(|| {
                 "This step could not be shown to you first, so it did not run.".into()
@@ -1974,18 +2254,24 @@ impl Tool for Keys {
     fn acts(&self) -> bool {
         true
     }
+    fn always_asks(&self) -> bool {
+        self.desk.real
+    }
     fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
-        let k = pressable(&text_arg(args, "keys"))?;
+        let k = self.pressable(args)?;
         let pinned = self.pinned.lock().unwrap().take();
-        pinned_front(&self.desk, pinned, stop)?;
-        let (_, verdict, _) = verdict_now(&self.desk).ok_or(NO_FRONT)?;
-        keys_allowed(&k, &verdict)?;
+        let _aside = self.desk.aside()?;
+        let w = pinned_front(&self.desk, pinned, stop)?;
         // shift+F10 and arrows can reach a menu's Paste where AT-SPI cannot tell the field;
-        // a paste key itself is guarded above and keeps what it pastes
-        if !pastes(&k) {
+        // a paste key itself is guarded below and keeps what it pastes
+        if !pastes(&k) && !self.desk.real {
             self.desk.clear_clipboard("press the keys", stop)?;
         }
         checked(stop)?;
+        // the last thing before the keys: the approved window is in front, and not a password
+        let (front, verdict, _) = verdict_now(&self.desk).ok_or(NO_FRONT)?;
+        still_front(w.id, Some(&front))?;
+        keys_allowed(&k, &verdict)?;
         let mut cmd = self.desk.command("wtype");
         cmd.args(k.args());
         output(&mut cmd, stop)?;
@@ -2049,12 +2335,16 @@ impl Tool for Scroll {
     fn acts(&self) -> bool {
         true
     }
+    fn always_asks(&self) -> bool {
+        self.0.real
+    }
     fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
         let down = down_of(args).ok_or("The direction is up or down.")?;
         let t = target_of(args);
         if !pointable(&t) {
             return Err(NO_PLACE.into());
         }
+        let _aside = self.0.aside()?;
         let (x, y, size) = aim_now(&self.0, &t, stop)?;
         crate::pointer::connect(&self.0.display)?.scroll(x, y, size, down)?;
         Ok(Answer {
@@ -2484,6 +2774,149 @@ fn act_approval(what: String, seen: Option<&Seen>, target: &str) -> Approval {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_your_screen_keys_that_reach_past_the_window_are_refused() {
+        for bad in [
+            "super+Return",
+            "logo+q",
+            "win+space",
+            "ctrl+alt+f2",
+            "ctrl+alt+F12",
+            "ctrl+alt+Delete",
+            "ctrl+alt+del",
+            "ctrl+v",
+            "shift+Insert",
+            "ctrl+shift+v",
+        ] {
+            let k = keys(bad).unwrap();
+            assert!(real_keys_refused(&k).is_err(), "{bad}");
+        }
+        for fine in [
+            "ctrl+l",
+            "Return",
+            "ctrl+f2",
+            "alt+f4",
+            "ctrl+alt+t",
+            "shift+Tab",
+            "f5",
+        ] {
+            assert_eq!(real_keys_refused(&keys(fine).unwrap()), Ok(()), "{fine}");
+        }
+        // a context menu's Paste, by keyboard; the names are read in any case
+        for bad in [
+            "shift+f10",
+            "Shift+F10",
+            "ctrl+V",
+            "Ctrl+v",
+            "SHIFT+insert",
+            "Ctrl+Shift+V",
+        ] {
+            assert!(real_keys_refused(&keys(bad).unwrap()).is_err(), "{bad}");
+        }
+        // the Menu key is no key Wilco knows, anywhere
+        for menu in ["menu", "Menu", "shift+menu"] {
+            assert!(keys(menu).is_err(), "{menu}");
+        }
+        assert_eq!(real_keys_refused(&keys("f10").unwrap()), Ok(()));
+        // no right-click there: its menu's Paste would paste the person's clipboard
+        assert!(button_on(true, &json!({"button": "right"})).is_err());
+        assert_eq!(button_on(true, &json!({})), Ok(Button::Left));
+        assert_eq!(
+            button_on(false, &json!({"button": "right"})),
+            Ok(Button::Right)
+        );
+    }
+
+    #[test]
+    fn hyprland_must_say_ok_to_a_focus() {
+        assert_eq!(hypr_dispatched(b"ok\n"), Ok(()));
+        let e = hypr_dispatched(b"No such window found").unwrap_err();
+        assert!(e.contains("No such window found"), "{e}");
+        assert!(hypr_dispatched(b"").is_err());
+    }
+
+    #[test]
+    fn the_window_in_front_must_be_the_approved_one() {
+        let w = |id| Window {
+            id,
+            app: "a".into(),
+            title: "t".into(),
+            focused: true,
+        };
+        assert_eq!(still_front(5, Some(&w(5))), Ok(()));
+        assert_eq!(still_front(5, Some(&w(6))), Err(MOVED.into()));
+        assert_eq!(still_front(5, None), Err(MOVED.into()));
+        // typing on Your screen asks for the window before every character, the first too
+        assert!((0..20).all(|i| checks_front(true, i)));
+        assert!(!checks_front(false, 0) && !checks_front(false, 3) && checks_front(false, 8));
+    }
+
+    #[test]
+    fn your_screen_needs_a_layout_from_the_top_left() {
+        let at = |x: i64, w: i64| json!({"active": true, "rect": {"x": x, "y": 0, "width": w, "height": 800}});
+        let off = json!({"active": false, "rect": {"x": -5000, "y": 0, "width": 10, "height": 10}});
+        assert_eq!(
+            layout(&json!([at(0, 1280), at(1280, 1920), off]), true),
+            Ok((3200, 800))
+        );
+        let e = layout(&json!([at(-1920, 1920), at(0, 1280)]), true).unwrap_err();
+        assert!(e.starts_with("Your screen works only when"), "{e}");
+        // the private desk: its one screen
+        assert_eq!(
+            layout(&json!([at(0, 1280), at(1280, 1920)]), false),
+            Ok((1280, 800))
+        );
+        assert!(layout(&json!([]), true).is_err());
+    }
+
+    #[test]
+    fn hyprland_reads_as_a_sway_tree_and_one_screen() {
+        let clients = json!([
+            {"address": "0x55d0a1b2c3d0", "mapped": true, "hidden": false, "at": [10, 50], "size": [600, 400],
+             "class": "firefox", "title": "Downloads", "pid": 4242},
+            {"address": "0x55d0a1b2c4e0", "mapped": true, "hidden": false, "at": [620, 50], "size": [600, 400],
+             "class": "Alacritty", "title": "~", "pid": 777},
+            {"address": "0x55d0a1b2c5f0", "mapped": true, "hidden": true, "at": [0, 0], "size": [1, 1],
+             "class": "gone", "title": "hidden", "pid": 9},
+        ]);
+        let active = json!({"address": "0x55d0a1b2c4e0"});
+        let tree = hypr_tree(&clients, &active);
+        let ws = parse_windows(&tree);
+        assert_eq!(ws.len(), 2, "a hidden window is not on the screen");
+        assert_eq!(ws[0].id, 0x55d0a1b2c3d0);
+        assert_eq!(
+            (ws[0].app.as_str(), ws[0].title.as_str(), ws[0].focused),
+            ("firefox", "Downloads", false)
+        );
+        assert!(ws[1].focused);
+        let front = nodes(&tree)
+            .find(|n| n["focused"] == true && n["pid"].is_i64())
+            .unwrap();
+        assert_eq!(content(front), [620, 50, 600, 400]);
+        assert_eq!(front["pid"], 777);
+        // nothing in front: an empty workspace
+        let none = hypr_tree(&clients, &json!({}));
+        assert!(parse_windows(&none).iter().all(|w| !w.focused));
+        // two screens side by side, the second scaled and turned: one screen around both, in logical units
+        let monitors = json!([
+            {"x": 0, "y": 0, "width": 2560, "height": 1600, "scale": 2.0, "transform": 0, "disabled": false},
+            {"x": 1280, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "transform": 1, "disabled": false},
+            {"x": 5000, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "transform": 0, "disabled": true},
+        ]);
+        let out = hypr_outputs(&monitors);
+        assert_eq!(
+            out[0]["rect"],
+            json!({"x": 0, "y": 0, "width": 1280, "height": 800})
+        );
+        assert_eq!(
+            out[1]["rect"],
+            json!({"x": 1280, "y": 0, "width": 1080, "height": 1920})
+        );
+        assert_eq!(out[2]["active"], false);
+        assert_eq!(layout(&out, true), Ok((1280 + 1080, 1920)));
+        assert_eq!(hypr_address(0x55d0a1b2c4e0), "address:0x55d0a1b2c4e0");
+    }
 
     #[test]
     fn the_guard_ends_sway_and_then_the_crews_browser_profiles() {

@@ -214,8 +214,11 @@ fn empty_tree(dir: &Path) -> &'static str {
 
 pub const REPLACED: &str = "The project's .git folder was replaced while the workshop had it open, so Wilco's git won't touch it. Close the project in the workshop and open it again.";
 
-/// The git folder (device, inode) of each project the workshop opened.
-static GIT_DIRS: std::sync::Mutex<BTreeMap<PathBuf, (u64, u64)>> =
+/// The git folder (device, inode) of each project the workshop opened, with the
+/// folder held open: while we hold it its inode number cannot be handed to a
+/// replacement (filesystems reuse freed numbers at once), so equal ids mean the same folder.
+type Known = (u64, u64, Option<fs::File>);
+static GIT_DIRS: std::sync::Mutex<BTreeMap<PathBuf, Known>> =
     std::sync::Mutex::new(BTreeMap::new());
 
 fn id_of(dir: &Path) -> Option<(u64, u64)> {
@@ -226,18 +229,41 @@ fn id_of(dir: &Path) -> Option<(u64, u64)> {
 /// Notes the project's git folder as it is now: a different one found later
 /// (replaced in the person's own terminal while a sandbox could write it) is refused.
 pub fn remember_git_dir(root: &Path) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut m = GIT_DIRS.lock().unwrap();
-    match id_of(&dir_of(root)) {
-        Some(id) => m.insert(root.to_path_buf(), id),
+    let dir = dir_of(root);
+    // the id comes from the opened folder itself, so it is the one held; a link is
+    // not followed (it is its own id, and holds nothing)
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&dir)
+        .ok();
+    let id = match &held {
+        Some(f) => f.metadata().ok().map(|m| (m.dev(), m.ino())),
+        None => id_of(&dir),
+    };
+    match id {
+        Some((d, i)) => m.insert(root.to_path_buf(), (d, i, held)),
         None => m.remove(root),
     };
+}
+
+/// Whether the workshop holds this project's git folder.
+pub fn knows_git_dir(root: &Path) -> bool {
+    GIT_DIRS.lock().unwrap().contains_key(root)
+}
+
+/// Lets go of the project's git folder when the workshop closes it.
+pub fn forget_git_dir(root: &Path) {
+    GIT_DIRS.lock().unwrap().remove(root);
 }
 
 /// Host git in `root` with the fixed config and a clean environment. No shell.
 fn command(root: &Path, args: &[&str]) -> Result<Command, String> {
     let dir = dir_of(root);
-    if let Some(known) = GIT_DIRS.lock().unwrap().get(root) {
-        if id_of(&dir) != Some(*known) {
+    if let Some((d, i, _)) = GIT_DIRS.lock().unwrap().get(root) {
+        if id_of(&dir) != Some((*d, *i)) {
             return Err(REPLACED.into());
         }
     }
@@ -1655,6 +1681,49 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    /// Filesystems hand a freed inode number to the next new folder (ext4 on the
+    /// ARM runner did): the replacement must still be refused. Holding the old
+    /// folder open keeps its number taken, so churn cannot bring it back.
+    #[test]
+    fn a_replacement_never_gets_the_old_inode_number() {
+        use std::os::unix::fs::MetadataExt;
+        let t = tempfile::tempdir().unwrap();
+        let p = project(&t, "churn");
+        plain(&p.root, &["init", "-q"]);
+        remember_git_dir(&p.root);
+        let old = fs::metadata(p.root.join(".git")).unwrap().ino();
+        fs::remove_dir_all(p.root.join(".git")).unwrap();
+        // the removed folder is still held, so its number is still taken
+        let held = GIT_DIRS
+            .lock()
+            .unwrap()
+            .get(&p.root)
+            .and_then(|k| k.2.as_ref().map(|f| f.metadata().unwrap().ino()));
+        assert_eq!(held, Some(old));
+        for n in 0..300 {
+            let d = p.root.join(format!("churn{n}"));
+            fs::create_dir(&d).unwrap();
+            fs::remove_dir(&d).unwrap();
+            fs::create_dir(p.root.join(".git")).unwrap();
+            assert_ne!(fs::metadata(p.root.join(".git")).unwrap().ino(), old, "{n}");
+            assert_eq!(git(&p.root, &["status"]), Err(REPLACED.into()), "{n}");
+            fs::remove_dir(p.root.join(".git")).unwrap();
+        }
+    }
+
+    #[test]
+    fn closing_a_project_lets_go_of_its_git_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let p = project(&t, "closed");
+        plain(&p.root, &["init", "-q"]);
+        remember_git_dir(&p.root);
+        forget_git_dir(&p.root);
+        assert!(GIT_DIRS.lock().unwrap().get(&p.root).is_none());
+        fs::remove_dir_all(p.root.join(".git")).unwrap();
+        plain(&p.root, &["init", "-q"]);
+        assert!(git(&p.root, &["status", "--porcelain"]).is_ok());
     }
 
     #[test]

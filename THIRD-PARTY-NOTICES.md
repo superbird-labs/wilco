@@ -11,3 +11,11 @@ superworkspace is the owner's own project, contributed to Wilco under Wilco's MI
 ## ego-lite
 
 The ref registry in `crates/wilco-core/src/browse/refs.rs` follows ego-lite's `page-ref-registry.ts`, and the snapshot rules in `snapshot.rs` follow its `native-snapshot-ref-requirement.md`. Its notice, MIT, Copyright (c) 2026 CitroLabs, is in [`crates/wilco-core/src/browse/LICENSE-ego-lite.txt`](crates/wilco-core/src/browse/LICENSE-ego-lite.txt).
+
+## symphonia
+
+Wilco reads recordings in Rust, when ffmpeg is not installed, with symphonia 0.5 (`crates/wilco-core/src/decode.rs`). symphonia is licensed under the Mozilla Public License 2.0, Copyright (c) 2019-2024 The Project Symphonia Developers; its source is at github.com/pdeljanov/Symphonia and Wilco uses it unmodified.
+
+## pdf-extract and lopdf
+
+Wilco reads PDFs in Rust, when poppler is not installed, with pdf-extract 0.12 and lopdf 0.42 (`crates/wilco-core/src/docs.rs`). Both are MIT licensed and used unmodified: pdf-extract, Copyright (c) 2017 Jeff Muizelaar (github.com/jrmuizel/pdf-extract), and lopdf, Copyright (c) 2016 J-F-Liu (github.com/J-F-Liu/lopdf).

@@ -50,6 +50,9 @@ fn show_machine() {
         println!("Graphics card: none found, models run on the processor");
     }
     println!("Memory: {}", gb(m.ram));
+    if let Some(b) = &m.board {
+        println!("Board: {b}");
+    }
     println!("Class: {}", m.class.as_str());
     let used = machine::foreign_vram(&[]);
     if used > 0 {
@@ -250,6 +253,11 @@ fn main() -> ExitCode {
             Cmd::DeskStop => match app::running() {
                 None => println!("Wilco is not running."),
                 Some(_) if !working::desk_said_up() => println!("There is no private desk."),
+                Some(_) => app::run(false),
+            },
+            // the running app stops its job; nothing is started for it
+            Cmd::Stop => match app::running() {
+                None => println!("Wilco is not running."),
                 Some(_) => app::run(false),
             },
             Cmd::Autostart(on) => {

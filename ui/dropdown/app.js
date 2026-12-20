@@ -267,6 +267,26 @@ async function poll(st = status) {
       });
     }).catch(e => step(`Failed ${e}`).then(() => step('quit')));
   }
+  // WILCO_SELFTEST=screen:<task>: Your screen picked in the tray, as a person would, then the task
+  // there (tools/check-screen.sh, where "your screen" is the check's own headless sway)
+  if (selftest?.startsWith('screen:')) {
+    const task = selftest.slice(7);
+    selftest = 'screen';
+    const step = t => invoke('selftest_step', { step: t });
+    invoke('selftest_private').then(async mine => {
+      if (!mine) return step('Failed not a private check').then(() => step('quit'));
+      pcPrivate = true;
+      pc.open();
+      await pc.refresh();
+      [...document.querySelectorAll('.tray .pc .mode button')].find(b => b.textContent === 'Your screen')?.click();
+      for (let i = 0; i < 100 && !pc.yours; i++) await new Promise(r => setTimeout(r, 50));
+      if (!pc.yours) return step('Failed Your screen was not picked').then(() => step('quit'));
+      step('screen chosen');
+      // a moment for the check's picture of the tray
+      await new Promise(r => setTimeout(r, 1500));
+      send(task, false, null, 'computer');
+    }).catch(e => step(`Failed ${e}`).then(() => step('quit')));
+  }
   // WILCO_SELFTEST=browse:<task>: Ask for risky in the Browse tray, then /browse the task (tools/check-browse-app.sh)
   if (selftest?.startsWith('browse:')) {
     const task = selftest.slice(7);
@@ -333,15 +353,18 @@ function approveCard(me, p) {
   }, 100);
 }
 
+const both = (a, b) => p => { a(p); b(p); };
+
 /* the computer check: every card is approved with Enter, as a person would; after the
-   password field is refused, Stop; it reports each, and how the job ended */
-function pcCheck(me) {
+   password field is refused, Stop (on Your screen the check presses Super+Esc instead); it
+   reports each, and how the job ended */
+function pcCheck(me, stopHere = true) {
   const step = t => invoke('selftest_step', { step: t });
   return p => {
     if (p.kind === 'Approve') approveCard(me, p);
     if (p.kind === 'StepFailed') {
       step(`failed ${p.text}`);
-      if (p.text.includes('password')) setTimeout(() => { step('stop'); $('#stop').click(); }, 1500);
+      if (p.text.includes('password') && stopHere) setTimeout(() => { step('stop'); $('#stop').click(); }, 1500);
     }
     if (p.kind === 'Done' || p.kind === 'Failed') {
       // no quit: the check kills Wilco outright, to see the desk go with it
@@ -615,7 +638,8 @@ function send(q, spoken = false, image = null, kind = null) {
       onPiece: kind === 'code' && selftest === 'code' && pcPrivate ? codeCheck(me)
         : kind === 'browse' && selftest === 'browse' && pcPrivate ? browseCheck(me, live(browse.onPiece))
         : kind === 'browse' ? live(browse.onPiece)
-        : kind !== 'computer' ? null : selftest === 'pc' && pcPrivate ? pcCheck(me) : live(pc.piece),
+        : kind !== 'computer' ? null : selftest === 'pc' && pcPrivate ? pcCheck(me)
+        : selftest === 'screen' && pcPrivate ? both(pcCheck(me, false), live(pc.piece)) : live(pc.piece),
       // the job clock as the workshop counts it (it stops while a yes waits)
       onShop: live(p => { if (p.kind === 'Turn') { me.secs = p.secs; if (own[1] === me.shown) jobFoot(me); } }),
       crew: () => { const who = me.model || roleIds.work; return who ? nameOf(who) : 'Wilco'; },
@@ -687,6 +711,8 @@ function finish(me, error) {
   if (me.done) return;
   me.done = true;
   me.error = error;
+  // a job the computer checks started that could not start says why
+  if (error && pcPrivate && (selftest === 'pc' || selftest === 'screen')) invoke('selftest_step', { step: `ended Error ${error}` });
   const end = Date.now();
   // the step that was running is the one that failed, in the backend's own words, with its fix if there is one
   const failed = me.stopped ? null : error;
@@ -993,7 +1019,7 @@ function showField() {
   const job = added?.kind || (!typed && adding) || does;
   const reads = toolsHere.documents?.who, looks = toolsHere.computer?.who, browses = toolsHere.browse?.who;
   const [id, line, act] = {
-    computer: [looks, `${named(looks) || 'Wilco'} looks at the private desk`, looks ? `Ask ${named(looks)}` : 'Ask'],
+    computer: [looks, `${named(looks) || 'Wilco'} looks at ${pc.yours ? 'your screen' : 'the private desk'}`, looks ? `Ask ${named(looks)}` : 'Ask'],
     browse: [browses, `${named(browses) || 'Wilco'} browses on the private desk`, browses ? `Ask ${named(browses)}` : 'Ask'],
     documents: [reads, `${named(reads) || 'Wilco'} reads them, slow and careful`, reads ? `Ask ${named(reads)}` : 'Ask'],
     recording: [roleIds.listen, `${named(roleIds.listen) || 'Wilco'} writes it out`, 'Write it out'],
@@ -1074,7 +1100,10 @@ function showPicker() {
 // so does what Enter does: with the desk's tray open, it gives the task
 new MutationObserver(() => { showPicker(); showField(); }).observe($('.tray'), { attributes: true, attributeFilter: ['hidden'], childList: true });
 const docs = setupDocuments({ invoke, Channel, tell: e => foot('Not done', e), onChange: () => held() });
-const pc = setupComputer({ invoke, tell: e => foot('Not done', e), onStop: () => $('#stop').click() });
+const pc = setupComputer({ invoke, tell: e => foot('Not done', e), onStop: () => $('#stop').click(), onChange: () => showField(),
+  // the card is the newest thing: once the trail has drawn it (pieces reach the tray first) the
+  // sheet goes to its end, and again once the card's crop has loaded
+  onAsk: () => setTimeout(() => { toNewest(); current?.trail.asking()?.querySelector('img')?.addEventListener('load', toNewest, { once: true }); }) });
 const browse = setupBrowse({ invoke, tell: e => foot('Not done', e), onStop: () => $('#stop').click(), Channel, onGot: () => readTools() });
 // `wilco desk stop` (the wing's menu) ended the desk
 window.__TAURI__.event?.listen('desk', () => pc.refresh());

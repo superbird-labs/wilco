@@ -45,6 +45,9 @@ impl Shared {
             working: Mutex::new(None),
             attached: Mutex::new(vec![]),
             desk: Mutex::new(None),
+            yours: Default::default(),
+            screen: Mutex::new(None),
+            stop_key: Mutex::new(None),
             kept: Mutex::new(None),
             checking: Mutex::new(None),
             shop: Mutex::new(None),
@@ -94,6 +97,12 @@ pub(crate) struct Shared {
     pub(crate) attached: Mutex<Vec<crate::working::Held>>,
     /// The private desk Use this computer works on, while it runs.
     pub(crate) desk: Mutex<Option<crate::working::DeskHeld>>,
+    /// The tray's choice: Use this computer works on the person's own screen.
+    pub(crate) yours: std::sync::atomic::AtomicBool,
+    /// The person's own screen, while a job works on it (for the tray's picture).
+    pub(crate) screen: Mutex<Option<Arc<wilco_core::computer::Desk>>>,
+    /// Super+Esc bound to `wilco stop` while a job works on the person's own screen.
+    pub(crate) stop_key: Mutex<Option<wilco_core::screen::Bound>>,
     /// The job that stopped at a limit, for the trail's Go on; any other job lets it go.
     pub(crate) kept: Mutex<Option<crate::working::Kept>>,
     /// The stop flag of the dossier's tool check, while it runs.
@@ -748,6 +757,8 @@ fn tray_thread(app: AppHandle) {
 
 pub(crate) fn quit(app: &AppHandle) {
     let shared = app.state::<Shared>();
+    // Super+Esc is the person's own again, even with a job still on their screen
+    drop(shared.stop_key.lock().unwrap().take());
     // a recording or its writing down ends first, so no recording is left on disk
     drop(shared.recorder.lock().unwrap().take());
     if let Some(s) = shared.listening.lock().unwrap().as_ref() {
@@ -836,6 +847,8 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
                     let a = app.clone();
                     std::thread::spawn(move || crate::settings::unload_all(&a));
                 }
+                // Super+Esc during a job on the person's own screen, or `wilco stop`
+                Ok(crate::cmd::Cmd::Stop) => stop_answer(&app.state::<Shared>()),
                 // the wing's menu, `wilco desk stop`: the pages ask again whether it is up
                 Ok(crate::cmd::Cmd::DeskStop)
                     if crate::working::end_desk(&app.state::<Shared>()) =>
@@ -867,6 +880,9 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             attached: Mutex::new(vec![]),
             kept: Mutex::new(None),
             desk: Mutex::new(None),
+            yours: Default::default(),
+            screen: Mutex::new(None),
+            stop_key: Mutex::new(None),
             checking: Mutex::new(None),
             shop: Mutex::new(None),
             browse: crate::browse::slot(),
@@ -881,6 +897,7 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::working::work,
             crate::working::approve,
             crate::working::start_desk,
+            crate::working::screen_choice,
             crate::working::stop_desk,
             crate::working::tool_check,
             selftest_step,
@@ -1020,6 +1037,9 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             }
             // a desk said up by a Wilco that was killed went with it
             crate::working::say_desk(false);
+            // and the Super+Esc it bound for a job on the person's screen goes now, before
+            // any job can bind it again
+            crate::working::clear_stop_key();
             std::thread::spawn(crate::workshop::kill_leftovers);
             // before any browser of this Wilco opens: one the last Wilco left would be swept with it
             if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {

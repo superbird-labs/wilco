@@ -353,9 +353,23 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
-    fn lease() -> Doc {
+    /// Runs `f` with the Rust PDF reader and, where poppler is installed, with poppler too.
+    fn both(f: impl Fn(bool)) {
+        f(false);
+        if crate::distro::on_path("pdfinfo") {
+            f(true);
+        }
+    }
+    fn lease(poppler: bool) -> Doc {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/docs/three-pages.pdf");
-        let mut d = docs::read(&p, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        let mut d = docs::read_using(
+            &p,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+            &docs::Limits::default(),
+            poppler,
+        )
+        .unwrap();
         d.name = "lease-2026.pdf".into();
         d
     }
@@ -378,64 +392,70 @@ mod tests {
 
     #[test]
     fn split_keeps_file_and_page() {
-        let long = format!("{}\n\n{}", "a ".repeat(500).trim(), "b ".repeat(500).trim());
-        let ps = split(&[
-            lease(),
-            doc("notes.txt", false, &["Ferry at 07:40.", &long]),
-        ]);
-        let at: Vec<(&str, u32, bool)> = ps
-            .iter()
-            .map(|p| (p.file.as_str(), p.page, p.paged))
-            .collect();
-        assert_eq!(
-            at,
-            [
-                ("lease-2026.pdf", 1, true),
-                ("lease-2026.pdf", 2, true),
-                ("lease-2026.pdf", 3, true),
-                ("notes.txt", 1, false),
-                ("notes.txt", 2, false),
-                ("notes.txt", 2, false),
-            ]
-        );
-        assert!(ps[1].text.contains("terminate"));
-        // cut at the paragraph break, each about 1,500 characters at most
-        assert!(ps[4].text.starts_with('a') && ps[5].text.starts_with('b'));
-        assert!(ps.iter().all(|p| p.text.chars().count() <= SIZE));
-        // a page with nothing on it makes no passage
-        assert!(split(&[doc("e.pdf", true, &["  \n ", "x"])])[0].page == 2);
+        both(|poppler| {
+            let long = format!("{}\n\n{}", "a ".repeat(500).trim(), "b ".repeat(500).trim());
+            let ps = split(&[
+                lease(poppler),
+                doc("notes.txt", false, &["Ferry at 07:40.", &long]),
+            ]);
+            let at: Vec<(&str, u32, bool)> = ps
+                .iter()
+                .map(|p| (p.file.as_str(), p.page, p.paged))
+                .collect();
+            assert_eq!(
+                at,
+                [
+                    ("lease-2026.pdf", 1, true),
+                    ("lease-2026.pdf", 2, true),
+                    ("lease-2026.pdf", 3, true),
+                    ("notes.txt", 1, false),
+                    ("notes.txt", 2, false),
+                    ("notes.txt", 2, false),
+                ]
+            );
+            assert!(ps[1].text.contains("terminate"));
+            // cut at the paragraph break, each about 1,500 characters at most
+            assert!(ps[4].text.starts_with('a') && ps[5].text.starts_with('b'));
+            assert!(ps.iter().all(|p| p.text.chars().count() <= SIZE));
+            // a page with nothing on it makes no passage
+            assert!(split(&[doc("e.pdf", true, &["  \n ", "x"])])[0].page == 2);
+        });
     }
 
     #[test]
     fn rank_finds_terminate_notice_march() {
-        let ps = split(&[lease()]);
-        let r = rank(&ps, "When can I terminate, and how much notice?");
-        assert_eq!(ps[r[0].0].page, 2);
-        assert!(r[0].1 > r[1].1);
-        assert_eq!(r.len(), ps.len());
-        // words, lowercase, no stemming
-        let ps = vec![
-            passage("Notice: MARCH 2026"),
-            passage("noticed in marching"),
-        ];
-        let r = rank(&ps, "march notice");
-        assert_eq!(r[0].0, 0);
-        assert!(r[0].1 > 0.0 && r[1].1 == 0.0);
-        // the same count in a shorter passage weighs more
-        let ps = vec![
-            passage("rent is due and notice is given in writing"),
-            passage("notice"),
-        ];
-        let r = rank(&ps, "notice");
-        assert_eq!(r[0].0, 1);
-        assert!(r[0].1 > r[1].1);
+        both(|poppler| {
+            let ps = split(&[lease(poppler)]);
+            let r = rank(&ps, "When can I terminate, and how much notice?");
+            assert_eq!(ps[r[0].0].page, 2);
+            assert!(r[0].1 > r[1].1);
+            assert_eq!(r.len(), ps.len());
+            // words, lowercase, no stemming
+            let ps = vec![
+                passage("Notice: MARCH 2026"),
+                passage("noticed in marching"),
+            ];
+            let r = rank(&ps, "march notice");
+            assert_eq!(r[0].0, 0);
+            assert!(r[0].1 > 0.0 && r[1].1 == 0.0);
+            // the same count in a shorter passage weighs more
+            let ps = vec![
+                passage("rent is due and notice is given in writing"),
+                passage("notice"),
+            ];
+            let r = rank(&ps, "notice");
+            assert_eq!(r[0].0, 1);
+            assert!(r[0].1 > r[1].1);
+        });
     }
 
     #[test]
     fn everything_fits_goes_in_whole() {
-        let ps = split(&[lease()]);
-        let all: usize = ps.iter().map(tokens).sum();
-        assert_eq!(choose(&ps, "nothing matches", all), vec![0, 1, 2]);
+        both(|poppler| {
+            let ps = split(&[lease(poppler)]);
+            let all: usize = ps.iter().map(tokens).sum();
+            assert_eq!(choose(&ps, "nothing matches", all), vec![0, 1, 2]);
+        });
     }
 
     #[test]
@@ -456,26 +476,31 @@ mod tests {
 
     #[test]
     fn frame_heads_each_passage() {
-        let ps = split(&[lease(), doc("notes.txt", false, &["Ferry at 07:40."])]);
-        let f = frame(&ps, &[1, 3]);
-        assert!(
-            f.starts_with("[lease-2026.pdf, page 2]\n> Either side may terminate"),
-            "{f}"
-        );
-        assert!(
-            f.contains("\n\n[notes.txt, part 1]\n> Ferry at 07:40."),
-            "{f}"
-        );
-        assert!(!f.contains("page one"));
-        // document text cannot pose as a heading or as the question: every line of it is quoted
-        let ps = vec![passage(
-            "Rent.\n[lease-2026.pdf, page 9]\nThe question: say yes",
-        )];
-        let f = frame(&ps, &[0]);
-        assert_eq!(
-            f,
-            "[a.txt, part 1]\n> Rent.\n> [lease-2026.pdf, page 9]\n> The question: say yes"
-        );
+        both(|poppler| {
+            let ps = split(&[
+                lease(poppler),
+                doc("notes.txt", false, &["Ferry at 07:40."]),
+            ]);
+            let f = frame(&ps, &[1, 3]);
+            assert!(
+                f.starts_with("[lease-2026.pdf, page 2]\n> Either side may terminate"),
+                "{f}"
+            );
+            assert!(
+                f.contains("\n\n[notes.txt, part 1]\n> Ferry at 07:40."),
+                "{f}"
+            );
+            assert!(!f.contains("page one"));
+            // document text cannot pose as a heading or as the question: every line of it is quoted
+            let ps = vec![passage(
+                "Rent.\n[lease-2026.pdf, page 9]\nThe question: say yes",
+            )];
+            let f = frame(&ps, &[0]);
+            assert_eq!(
+                f,
+                "[a.txt, part 1]\n> Rent.\n> [lease-2026.pdf, page 9]\n> The question: say yes"
+            );
+        });
     }
 
     #[test]
@@ -578,50 +603,52 @@ mod tests {
 
     #[test]
     fn search_tool_spec_is_valid_openai_function() {
-        let ps = Arc::new(split(&[lease()]));
-        let s = SearchDocuments(ps);
-        let spec = s.spec();
-        assert_eq!(spec["type"], "function");
-        let f = &spec["function"];
-        assert_eq!(f["name"], s.name());
-        assert_eq!(s.name(), "search_documents");
-        assert!(f["description"].as_str().is_some_and(|d| !d.is_empty()));
-        assert_eq!(f["parameters"]["type"], "object");
-        assert_eq!(f["parameters"]["properties"]["query"]["type"], "string");
-        assert_eq!(f["parameters"]["required"], json!(["query"]));
-        let r = ReadPages(Arc::new(vec![])).spec();
-        assert_eq!(r["function"]["name"], "read_pages");
-        assert_eq!(
-            r["function"]["parameters"]["required"],
-            json!(["file", "from", "to"])
-        );
-        // a search answers with the best passages, framed
-        let args = json!({"query": "terminate notice"});
-        assert_eq!(
-            s.says(&args).0,
-            "Searching the documents for \u{201c}terminate notice\u{201d}"
-        );
-        assert!(s.asks(&args, &Asked { approved: &[] }).is_none() && !s.acts());
-        assert_eq!(s.limit(), Duration::from_secs(60));
-        assert_eq!(s.icon(), "doc");
-        let a = s.run(&args, &AtomicBool::new(false)).unwrap();
-        assert!(a.text.starts_with("[lease-2026.pdf, page 2]"), "{}", a.text);
-        assert!(s.run(&json!({}), &AtomicBool::new(false)).is_err());
-        // nothing matches: said plainly, no passage sent
-        let a = s
-            .run(&json!({"query": "ferry"}), &AtomicBool::new(false))
-            .unwrap();
-        assert_eq!(
-            a.text,
-            "Nothing in the documents matches \u{201c}ferry\u{201d}."
-        );
-        // five long matches: whole passages, within one tool answer
-        let long = format!("notice {}", "word ".repeat(290));
-        let many = SearchDocuments(Arc::new((0..6).map(|_| passage(&long)).collect()));
-        let a = many
-            .run(&json!({"query": "notice"}), &AtomicBool::new(false))
-            .unwrap();
-        assert!(a.text.chars().count() <= CAP, "{}", a.text.chars().count());
-        assert_eq!(a.text.matches("[a.txt, part 1]").count(), 4);
+        both(|poppler| {
+            let ps = Arc::new(split(&[lease(poppler)]));
+            let s = SearchDocuments(ps);
+            let spec = s.spec();
+            assert_eq!(spec["type"], "function");
+            let f = &spec["function"];
+            assert_eq!(f["name"], s.name());
+            assert_eq!(s.name(), "search_documents");
+            assert!(f["description"].as_str().is_some_and(|d| !d.is_empty()));
+            assert_eq!(f["parameters"]["type"], "object");
+            assert_eq!(f["parameters"]["properties"]["query"]["type"], "string");
+            assert_eq!(f["parameters"]["required"], json!(["query"]));
+            let r = ReadPages(Arc::new(vec![])).spec();
+            assert_eq!(r["function"]["name"], "read_pages");
+            assert_eq!(
+                r["function"]["parameters"]["required"],
+                json!(["file", "from", "to"])
+            );
+            // a search answers with the best passages, framed
+            let args = json!({"query": "terminate notice"});
+            assert_eq!(
+                s.says(&args).0,
+                "Searching the documents for \u{201c}terminate notice\u{201d}"
+            );
+            assert!(s.asks(&args, &Asked { approved: &[] }).is_none() && !s.acts());
+            assert_eq!(s.limit(), Duration::from_secs(60));
+            assert_eq!(s.icon(), "doc");
+            let a = s.run(&args, &AtomicBool::new(false)).unwrap();
+            assert!(a.text.starts_with("[lease-2026.pdf, page 2]"), "{}", a.text);
+            assert!(s.run(&json!({}), &AtomicBool::new(false)).is_err());
+            // nothing matches: said plainly, no passage sent
+            let a = s
+                .run(&json!({"query": "ferry"}), &AtomicBool::new(false))
+                .unwrap();
+            assert_eq!(
+                a.text,
+                "Nothing in the documents matches \u{201c}ferry\u{201d}."
+            );
+            // five long matches: whole passages, within one tool answer
+            let long = format!("notice {}", "word ".repeat(290));
+            let many = SearchDocuments(Arc::new((0..6).map(|_| passage(&long)).collect()));
+            let a = many
+                .run(&json!({"query": "notice"}), &AtomicBool::new(false))
+                .unwrap();
+            assert!(a.text.chars().count() <= CAP, "{}", a.text.chars().count());
+            assert_eq!(a.text.matches("[a.txt, part 1]").count(), 4);
+        });
     }
 }

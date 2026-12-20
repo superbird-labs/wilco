@@ -321,7 +321,11 @@ fn close_open(slot: &mut Option<Open>) -> Result<Option<Open>, String> {
     if slot.as_ref().is_some_and(|o| o.busy) {
         return Err(BUSY.into());
     }
-    Ok(slot.take())
+    let closed = slot.take();
+    if let Some(o) = &closed {
+        git::forget_git_dir(&o.project.root);
+    }
+    Ok(closed)
 }
 
 fn changed(o: &Open) -> Vec<Changed> {
@@ -922,7 +926,13 @@ fn open_in(s: &Shared, p: Project, home: &Path) -> Result<ShopView, String> {
         }
         let o = open_project(p, home)?;
         let v = live_view(s, &o);
-        (v, g.replace(o))
+        let new_root = o.project.root.clone();
+        let old = g.replace(o);
+        // the old project's git folder is no longer held open
+        if let Some(old) = old.as_ref().filter(|old| old.project.root != new_root) {
+            git::forget_git_dir(&old.project.root);
+        }
+        (v, old)
     };
     drop(old);
     Ok(v)
@@ -3954,6 +3964,24 @@ mod tests {
         );
         drop(busy);
         assert!(!with_open(s, |o| Ok(o.busy)).unwrap());
+    }
+
+    #[test]
+    fn switching_projects_lets_go_of_the_old_ones_git_folder() {
+        let (one, two) = (t(), t());
+        repo(&one.root, "main");
+        repo(&two.root, "main");
+        let s = shared();
+        let open = |t: &T| {
+            let home = t.home.clone();
+            let p = paths::open(&t.root, &t.data, &home).unwrap();
+            open_in(s, p, &home).unwrap();
+        };
+        open(&one);
+        assert!(git::knows_git_dir(&one.root));
+        open(&two);
+        assert!(!git::knows_git_dir(&one.root), "the first is let go");
+        assert!(git::knows_git_dir(&two.root));
     }
 
     #[test]

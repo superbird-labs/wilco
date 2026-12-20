@@ -176,6 +176,14 @@ pub fn can_do(m: &Machine) -> String {
         .iter()
         .filter(|c| matches!(c.vendor, Vendor::Nvidia | Vendor::Amd) && c.vram > 0)
         .max_by_key(|c| c.vram);
+    if m.class == MachineClass::Pi5 {
+        return format!(
+            "This computer can {list}, on its processor. Answers will be slow on a Raspberry Pi 5."
+        );
+    }
+    if m.soc_vulkan {
+        return format!("This computer can {list}, on its Apple graphics.");
+    }
     match card {
         Some(c) => format!(
             "This computer can {list}, on its {} ({} GB).",
@@ -325,6 +333,8 @@ mod tests {
             ],
             nvidia_driver: Some("620.85.02".into()),
             class: MachineClass::Gpu4,
+            board: None,
+            soc_vulkan: false,
         }
     }
 
@@ -438,6 +448,7 @@ mod tests {
             MachineClass::Gpu12Plus,
             MachineClass::Cpu8,
             MachineClass::Cpu16Plus,
+            MachineClass::Pi5,
         ] {
             assert_eq!(ids(&just_talk(c)), ["lfm3-1.7b"], "{c:?}");
         }
@@ -521,10 +532,49 @@ mod tests {
             cards: vec![],
             nvidia_driver: None,
             class: MachineClass::Cpu8,
+            board: None,
+            soc_vulkan: false,
         };
         assert_eq!(
             can_do(&cpu),
             "This computer can talk, listen and speak, on its processor. Drawing needs a graphics card."
+        );
+    }
+
+    #[test]
+    fn the_pi5_is_offered_only_the_small_talk_model_and_told_it_is_slow() {
+        assert_eq!(ids(&starter(MachineClass::Pi5)), ["lfm3-1.7b"]);
+        let pi = Machine {
+            ram: 8 * GIB,
+            cards: vec![],
+            nvidia_driver: None,
+            class: MachineClass::Pi5,
+            board: Some("Raspberry Pi 5 Model B Rev 1.0".into()),
+            soc_vulkan: false,
+        };
+        assert_eq!(
+            can_do(&pi),
+            "This computer can talk, on its processor. Answers will be slow on a Raspberry Pi 5."
+        );
+    }
+
+    #[test]
+    fn asahi_says_it_runs_on_its_apple_graphics() {
+        let mac = Machine {
+            ram: 16 * GIB,
+            cards: vec![Card {
+                vendor: Vendor::Other,
+                name: "Apple graphics".into(),
+                vram: 0,
+            }],
+            nvidia_driver: None,
+            class: MachineClass::Cpu16Plus,
+            board: None,
+            soc_vulkan: true,
+        };
+        assert_eq!(
+            can_do(&mac),
+            "This computer can talk, listen and speak, on its Apple graphics."
         );
     }
 

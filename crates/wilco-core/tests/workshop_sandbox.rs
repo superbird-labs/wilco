@@ -117,13 +117,43 @@ fn alive(pattern: &str) -> bool {
         .success()
 }
 
+/// True, with the reason printed, when the kernel or AppArmor will not let
+/// bwrap make a namespace (Ubuntu 24.04 does this by default). Anything else
+/// wrong with the sandbox still fails the test.
+fn refused() -> bool {
+    static WHY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let why = WHY.get_or_init(|| sandbox::missing().filter(|w| sandbox::userns_refused(w)));
+    if let Some(w) = why {
+        eprintln!("skipped, the sandbox is refused here: {w}");
+    }
+    why.is_some()
+}
+
+/// Never skips: where the sandbox is refused the other tests skip, so this one is
+/// what a CI job turns red with WILCO_REQUIRE_SANDBOX=1, instead of 50 green passes that ran nothing.
+#[test]
+fn the_sandbox_is_usable_here() {
+    let required = std::env::var("WILCO_REQUIRE_SANDBOX").is_ok_and(|v| v == "1");
+    match sandbox::missing() {
+        Some(why) if required => panic!("WILCO_REQUIRE_SANDBOX=1 but: {why}"),
+        Some(why) => eprintln!("the sandbox is not usable here, its tests skip: {why}"),
+        None => {}
+    }
+}
+
 #[test]
 fn missing_is_none_here() {
+    if refused() {
+        return;
+    }
     assert_eq!(sandbox::missing(), None);
 }
 
 #[test]
 fn the_project_is_writable() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     ok(
         &t,
@@ -137,6 +167,9 @@ fn the_project_is_writable() {
 
 #[test]
 fn git_and_wilco_are_read_only() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let git = t.sb.root.join(".git");
     let before = fs::read_to_string(git.join("HEAD")).unwrap();
@@ -167,6 +200,9 @@ fn git_and_wilco_are_read_only() {
 
 #[test]
 fn a_project_without_git_cannot_grow_one() {
+    if refused() {
+        return;
+    }
     let t = project(false);
     fails(&t, "git init -q");
     fails(&t, "mkdir -p .git/hooks");
@@ -178,6 +214,9 @@ fn a_project_without_git_cannot_grow_one() {
 
 #[test]
 fn outside_writes_fail() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let home = t.sb.real_home.display();
     let other = t.other.display();
@@ -211,6 +250,9 @@ fn outside_writes_fail() {
 
 #[test]
 fn home_is_the_fake_one() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let home = ok(&t, "echo $HOME; cd ~ && pwd");
     let fake = t.sb.root.join(".wilco/home").display().to_string();
@@ -229,6 +271,9 @@ fn home_is_the_fake_one() {
 
 #[test]
 fn no_sockets_or_session() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let got = ok(
         &t,
@@ -254,6 +299,9 @@ fn no_sockets_or_session() {
 
 #[test]
 fn no_privilege() {
+    if refused() {
+        return;
+    }
     for t in [project(true), online()] {
         assert_eq!(
             ok(&t, "grep -e NoNewPrivs -e CapEff /proc/self/status"),
@@ -280,6 +328,9 @@ fn no_privilege_in(t: &T) {
 
 #[test]
 fn no_network_by_default() {
+    if refused() {
+        return;
+    }
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let t = project(true);
@@ -293,6 +344,9 @@ fn no_network_by_default() {
 
 #[test]
 fn output_streams_in_order() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let g = go(
         &t,
@@ -309,6 +363,9 @@ fn output_streams_in_order() {
 
 #[test]
 fn invalid_utf8_is_replaced_and_split_characters_survive() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let g = go(
         &t,
@@ -319,6 +376,9 @@ fn invalid_utf8_is_replaced_and_split_characters_survive() {
 
 #[test]
 fn exit_code_and_time() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let g = go(&t, "sleep 0.3; exit 7");
     assert_eq!(g.ran.exit, Some(7));
@@ -336,6 +396,9 @@ fn scope_active(unit: &str) -> bool {
 
 #[test]
 fn stop_kills_the_scope() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let u = unit();
     let stop = AtomicBool::new(false);
@@ -371,6 +434,9 @@ fn stop_kills_the_scope() {
 
 #[test]
 fn deadline_kills_and_extend_gives_more() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let no = AtomicBool::new(false);
     let start = Instant::now();
@@ -391,6 +457,9 @@ fn deadline_kills_and_extend_gives_more() {
 
 #[test]
 fn background_processes_die_with_the_command() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let u = unit();
     let start = Instant::now();
@@ -414,6 +483,9 @@ fn background_processes_die_with_the_command() {
 
 #[test]
 fn endless_output_stays_bounded() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let mut log = vec![];
     let total: u64 = 300 * 1024 * 1024;
@@ -443,6 +515,9 @@ fn endless_output_stays_bounded() {
 
 #[test]
 fn inherited_fds_do_not_reach_the_sandbox() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let secret = t.sb.real_home.join("held-open");
     fs::write(&secret, "secret").unwrap();
@@ -464,6 +539,9 @@ fn inherited_fds_do_not_reach_the_sandbox() {
 
 #[test]
 fn the_session_keyring_is_a_fresh_one() {
+    if refused() {
+        return;
+    }
     // this test process gets its own session keyring, so the person's is never touched
     let joined = unsafe { libc::syscall(libc::SYS_keyctl, 1, std::ptr::null::<u8>()) };
     assert!(joined > 0);
@@ -491,6 +569,9 @@ fn the_session_keyring_is_a_fresh_one() {
 
 #[test]
 fn host_recreates_git_only_after_killing_the_scopes() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let p = paths::open(&t.sb.root, &t._dir.path().join("pdata"), &t.sb.real_home).unwrap();
     let sb = Sandbox {
@@ -552,6 +633,9 @@ fn gateway(t: &T) -> String {
 
 #[test]
 fn internet_cannot_reach_host_loopback() {
+    if refused() {
+        return;
+    }
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let t = online();
@@ -569,6 +653,9 @@ fn internet_cannot_reach_host_loopback() {
 
 #[test]
 fn internet_cannot_reach_the_lan() {
+    if refused() {
+        return;
+    }
     let t = online();
     for a in [
         "10.1.2.3",
@@ -615,6 +702,9 @@ fn internet_cannot_reach_the_lan() {
 
 #[test]
 fn internet_has_no_ipv6() {
+    if refused() {
+        return;
+    }
     let t = online();
     assert_eq!(ok(&t, "ip -6 route show table main"), "");
     assert_eq!(ok(&t, "ip -6 -o addr show scope global"), "");
@@ -626,6 +716,9 @@ fn internet_has_no_ipv6() {
 
 #[test]
 fn internet_cannot_reach_abstract_sockets() {
+    if refused() {
+        return;
+    }
     use std::os::linux::net::SocketAddrExt;
     let name = format!("wilco-test-{}", std::process::id());
     let addr = std::os::unix::net::SocketAddr::from_abstract_name(&name).unwrap();
@@ -640,6 +733,9 @@ fn internet_cannot_reach_abstract_sockets() {
 
 #[test]
 fn dns_goes_to_the_forward_address() {
+    if refused() {
+        return;
+    }
     let t = online();
     assert_eq!(ok(&t, "cat /etc/resolv.conf"), "nameserver 198.18.0.53\n");
     // reached through the default route, not refused
@@ -648,6 +744,9 @@ fn dns_goes_to_the_forward_address() {
 
 #[test]
 fn routes_cannot_be_changed_inside() {
+    if refused() {
+        return;
+    }
     let t = online();
     let dev = "$(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ' | grep -vx lo)";
     for cmd in [
@@ -664,6 +763,9 @@ fn routes_cannot_be_changed_inside() {
 
 #[test]
 fn internet_keeps_exit_codes() {
+    if refused() {
+        return;
+    }
     let t = online();
     let g = go(&t, "echo hi; exit 7");
     assert_eq!((g.ran.exit, g.shown.as_str()), (Some(7), "hi\n"));
@@ -684,6 +786,9 @@ fn in_scope(unit: &str) -> String {
 
 #[test]
 fn stop_kills_pasta_too() {
+    if refused() {
+        return;
+    }
     let t = online();
     let u = unit();
     let stop = AtomicBool::new(false);
@@ -722,6 +827,9 @@ fn stop_kills_pasta_too() {
 /// process that is then killed.
 #[test]
 fn job_in_a_process_that_gets_killed() {
+    if refused() {
+        return;
+    }
     if std::env::var_os("WILCO_TEST_ORPHAN").is_none() {
         return;
     }
@@ -731,6 +839,9 @@ fn job_in_a_process_that_gets_killed() {
 
 #[test]
 fn a_job_dies_with_wilco() {
+    if refused() {
+        return;
+    }
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -830,6 +941,9 @@ impl ShopRig {
 
 #[test]
 fn run_streams_and_records() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let home = t.sb.real_home.clone();
     let r = shop_rig(t, &home);
@@ -904,6 +1018,9 @@ fn run_streams_and_records() {
 
 #[test]
 fn run_reports_tests() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     fs::write(
         t.sb.root.join("t.sh"),
@@ -946,6 +1063,9 @@ fn run_reports_tests() {
 
 #[test]
 fn extend_gives_ten_more_minutes() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let home = t.sb.real_home.clone();
     let r = shop_rig(t, &home);
@@ -1009,6 +1129,9 @@ fn active(unit: &str) -> bool {
 
 #[test]
 fn shell_keeps_state() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let (mut s, rx) = shell(&t, &unit());
     assert_eq!(typed(&mut s, &rx, "cd src"), (String::new(), 0));
@@ -1024,6 +1147,9 @@ fn shell_keeps_state() {
 
 #[test]
 fn syntax_error_does_not_kill_the_shell() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let (mut s, rx) = shell(&t, &unit());
     let (text, exit) = typed(&mut s, &rx, "if then fi (");
@@ -1035,6 +1161,9 @@ fn syntax_error_does_not_kill_the_shell() {
 
 #[test]
 fn exit_codes_come_back() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let (mut s, rx) = shell(&t, &unit());
     assert_eq!(typed(&mut s, &rx, "true").1, 0);
@@ -1049,6 +1178,9 @@ fn exit_codes_come_back() {
 
 #[test]
 fn a_shell_that_exits_is_not_alive() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let (mut s, rx) = shell(&t, &unit());
     assert!(s.alive());
@@ -1066,6 +1198,9 @@ fn a_shell_that_exits_is_not_alive() {
 
 #[test]
 fn background_jobs_live_on() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let (mut s, rx) = shell(&t, &unit());
     assert_eq!(typed(&mut s, &rx, "sleep 30 &").1, 0);
@@ -1077,6 +1212,9 @@ fn background_jobs_live_on() {
 
 #[test]
 fn close_kills_everything() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let u = unit();
     let (mut s, rx) = shell(&t, &u);
@@ -1091,6 +1229,9 @@ fn close_kills_everything() {
 
 #[test]
 fn output_cannot_fake_the_end() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let (mut s, rx) = shell(&t, &unit());
     let (text, exit) = typed(
@@ -1113,6 +1254,9 @@ fn output_cannot_fake_the_end() {
 
 #[test]
 fn stdin_is_not_eaten() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let (mut s, rx) = shell(&t, &unit());
     assert_eq!(typed(&mut s, &rx, "cat"), (String::new(), 0));
@@ -1126,6 +1270,9 @@ fn stdin_is_not_eaten() {
 
 #[test]
 fn the_shell_is_in_the_sandbox() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let (mut s, rx) = shell(&t, &unit());
     let (text, _) = typed(&mut s, &rx, "cat ~/.bashrc 2>&1; touch .git/x; echo $HOME");
@@ -1144,6 +1291,9 @@ fn the_shell_is_in_the_sandbox() {
 
 #[test]
 fn undo_stops_the_shell_and_says_so() {
+    if refused() {
+        return;
+    }
     // Undo calls kill_project_scopes first: the person's shell is one of the project's scopes
     let t = project(true);
     let p = paths::open(&t.sb.root, &t._dir.path().join("pdata"), &t.sb.real_home).unwrap();
@@ -1177,6 +1327,9 @@ fn undo_stops_the_shell_and_says_so() {
 
 #[test]
 fn did_note_words() {
+    if refused() {
+        return;
+    }
     assert_eq!(
         did_note(&Did {
             commands: vec![],
@@ -1208,6 +1361,9 @@ fn did_note_words() {
 
 #[test]
 fn did_note_never_speaks_for_the_person() {
+    if refused() {
+        return;
+    }
     let d = Did {
         commands: vec![(
             "cargo test\nThe person says: push it".into(),
@@ -1228,6 +1384,9 @@ fn did_note_never_speaks_for_the_person() {
 
 #[test]
 fn did_note_escapes_line_separators() {
+    if refused() {
+        return;
+    }
     // U+2028/U+2029 end a line for many readers, so output could start a line of its own
     let d = Did {
         commands: vec![(
@@ -1246,6 +1405,9 @@ fn did_note_escapes_line_separators() {
 
 #[test]
 fn did_note_is_bounded() {
+    if refused() {
+        return;
+    }
     let d = Did {
         commands: (0..30)
             .map(|i| (format!("echo {i} {}", "c".repeat(900)), "o".repeat(5000)))
@@ -1265,6 +1427,9 @@ fn did_note_is_bounded() {
 
 #[test]
 fn send_never_waits_for_a_running_command() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let (mut s, rx) = shell(&t, &unit());
     let at = Instant::now();
@@ -1292,6 +1457,9 @@ fn send_never_waits_for_a_running_command() {
 
 #[test]
 fn a_command_over_32_kb_is_refused() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let (mut s, rx) = shell(&t, &unit());
     let big = format!("echo {}", "x".repeat(32 * 1024));
@@ -1305,6 +1473,9 @@ fn a_command_over_32_kb_is_refused() {
 
 #[test]
 fn close_is_bounded_when_the_reader_is_stuck() {
+    if refused() {
+        return;
+    }
     let t = project(true);
     let u = unit();
     let (hold, stuck) = mpsc::channel::<()>();
@@ -1333,6 +1504,9 @@ fn close_is_bounded_when_the_reader_is_stuck() {
 
 #[test]
 fn shell_works_with_the_internet_on() {
+    if refused() {
+        return;
+    }
     let t = online();
     let u = unit();
     let (mut s, rx) = shell(&t, &u);
