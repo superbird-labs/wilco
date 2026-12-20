@@ -54,7 +54,6 @@ impl Shared {
             stop_key: Mutex::new(None),
             kept: Mutex::new(None),
             checking: Mutex::new(None),
-            #[cfg(unix)]
             shop: Mutex::new(None),
             browse: Default::default(),
             signing: Mutex::new(None),
@@ -117,7 +116,6 @@ pub(crate) struct Shared {
     /// The stop flag of the dossier's tool check, while it runs.
     pub(crate) checking: Mutex<Option<Arc<AtomicBool>>>,
     /// The project open in the workshop.
-    #[cfg(unix)]
     pub(crate) shop: Mutex<Option<crate::workshop::Open>>,
     /// The crew's browser and the person's Browse switch.
     pub(crate) browse: Arc<wilco_core::browse::Slot>,
@@ -483,7 +481,6 @@ pub(crate) fn stop_answer(state: &Shared) {
     if let Some(c) = state.checking.lock().unwrap().as_ref() {
         c.store(true, Ordering::SeqCst);
     }
-    #[cfg(unix)]
     crate::workshop::stop_drafts();
 }
 
@@ -798,7 +795,6 @@ pub(crate) fn quit(app: &AppHandle) {
     if let Some(tx) = shared.drawer.lock().unwrap().take() {
         let _ = tx.send(crate::pictures::Msg::Quit);
     }
-    #[cfg(unix)]
     crate::workshop::close(app);
     crate::browse::close(&shared.browse);
     // a sign-in under way keeps nothing
@@ -917,7 +913,6 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             #[cfg(target_os = "linux")]
             stop_key: Mutex::new(None),
             checking: Mutex::new(None),
-            #[cfg(unix)]
             shop: Mutex::new(None),
             browse: crate::browse::slot(),
             signing: Mutex::new(None),
@@ -1034,56 +1029,31 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::settings::quit_app,
             crate::settings::open_link,
             crate::panel::take_talk,
-            #[cfg(unix)]
             crate::workshop::workshop_projects,
-            #[cfg(unix)]
             crate::workshop::workshop_pick_folder,
-            #[cfg(unix)]
             crate::workshop::workshop_open,
-            #[cfg(unix)]
             crate::workshop::workshop_new,
-            #[cfg(unix)]
             crate::workshop::workshop_close,
-            #[cfg(unix)]
             crate::workshop::workshop_view,
-            #[cfg(unix)]
             crate::workshop::workshop_watch,
-            #[cfg(unix)]
             crate::workshop::workshop_tree,
-            #[cfg(unix)]
             crate::workshop::workshop_read,
-            #[cfg(unix)]
             crate::workshop::workshop_diff,
-            #[cfg(unix)]
             crate::workshop::workshop_save,
-            #[cfg(unix)]
             crate::workshop::workshop_mode,
-            #[cfg(unix)]
             crate::workshop::workshop_internet,
-            #[cfg(unix)]
             crate::workshop::workshop_shell,
-            #[cfg(unix)]
             crate::workshop::workshop_shell_break,
-            #[cfg(unix)]
             crate::workshop::workshop_start,
-            #[cfg(unix)]
             crate::workshop::workshop_steer,
-            #[cfg(unix)]
             crate::workshop::workshop_go_on,
-            #[cfg(unix)]
             crate::workshop::workshop_extend,
-            #[cfg(unix)]
             crate::workshop::workshop_keep,
-            #[cfg(unix)]
             crate::workshop::workshop_undo_plan,
-            #[cfg(unix)]
             crate::workshop::workshop_undo,
-            #[cfg(unix)]
             crate::workshop::workshop_redo,
             crate::sheets::workshop_log,
-            #[cfg(unix)]
             crate::workshop::workshop_commit_plan,
-            #[cfg(unix)]
             crate::workshop::workshop_commit,
         ])
         .setup(move |app| {
@@ -1123,7 +1093,6 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             // any job can bind it again
             #[cfg(target_os = "linux")]
             crate::working::clear_stop_key();
-            #[cfg(unix)]
             std::thread::spawn(crate::workshop::kill_leftovers);
             // before any browser of this Wilco opens: one the last Wilco left would be swept with it
             #[cfg(target_os = "linux")]

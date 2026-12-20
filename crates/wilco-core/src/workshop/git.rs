@@ -20,7 +20,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -178,6 +177,9 @@ fn no_programs() -> Result<&'static Path, String> {
             .prefix("wilco-git-")
             .tempdir()
             .ok()?;
+        // shortcut: Windows gets no stand-in git (a link needs developer mode), so a nested
+        // git host git starts fails instead of saying clean; submodules are ignored anyway
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/usr/bin/true", d.path().join("git")).ok()?;
         Some(d)
     })
@@ -191,7 +193,7 @@ fn home() -> Option<std::ffi::OsString> {
     #[cfg(test)]
     return Some(test_home().into());
     #[cfg(not(test))]
-    std::env::var_os("HOME")
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
 }
 
 #[cfg(test)]
@@ -217,15 +219,31 @@ fn empty_tree(dir: &Path) -> &'static str {
 pub const NO_GIT: &str = "The workshop needs git: run xcode-select --install";
 
 /// Whether the developer folder `xcode-select -p` printed (None: it failed) holds git.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn git_in(selected: Option<&[u8]>) -> bool {
     selected
-        .map(|p| Path::new(OsStr::from_bytes(p.trim_ascii())).join("usr/bin/git"))
+        .map(|p| crate::platform::fs::path_from_bytes(p.trim_ascii()).join("usr/bin/git"))
         .is_some_and(|g| g.is_file())
+}
+
+/// Git for Windows' git.exe, from PATH: found once, then always that one.
+#[cfg(windows)]
+fn git_exe() -> Option<&'static Path> {
+    static EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    EXE.get_or_init(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|d| d.join("git.exe"))
+            .find(|g| g.is_file())
+    })
+    .as_deref()
 }
 
 /// Ok when host git can run here.
 pub fn available() -> Result<(), String> {
+    #[cfg(windows)]
+    if git_exe().is_none() {
+        return Err(crate::workshop::sandbox::NO_GIT_BASH.into());
+    }
     #[cfg(target_os = "macos")]
     {
         // asked once: /usr/bin/git without the tools would offer to install them on every call
@@ -257,8 +275,7 @@ static GIT_DIRS: std::sync::Mutex<BTreeMap<PathBuf, (u64, u64)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
 fn id_of(dir: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    fs::symlink_metadata(dir).ok().map(|m| (m.dev(), m.ino()))
+    crate::platform::fs::file_id(dir)
 }
 
 /// Notes the project's git folder as it is now: a different one found later
@@ -281,8 +298,16 @@ fn command(root: &Path, args: &[&str]) -> Result<Command, String> {
         }
     }
     let none = no_programs()?;
+    #[cfg(unix)]
     let mut c = Command::new("/usr/bin/git");
+    #[cfg(windows)]
+    let mut c = Command::new(git_exe().ok_or(crate::workshop::sandbox::NO_GIT_BASH)?);
     c.env_clear();
+    // Windows' own folder: without it a program can't load what it needs
+    #[cfg(windows)]
+    if let Some(r) = std::env::var_os("SystemRoot") {
+        c.env("SystemRoot", r);
+    }
     if let Some(h) = home() {
         c.env("HOME", h);
     }
@@ -385,7 +410,7 @@ fn finish_to(
     let mut stopped: Option<Instant> = None;
     let status = loop {
         if stopped.is_none() && stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
-            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            crate::platform::process::terminate(child.id());
             stopped = Some(Instant::now());
         }
         if let Some(st) = child.try_wait().map_err(fail)? {
@@ -488,7 +513,7 @@ pub fn git_head(
         v
     });
     // the watchdog kills only while git is not yet reaped: the lock keeps the pid ours
-    let pid = child.id() as libc::pid_t;
+    let pid = child.id();
     let reaped = Arc::new(Mutex::new(false));
     let late = Arc::new(AtomicBool::new(false));
     let stopped = || stop.is_some_and(|s| s.load(Ordering::SeqCst));
@@ -505,12 +530,12 @@ pub fn git_head(
                     }
                     // reads take no locks (GIT_OPTIONAL_LOCKS=0), so SIGKILL leaves nothing behind
                     if stopped() {
-                        unsafe { libc::kill(pid, libc::SIGKILL) };
+                        crate::platform::process::kill(pid);
                         return;
                     }
                     if Instant::now() > end {
                         late.store(true, Ordering::SeqCst);
-                        unsafe { libc::kill(pid, libc::SIGKILL) };
+                        crate::platform::process::kill(pid);
                         return;
                     }
                 }
@@ -855,7 +880,7 @@ pub fn tree_of_worktree_big(root: &Path, scratch: &Path) -> Result<(String, Vec<
         .split(|b| *b == 0)
         .filter(|r| !r.is_empty())
         .filter(|r| {
-            fs::symlink_metadata(root.join(OsStr::from_bytes(r)))
+            fs::symlink_metadata(root.join(crate::platform::fs::path_from_bytes(r)))
                 .is_ok_and(|m| m.is_file() && m.len() > UNTRACKED_MAX)
         })
         .collect();
@@ -995,6 +1020,7 @@ mod tests {
     }
     use crate::workshop::paths::open;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::process::Command;
 
@@ -1040,6 +1066,7 @@ mod tests {
 
     /// A script that leaves `marker` when anything runs it. Builtins only:
     /// host git runs with no PATH, and a marker must not depend on that.
+    #[cfg(unix)]
     fn marker_script(dir: &Path, name: &str, marker: &Path) -> PathBuf {
         let s = dir.join(name);
         fs::write(
@@ -1055,6 +1082,7 @@ mod tests {
         words.split(' ').map(String::from).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn hooks_never_run() {
         let t = tempfile::tempdir().unwrap();
@@ -1099,6 +1127,7 @@ mod tests {
         assert!(head(&p.root).is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn fsmonitor_and_pager_and_external_diff_are_ignored() {
         let t = tempfile::tempdir().unwrap();
@@ -1136,6 +1165,7 @@ mod tests {
         assert!(!marker.exists(), "a configured program ran");
     }
 
+    #[cfg(unix)]
     #[test]
     fn nested_repos_never_run_their_programs() {
         let t = tempfile::tempdir().unwrap();
@@ -1218,6 +1248,7 @@ mod tests {
         assert!(o.join(".git/HEAD").is_file());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_linked_nested_git_is_never_absorbed() {
         let t = tempfile::tempdir().unwrap();
@@ -1310,6 +1341,7 @@ mod tests {
         assert_eq!(find_nested(&p.root, 1000), Ok(()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn ignored_nested_repos_do_not_block_but_are_never_staged() {
         let t = tempfile::tempdir().unwrap();
@@ -1506,6 +1538,7 @@ mod tests {
         assert!(heads(&p.root).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn init_fills_the_empty_git_folder_in_place() {
         let t = tempfile::tempdir().unwrap();
@@ -1593,6 +1626,7 @@ mod tests {
         assert_eq!(names, ["README.md", "new file é.txt"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn numstat_and_file_diff_cover_new_and_binary_files() {
         let t = tempfile::tempdir().unwrap();

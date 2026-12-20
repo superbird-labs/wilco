@@ -82,6 +82,9 @@ export function setupWorkshop({ root, invoke, Channel }) {
   const extB = el('button', { type: 'button', className: 'extend b-btn b-secondary' }, icl('plus'), 'Give it 10 more minutes');
   const newB = el('button', { type: 'button', className: 'newjob b-btn b-secondary' }, icl('plus'), 'New job');
   muted.after(proj, back, el('span', { className: 'grow' }), hseg, el('span', { className: 'vsep' }), hnet, extB, stopB, newB);
+  // where nothing keeps commands in (Windows), one line under the header says every command asks
+  const nosb = el('p', { className: 'nosandbox', role: 'note', hidden: true });
+  muted.closest('header').after(nosb);
   back.hidden = true;
   // the open project's internet, whether its job runs, and when its model command is stopped
   let netOn = false, running = false, until = null, ticker = 0;
@@ -267,6 +270,8 @@ export function setupWorkshop({ root, invoke, Channel }) {
     term.load(v.terminal, { who: v.job?.model || v.who, waiting: v.job?.running && v.job?.waiting });
     talk.load(v.job);
     netOn = !!v.internet;
+    nosb.textContent = v.sandbox_line || '';
+    nosb.hidden = !v.sandbox_line;
     if (v.internet_why) { hsw.remove(); hnet.title = v.internet_why; } else { hnet.append(hsw); hnet.removeAttribute('title'); }
     drawHnet();
     running = !!v.job?.running;

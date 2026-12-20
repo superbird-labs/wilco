@@ -32,7 +32,8 @@ use wilco_core::workshop::{git, risk};
 #[cfg(target_os = "linux")]
 use wilco_core::workshop::net::available as net_available;
 
-/// macOS: the sandbox profile itself lets the network in, nothing more is needed.
+/// macOS: the sandbox profile itself lets the network in; Windows has no sandbox to keep it
+/// out. Nothing more is needed.
 #[cfg(not(target_os = "linux"))]
 fn net_available() -> Result<(), String> {
     Ok(())
@@ -140,6 +141,8 @@ pub(crate) struct ShopView {
     internet: bool,
     internet_why: Option<String>,
     sandbox_why: Option<String>,
+    /// Shown once under the header where nothing keeps commands in: every command asks.
+    sandbox_line: Option<String>,
     who: Option<String>,
     changed: Vec<Changed>,
     terminal: Vec<Event>,
@@ -368,6 +371,11 @@ pub(crate) fn sandbox_why() -> Option<String> {
     WHY.get_or_init(sandbox::missing).clone()
 }
 
+/// The line under the shop's header where nothing keeps commands in.
+fn sandbox_line(isolation: wilco_core::platform::Sandbox) -> Option<String> {
+    (isolation == wilco_core::platform::Sandbox::None).then(|| fsx::NO_SANDBOX.to_string())
+}
+
 fn view(
     o: &Open,
     who: Option<String>,
@@ -384,6 +392,7 @@ fn view(
         internet: o.internet.load(Ordering::SeqCst),
         internet_why,
         sandbox_why,
+        sandbox_line: sandbox_line(wilco_core::platform::can().sandbox),
         who,
         changed: changed(o),
         terminal: o.terminal.iter().cloned().collect(),
@@ -661,22 +670,16 @@ fn tree(o: &Open, path: &str) -> Result<Vec<Entry>, String> {
             "{rel} is ignored by git, so Wilco lists it but does not open it."
         ));
     }
-    let shown = if rel.is_empty() { "the project" } else { &rel };
-    let fail = |e: std::io::Error| format!("Could not list {shown}: {e}.");
-    // listed through the folder held open, so a link swapped in later leads nowhere
-    let dir = fsx::open_dir(root, &rel)?;
-    let held = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&dir));
     let mut found = vec![];
-    for e in std::fs::read_dir(held).map_err(fail)? {
-        let e = e.map_err(fail)?;
-        let name = e.file_name().to_string_lossy().into_owned();
+    // listed through the folder held open, so a link swapped in later leads nowhere
+    for (name, dir) in fsx::list_dir(root, &rel)? {
+        let name = name.to_string_lossy().into_owned();
         let private = [".git", ".wilco"]
             .iter()
             .any(|p| name.eq_ignore_ascii_case(p));
         if rel.is_empty() && private {
             continue;
         }
-        let dir = e.file_type().map_err(fail)?.is_dir();
         found.push((name, dir));
         // shortcut: a folder past 5000 entries lists only some, enough to see it is huge
         if found.len() >= TREE_MAX {
@@ -1444,6 +1447,7 @@ fn set_up(s: &Shared, engine: &Engine, project: &str, ask: &Ask) -> Result<Ready
         next_unit: AtomicU32::new(0),
         held: Mutex::new(None),
         reads: Default::default(),
+        isolation: wilco_core::platform::can().sandbox,
     });
     o.job = Some(JobState {
         record: record.clone(),
@@ -2435,6 +2439,14 @@ pub async fn workshop_commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_no_sandbox_line_shows_only_where_there_is_none() {
+        use wilco_core::platform::Sandbox as Kind;
+        assert_eq!(sandbox_line(Kind::None).as_deref(), Some(fsx::NO_SANDBOX));
+        assert_eq!(sandbox_line(Kind::Bwrap), None);
+        assert_eq!(sandbox_line(Kind::SandboxExec), None);
+    }
     use std::fs;
 
     /// HOME and the XDG folders in a temp folder, for the host git these tests run.
@@ -2736,6 +2748,7 @@ mod tests {
         assert_eq!(view(&opened(&t), None, None, None).branch, None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn save_refuses_outside_and_records_mine() {
         let t = t();
@@ -2852,6 +2865,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn tree_hides_and_refuses_git_and_wilco() {
         let t = t();
@@ -2917,6 +2931,7 @@ mod tests {
         assert!(tree(&o, "Cargo.toml").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn read_shows_text_binary_and_refuses_the_rest() {
         let t = t();
@@ -4202,6 +4217,7 @@ mod tests {
             next_unit: AtomicU32::new(0),
             held: Mutex::new(None),
             reads: Default::default(),
+            isolation: wilco_core::platform::can().sandbox,
         })
     }
 

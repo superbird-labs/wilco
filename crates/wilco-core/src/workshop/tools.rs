@@ -38,7 +38,12 @@ pub struct Shop {
     pub held: Mutex<Option<(String, Value, bool)>>,
     /// The files this job read or wrote, as they were then: an edit needs the file as read.
     pub reads: Mutex<crate::edits::Reads>,
+    /// What keeps a command in: with none (Windows), every command asks.
+    pub isolation: crate::platform::Sandbox,
 }
+
+/// The rule on a command's card, and the shop's line, where nothing keeps commands in.
+pub const NO_SANDBOX: &str = "No sandbox on Windows: every command asks.";
 
 pub const SHOP_SYSTEM: &str =
     "You work in one project folder on this computer. Every path is inside it. \
@@ -296,12 +301,20 @@ impl FileTool {
             }
         };
         let covers = v.reasons();
-        let mode = *self.shop.mode.lock().unwrap();
+        // with nothing keeping a command in, each one asks, whatever was said yes to before
+        let bare = self.always_asks();
+        let mode = match bare {
+            true => Mode::Everything,
+            false => *self.shop.mode.lock().unwrap(),
+        };
         // Ask for everything asks again even for a call said yes to before
         let approved = (mode != Mode::Everything && ctx.said_yes(self.name(), args, &covers))
             .then_some(covers.as_str());
         let internet = self.shop.internet.load(Ordering::SeqCst);
-        let d = decide(mode, kind, &v, internet, approved, &shown);
+        let mut d = decide(mode, kind, &v, internet, approved, &shown);
+        if let (true, Decision::Ask { rule, .. }) = (bare, &mut d) {
+            *rule = NO_SANDBOX.into();
+        }
         (d, covers, shown)
     }
 
@@ -985,6 +998,11 @@ impl work::Tool for FileTool {
         self.acts_on(args) && matches!(self.decision(args, ctx).0, Decision::Go { .. })
     }
 
+    /// A command where nothing keeps it in (Windows) shows its card every time.
+    fn always_asks(&self) -> bool {
+        self.kind == Kind::Run && self.shop.isolation == crate::platform::Sandbox::None
+    }
+
     fn why_not(&self, args: &Value) -> String {
         match self.decision(args, &Asked { approved: &[] }).0 {
             Decision::Refuse(why) => why,
@@ -1064,9 +1082,13 @@ impl work::Tool for FileTool {
 }
 
 /// The safe opens the app's own file views use too.
-pub use fsx::{open_dir, open_read, read_here, write};
+pub use fsx::{list_dir, open_read, read_here, write};
+
+#[cfg(windows)]
+use crate::workshop::fsx_win as fsx;
 
 /// Opening files under the project without following a link out of it.
+#[cfg(unix)]
 mod fsx {
     use crate::workshop::paths::{first_is_private, OUTSIDE, PRIVATE};
     use std::ffi::CString;
@@ -1189,8 +1211,22 @@ mod fsx {
     }
 
     /// A folder under the project, opened as [`open_read`] opens a file.
-    pub fn open_dir(root: &Path, rel: &str) -> Result<File, String> {
+    fn open_dir(root: &Path, rel: &str) -> Result<File, String> {
         beneath(root, rel, libc::O_DIRECTORY)
+    }
+
+    /// The names in folder `rel` and whether each is a folder (a link never is), listed
+    /// through the folder held open, so a link swapped in later leads nowhere.
+    pub fn list_dir(root: &Path, rel: &str) -> Result<Vec<(std::ffi::OsString, bool)>, String> {
+        let dir = open_dir(root, rel)?;
+        let shown = if rel.is_empty() { "the project" } else { rel };
+        let fail = |e: io::Error| format!("Could not list {shown}: {e}.");
+        let mut v = vec![];
+        for n in crate::platform::fs::names_in(&dir).map_err(fail)? {
+            let is_dir = kind_at(dir.as_raw_fd(), &c_os(&n).map_err(fail)?) == Some(libc::S_IFDIR);
+            v.push((n, is_dir));
+        }
+        Ok(v)
     }
 
     /// macOS has no openat2: the file is opened following links, then where it really is
@@ -1288,6 +1324,8 @@ mod fsx {
 
     /// Writes a new file beside `rel` and renames it over: a link or a hard
     /// link at `rel` is replaced, never written through. Permissions kept.
+    // u32::from is a no-op on Linux, where mode_t is u32 already
+    #[allow(clippy::useless_conversion)]
     pub fn write(root: &Path, rel: &str, bytes: &[u8]) -> Result<(), String> {
         // callers pass a path the guard cleaned; this holds even if one does not
         let plain = |c: std::path::Component| matches!(c, std::path::Component::Normal(_));
@@ -1320,7 +1358,8 @@ mod fsx {
         let done = file
             .write_all(bytes)
             .and_then(|_| match mode {
-                Some(m) => file.set_permissions(fs::Permissions::from_mode(m)),
+                // mode_t is u16 on a Mac
+                Some(m) => file.set_permissions(fs::Permissions::from_mode(u32::from(m))),
                 None => Ok(()),
             })
             .and_then(|_| {
@@ -1390,6 +1429,7 @@ mod tests {
     use crate::workshop::paths::open;
     use std::collections::BTreeMap;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::path::Path;
 
@@ -1412,6 +1452,62 @@ mod tests {
     /// linia-invoices: a fresh repo with a few files, the job's snapshot taken.
     fn rig(mode: Mode) -> Rig {
         rig_with(mode, |_| {})
+    }
+
+    /// A rig whose computer has `isolation` for its commands (Windows has none).
+    fn run_tool_with(isolation: crate::platform::Sandbox, mode: Mode) -> Rig {
+        let Rig {
+            t,
+            shop,
+            tools: old,
+            events,
+        } = rig(mode);
+        drop(old);
+        let shop = Arc::new(Shop {
+            isolation,
+            ..Arc::try_unwrap(shop).ok().expect("the rig's only holder")
+        });
+        Rig {
+            t,
+            tools: tools(shop.clone()),
+            shop,
+            events,
+        }
+    }
+
+    #[test]
+    fn without_a_sandbox_every_command_asks_even_on_ask_for_risky() {
+        for mode in [Mode::Risky, Mode::Free] {
+            let r = run_tool_with(crate::platform::Sandbox::None, mode);
+            let run = r.tool("run");
+            assert!(run.always_asks());
+            let ls = json!({"command": "ls"});
+            let card = run.asks(&ls, &Asked { approved: &[] }).expect("asks");
+            assert_eq!(card.rule.as_deref(), Some(NO_SANDBOX));
+            // a yes before does not let it run unasked
+            let yes = [("run".to_string(), ls.clone(), card.covers.clone())];
+            assert!(run.asks(&ls, &Asked { approved: &yes }).is_some());
+            assert!(!run.runs_unasked(&ls, &Asked { approved: &yes }));
+            // what never runs is still refused, never asked
+            assert!(run
+                .asks(&json!({"command": "sudo ls"}), &Asked { approved: &[] })
+                .is_none());
+            // the file tools act on the host everywhere: they are as before
+            assert!(!r.tool("write_file").always_asks());
+        }
+    }
+
+    #[test]
+    fn with_a_sandbox_nothing_changes() {
+        for isolation in [
+            crate::platform::Sandbox::Bwrap,
+            crate::platform::Sandbox::SandboxExec,
+        ] {
+            let r = run_tool_with(isolation, Mode::Free);
+            assert!(!r.tool("run").always_asks());
+            assert!(r.asks("run", &json!({"command": "ls"})).is_none());
+            assert!(r.unasked("run", &json!({"command": "ls"})));
+        }
     }
 
     fn rig_with(mode: Mode, files: impl FnOnce(&Path)) -> Rig {
@@ -1464,6 +1560,7 @@ mod tests {
             next_unit: AtomicU32::new(0),
             held: Mutex::new(None),
             reads: Default::default(),
+            isolation: crate::platform::Sandbox::Bwrap,
         });
         let tools = tools(shop.clone());
         Rig {
@@ -1762,6 +1859,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn read_refuses_folders_fifos_and_links_out() {
         let r = rig(Mode::Risky);
@@ -1935,6 +2033,7 @@ mod tests {
         assert_eq!(f.text.lines().count(), 101);
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_creates_parents_and_emits() {
         let r = rig_with(Mode::Risky, |root| {
@@ -2270,6 +2369,7 @@ mod tests {
         assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"yes");
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_file_refuses_a_link_made_by_a_command() {
         let r = rig(Mode::Free);
@@ -2526,6 +2626,7 @@ mod tests {
         git(root, &["config", "user.email", "linia@example.invalid"]).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn git_tool_commits_on_the_host_with_hooks_off() {
         let r = rig(Mode::Free);

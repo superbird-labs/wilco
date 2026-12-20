@@ -43,7 +43,6 @@ mod sound_io;
 mod speaking;
 mod start;
 mod working;
-#[cfg(unix)]
 mod workshop;
 
 use cmd::Cmd;

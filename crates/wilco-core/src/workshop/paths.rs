@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) const OUTSIDE: &str = "That path is outside the project.";
 pub(crate) const PRIVATE: &str = "Wilco keeps .git and .wilco to itself. Use the git tool for git.";
 const SYSTEM: &str = "Wilco does not work in system folders.";
+#[cfg_attr(windows, allow(dead_code))]
 const NOT_YOURS: &str = "That folder belongs to another user. Pick a folder of your own.";
 pub(crate) const HOLDS: &str =
     "Pick a project folder, not a folder that holds your home, your tools or Wilco's data.";
@@ -71,7 +72,13 @@ pub struct Memory {
 /// Canonical folder, refused when it is home itself or private or system,
 /// or belongs to another user.
 pub fn open(path: &Path, data_root: &Path, home: &Path) -> Result<Project, String> {
-    open_as(path, data_root, home, unsafe { libc::getuid() })
+    #[cfg(unix)]
+    let me = unsafe { libc::getuid() };
+    // shortcut: Windows checks no owner: a folder the person can open counts as theirs; read
+    // its owner SID when shared computers matter
+    #[cfg(windows)]
+    let me = 0;
+    open_as(path, data_root, home, me)
 }
 
 fn open_as(path: &Path, data_root: &Path, home: &Path, me: u32) -> Result<Project, String> {
@@ -84,25 +91,43 @@ fn open_as(path: &Path, data_root: &Path, home: &Path, me: u32) -> Result<Projec
     if root == home {
         return Err("Pick a project folder, not your whole home.".into());
     }
-    let private = [".ssh", ".gnupg", ".config", ".local"].iter().any(|d| {
-        let d = home.join(d);
-        root.starts_with(&d) || d.canonicalize().is_ok_and(|real| root.starts_with(real))
-    });
+    let private = [".ssh", ".gnupg", ".config", ".local", "AppData"]
+        .iter()
+        .any(|d| {
+            let d = home.join(d);
+            root.starts_with(&d) || d.canonicalize().is_ok_and(|real| root.starts_with(real))
+        });
     let system = [
         "usr", "etc", "boot", "proc", "sys", "dev", "run", "var", "opt",
     ]
     .iter()
-    .any(|d| root.starts_with(Path::new("/").join(d)));
+    .any(|d| root.starts_with(Path::new("/").join(d)))
+        || [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramData",
+        ]
+        .iter()
+        .filter(|_| cfg!(windows))
+        .filter_map(std::env::var_os)
+        .filter_map(|d| Path::new(&d).canonicalize().ok())
+        .any(|d| root.starts_with(d));
     if root == Path::new("/") || private || system {
         return Err(SYSTEM.into());
     }
     if let Some(e) = unsafe_root(&root, &home, data_root) {
         return Err(e.into());
     }
-    use std::os::unix::fs::MetadataExt;
-    if std::fs::metadata(&root).map(|m| m.uid()).ok() != Some(me) {
-        return Err(NOT_YOURS.into());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(&root).map(|m| m.uid()).ok() != Some(me) {
+            return Err(NOT_YOURS.into());
+        }
     }
+    #[cfg(windows)]
+    let _ = me;
     let name = folder_name(&root);
     let clean: String = name
         .chars()
@@ -281,6 +306,7 @@ pub fn new_project(name: &str, home: &Path) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     fn tmp() -> tempfile::TempDir {
@@ -294,6 +320,7 @@ mod tests {
         open(&root, &base.join("data"), &base.join("home")).unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_of_another_user_is_refused() {
         let t = tmp();
@@ -357,6 +384,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn writes_never_follow_links() {
         let t = tmp();
@@ -391,6 +419,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn links_into_git_or_the_root_are_caught() {
         let t = tmp();
@@ -429,6 +458,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn open_sees_through_linked_private_folders() {
         let t = tmp();
@@ -445,6 +475,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_follow_links_only_inside() {
         let t = tmp();

@@ -199,6 +199,30 @@ test('internet_unavailable_hides_the_switch_and_says_why', async () => {
   assert.equal(await page.locator(`${shop} .netrow p`).innerText(), why);
 });
 
+test('with no sandbox the shop says every command asks', async () => {
+  const line = 'No sandbox on Windows: every command asks.';
+  const plain = await open({ replies: { workshop_view: view(PROJECTS[0]) } });
+  assert.equal(await plain.getAttribute(shop, 'data-view'), 'work');
+  assert.equal(await plain.locator(`${shop} .nosandbox:visible`).count(), 0, 'a sandbox here: no line');
+  await plain.close();
+
+  const v = view(PROJECTS[1], { sandbox_line: line });
+  const page = await open({ replies: { workshop_view: v, workshop_open: v, workshop_start: 'Qwen3.6-35B-A3B-Q4_K_M' } });
+  assert.equal(await page.getAttribute(shop, 'data-view'), 'work');
+  assert.equal(await page.locator(`${shop} .nosandbox:visible`).count(), 1);
+  assert.equal(await page.locator(`${shop} .nosandbox`).innerText(), line);
+  // a job started again takes the view again: still one line
+  await page.locator(`${shop} .newjob`).click();
+  await page.locator(`${shop} .pr`).nth(1).click();
+  await page.waitForSelector(`${shop} .chip`);
+  await page.fill(`${shop} textarea`, 'Add a CSV export next to the PDF.');
+  await page.locator(`${shop} button:text("Start")`).click();
+  await page.waitForFunction(() => window.__calls.some(x => x[0] === 'workshop_start'));
+  assert.equal(await page.locator(`${shop} .nosandbox`).count(), 1);
+  assert.equal(await page.locator(`${shop} .nosandbox:visible`).count(), 1);
+  await page.close();
+});
+
 test('start_needs_a_task_and_sends_mode_and_internet', async () => {
   const page = await open({ replies: { workshop_open: view(PROJECTS[0]), workshop_start: 'Qwen3.6-35B-A3B-Q4_K_M' } });
   const start = page.locator(`${shop} button:text("Start")`);

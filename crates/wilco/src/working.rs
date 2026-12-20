@@ -418,7 +418,6 @@ fn start_work(
     if !matches!(crate::app::engine_status(app), Status::Ready) {
         return Err("Not ready yet.".into());
     }
-    #[cfg(unix)]
     if kind == "code" {
         return crate::workshop::from_panel(&messages, on, app);
     }
@@ -1107,13 +1106,10 @@ pub async fn tools_available(app: AppHandle) -> Vec<ToolState> {
         // the platform's table says what is missing here
         #[cfg(not(target_os = "linux"))]
         let eyes = model_for(&state, true);
-        #[cfg(unix)]
         let (sandbox, place) = (
             crate::workshop::sandbox_why(),
             crate::workshop::last_project(),
         );
-        #[cfg(not(unix))]
-        let (sandbox, place) = (None, None);
         let browser = crate::browse::browser().is_some();
         let mut v = tools_here(who, eyes, browser);
         v.push(code_tool(sandbox, model_for(&state, false), place));

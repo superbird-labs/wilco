@@ -94,6 +94,25 @@ const NO_PATH: &str = "a path Wilco can't name";
 const NO_CD: &str = "a change of folder Wilco can't follow";
 pub(crate) const LIMIT: usize = 10_000;
 
+const ADMIN: &str = "Wilco never runs commands as administrator.";
+
+/// Asks Windows for administrator: runas or gsudo by any spelling, or PowerShell's
+/// `-Verb RunAs`, even inside a quoted script. Checked on the whole text, so no quoting hides it.
+fn elevates(cmd: &str) -> bool {
+    let lower = cmd.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| c.is_whitespace() || "'\"`;|&()$".contains(c))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let named = |w: &str| {
+        let w = w.rsplit(['/', '\\']).next().unwrap_or(w);
+        matches!(w.trim_end_matches(".exe"), "runas" | "gsudo")
+    };
+    words.iter().any(|w| named(w))
+        || words.windows(2).any(|w| w[0] == "-verb" && w[1] == "runas")
+        || words.contains(&"-verb:runas")
+}
+
 const AS_USER: &[&str] = &["sudo", "su", "doas", "pkexec", "run0", "runuser"];
 const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "mksh", "fish"];
 const INTERPRETERS: &[&str] = &[
@@ -796,6 +815,9 @@ fn place(p: &Project, cwd: &str, t: &str) -> Result<Option<String>, String> {
 pub fn judge_command(cmd: &str, cwd: &str, p: &Project) -> Verdict {
     if let Err(e) = p.inside(cwd, Want::Read) {
         return refused(&e);
+    }
+    if elevates(cmd) {
+        return refused(ADMIN);
     }
     let parts = match split(cmd) {
         Ok(parts) => parts,
@@ -2456,6 +2478,35 @@ mod tests {
     }
 
     #[test]
+    fn admin_elevation_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let p = proj(&t);
+        for c in [
+            "runas /user:Administrator cmd",
+            "RUNAS.EXE /user:Administrator cmd",
+            "gsudo rm x",
+            "sudo rm x",
+            "Start-Process cmd -Verb RunAs",
+            "start-process pwsh -verb runas",
+            "pwsh -c 'Start-Process cmd -Verb RunAs'",
+            "powershell -Command \"Start-Process notepad -Verb runAs\"",
+        ] {
+            let v = judge_command(c, "", &p);
+            assert!(v.refused.is_some(), "{c}");
+            assert!(
+                matches!(
+                    decide_b(Mode::Free, Kind::Command, &v, true, true, c),
+                    Decision::Refuse(_)
+                ),
+                "{c}"
+            );
+        }
+        // a word that only looks like it is fine
+        assert!(judge_command("echo runaway", "", &p).refused.is_none());
+        assert!(judge_command("grep -r verb src", "", &p).refused.is_none());
+    }
+
+    #[test]
     fn refusals_in_every_mode() {
         let t = tempfile::tempdir().unwrap();
         let p = proj(&t);
@@ -2837,6 +2888,7 @@ mod tests {
         assert!(net);
     }
 
+    #[cfg(unix)]
     #[test]
     fn tricks_do_not_hide_a_rule() {
         let t = tempfile::tempdir().unwrap();

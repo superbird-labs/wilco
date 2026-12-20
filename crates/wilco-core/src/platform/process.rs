@@ -215,6 +215,16 @@ pub fn terminate(pid: u32) {
     }
 }
 
+/// Ends process `pid` at once (SIGKILL; on Windows the same as `terminate`).
+pub fn kill(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL)
+    };
+    #[cfg(windows)]
+    terminate(pid);
+}
+
 /// Kills `child` and everything in its process group, then reaps it.
 pub fn kill_group(child: &mut Child) {
     #[cfg(unix)]

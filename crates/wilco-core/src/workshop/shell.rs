@@ -12,9 +12,13 @@
 //! is accepted: it is the person's own shell and an end decides no approval.
 use crate::platform::process::HeldStart;
 use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
 #[cfg(target_os = "linux")]
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+/// The shell's pidfd on Linux; elsewhere its scope (group or job) is what is killed.
+#[cfg(target_os = "linux")]
+type Pidfd = OwnedFd;
+#[cfg(not(target_os = "linux"))]
+type Pidfd = ();
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -42,7 +46,7 @@ pub struct Shell {
     stdin: Option<mpsc::Sender<Vec<u8>>>,
     /// The child as a pidfd: a kill can never reach a reused pid (Linux only).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pidfd: Option<OwnedFd>,
+    pidfd: Option<Pidfd>,
     unit: String,
     token: String,
     closing: Arc<AtomicBool>,
@@ -78,14 +82,18 @@ impl Shell {
                     .stdout(write);
                 sandbox::harden(&mut cmd);
                 // cmd drops here with its copies of the pipe's write end
-                let child = cmd
+                let mut child = cmd
                     .spawn_held()
                     .map_err(|e| format!("Could not start the sandbox: {e}."))?;
+                if let Err(e) = sandbox::started(&named, &child) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
+                }
                 Ok::<_, String>((child, read))
             })();
             let (mut child, mut read) = match started {
                 Ok((mut child, read)) => {
-                    sandbox::started(&named, child.id());
                     let fd = pidfd(child.id());
                     let _ = tx.send(Ok((child.stdin.take().expect("piped"), fd)));
                     (child, read)
@@ -102,6 +110,7 @@ impl Shell {
             said.text(&buf, &mut out);
             said.flush(&mut out);
             let exit = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+            sandbox::ended(&named);
             if !closed.load(Ordering::SeqCst) {
                 out(ShellOut::Text(STOPPED.into()));
             }
@@ -181,9 +190,10 @@ impl Drop for Shell {
     }
 }
 
-/// macOS has no pidfd: the shell's process group is what `sandbox::scope` kills there.
+/// Only Linux has a pidfd: the shell's process group (macOS) or job (Windows) is what
+/// `sandbox::scope` kills elsewhere.
 #[cfg(not(target_os = "linux"))]
-fn pidfd(_pid: u32) -> Option<OwnedFd> {
+fn pidfd(_pid: u32) -> Option<Pidfd> {
     None
 }
 

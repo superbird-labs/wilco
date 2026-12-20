@@ -710,6 +710,8 @@ body[data-tab="browse"] .tab[data-tab="browse"], body[data-tab="logins"] .tab[da
 .workshop-page header :is(.proj, .back) .ic { width: 14px; height: 14px; color: var(--t50); }
 .workshop-page header .proj b { font-weight: 500; }
 .proj .br { display: inline-flex; align-items: center; gap: 4px; color: var(--t50); }
+.workshop-page > .nosandbox { margin: 0; padding: 6px 32px; border-bottom: 1px solid var(--hair); color: var(--t75); font-size: 13px; }
+.workshop-page > .nosandbox[hidden] { display: none; }
 .workshop-page .work { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr) 300px; border-top: 1px solid var(--hair); }
 /* the work view's header: the mode, the internet, Stop, Extend (s16 A) */
 .workshop-page:not([data-view="work"]) header :is(.hseg, .vsep, .hnet, .stop, .extend, .newjob) { display: none; }

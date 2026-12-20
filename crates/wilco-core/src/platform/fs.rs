@@ -1,5 +1,4 @@
 //! The few file and system calls that differ per OS.
-use crate::platform::process::HeldStart;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -155,6 +154,55 @@ pub fn create_private(p: &Path) -> io::Result<std::fs::File> {
 /// What [`open_no_follow`] says of a link.
 pub const LINK: &str = "It is a link, and Wilco opens no file through a link.";
 
+/// A path git (or the system) gave as bytes: any bytes on unix, UTF-8 on Windows.
+pub fn path_from_bytes(b: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    return PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b));
+    #[cfg(windows)]
+    PathBuf::from(String::from_utf8_lossy(b).into_owned())
+}
+
+/// `p` as bytes, as git takes paths: any bytes on unix, UTF-8 with `/` on Windows.
+pub fn path_to_bytes(p: &Path) -> std::borrow::Cow<'_, [u8]> {
+    #[cfg(unix)]
+    return std::borrow::Cow::Borrowed(
+        <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::as_bytes(p.as_os_str()),
+    );
+    #[cfg(windows)]
+    std::borrow::Cow::Owned(p.to_string_lossy().replace('\\', "/").into_bytes())
+}
+
+/// What `p` itself is (never through a link at its end), the same while it is not replaced:
+/// (device, inode), or (volume, file index) on Windows.
+pub fn file_id(p: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(p)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let f = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(p)
+            .ok()?;
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut i) }.ok()?;
+        let index = (u64::from(i.nFileIndexHigh) << 32) | u64::from(i.nFileIndexLow);
+        Some((u64::from(i.dwVolumeSerialNumber), index))
+    }
+}
+
 /// Opens file `p` to read, never through a link at its end: a symlink, or a reparse point (a
 /// junction, a symlink) on Windows, is refused.
 pub fn open_no_follow(p: &Path) -> io::Result<std::fs::File> {
@@ -258,7 +306,7 @@ pub fn open_path(p: &Path) -> io::Result<()> {
         }
     };
     #[cfg(not(windows))]
-    let spawned = cmd.spawn_held();
+    let spawned = crate::platform::process::spawn(&mut cmd);
     spawned.map(|mut c| drop(std::thread::spawn(move || c.wait())))
 }
 

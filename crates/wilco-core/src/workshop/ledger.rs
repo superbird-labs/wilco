@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -74,21 +73,12 @@ fn now() -> u64 {
 
 /// `YYYYMMDD-HHMMSS-<4 hex>`, local time.
 pub fn new_job_id() -> String {
-    let t = now() as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let tm = crate::platform::fs::local_time(now() as i64);
     let mut r = [0u8; 2];
     let _ = getrandom::fill(&mut r);
     format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}-{:02x}{:02x}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec,
-        r[0],
-        r[1]
+        tm.year, tm.month, tm.day, tm.hour, tm.min, tm.sec, r[0], r[1]
     )
 }
 
@@ -456,18 +446,31 @@ fn entry(root: &Path, rel: &str) -> io::Result<Option<Entry>> {
     }
     // shortcut: parents are checked, then opened by path; only the person's
     // own shell could swap one in between (no job runs during Commit)
-    let f = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&at)?;
+    #[cfg(unix)]
+    let f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&at)?
+    };
+    #[cfg(windows)]
+    let f = crate::platform::fs::open_no_follow(&at)?;
     let m = f.metadata()?;
     if !m.is_file() {
         return Err(io::Error::other(format!("{rel} is not a file")));
     }
-    let mode = match m.permissions().mode() & 0o100 {
-        0 => "100644",
-        _ => "100755",
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        match m.permissions().mode() & 0o100 {
+            0 => "100644",
+            _ => "100755",
+        }
     };
+    // Windows keeps no run bit: the mode git already has stays (see commit)
+    #[cfg(windows)]
+    let mode = "100644";
     Ok(Some(Entry::File(mode, f)))
 }
 
@@ -513,7 +516,15 @@ pub fn commit(p: &Project, paths: &[String], message: &str) -> Result<String, St
         let hashed = |e: Entry| match e {
             Entry::Link(target) => Ok(("120000", run(&hash, &env, Some(&target))?)),
             Entry::File(mode, f) => match git::git_from(root, &hash, &env, f)? {
-                (0, out, _) => Ok((mode, String::from_utf8_lossy(&out).trim().to_string())),
+                (0, out, _) => {
+                    // Windows has no run bit: a file git knows as runnable stays so
+                    #[cfg(windows)]
+                    let mode = match run(&["ls-files", "--stage", "--", rel], &env, None)? {
+                        known if known.starts_with("100755 ") => "100755",
+                        _ => mode,
+                    };
+                    Ok((mode, String::from_utf8_lossy(&out).trim().to_string()))
+                }
                 (_, _, err) => Err(git::last_line(&hash, &err)),
             },
         };
@@ -555,7 +566,8 @@ mod tests {
     use super::*;
     use crate::workshop::git::test_home;
     use crate::workshop::paths::open;
-    use std::os::unix::fs::symlink;
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink, PermissionsExt};
     use std::process::Command;
 
     /// Git as a person would run it, for fixtures and checks: no global config.
@@ -701,6 +713,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn commit_on_an_unborn_branch() {
         let t = tempfile::tempdir().unwrap();
@@ -724,6 +737,7 @@ mod tests {
         assert_eq!(plain(&p.root, &["status", "--porcelain"]), "?? later.txt\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn commit_never_runs_hooks() {
         let t = tempfile::tempdir().unwrap();
@@ -805,6 +819,7 @@ mod tests {
         assert_eq!(plain(&p.root, &["rev-list", "--count", "HEAD"]), "3\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn commit_refuses_paths_outside_and_never_reads_through_links() {
         let t = tempfile::tempdir().unwrap();
@@ -1066,6 +1081,7 @@ mod tests {
         assert!(JobRecord::load(&p, "../j-round").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn one_undo_then_only_redo_and_a_failed_undo_can_be_tried_again() {
         let t = tempfile::tempdir().unwrap();

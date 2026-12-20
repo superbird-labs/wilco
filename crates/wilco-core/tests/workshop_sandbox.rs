@@ -814,6 +814,7 @@ fn shop_rig(t: T, real_home: &Path) -> ShopRig {
         next_unit: AtomicU32::new(0),
         held: Mutex::new(None),
         reads: Default::default(),
+        isolation: wilco_core::platform::Sandbox::Bwrap,
     });
     let tools = tools::tools(shop.clone());
     ShopRig {

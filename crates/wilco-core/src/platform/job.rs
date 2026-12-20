@@ -70,6 +70,25 @@ impl Job {
             .map_err(io::Error::other)
     }
 
+    /// Whether any process in the job still runs.
+    pub fn active(&self) -> bool {
+        use windows::Win32::System::JobObjects::{
+            JobObjectBasicAccountingInformation, QueryInformationJobObject,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        };
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        unsafe {
+            QueryInformationJobObject(
+                Some(self.0),
+                JobObjectBasicAccountingInformation,
+                &mut info as *mut _ as *mut core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                None,
+            )
+        }
+        .is_ok_and(|_| info.ActiveProcesses > 0)
+    }
+
     /// Ends every process in the job now.
     pub fn kill(&self) {
         let _ = unsafe { TerminateJobObject(self.0, 1) };

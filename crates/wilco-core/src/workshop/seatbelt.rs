@@ -3,13 +3,12 @@
 use super::sandbox::Sandbox;
 use std::path::{Path, PathBuf};
 
-/// The command's limits, set before it starts (systemd's MemoryMax and TasksMax on Linux):
-/// RLIMIT_DATA 6 GiB, RLIMIT_NPROC 512.
+/// The command's limits, set before it starts (systemd's MemoryMax on Linux): RLIMIT_DATA
+/// 6 GiB. Apple silicon's kernel does not enforce RLIMIT_DATA, so on a Mac this asks rather than
+/// bounds. No RLIMIT_NPROC: a Mac counts every process of the person against it; the group kill,
+/// Stop and the time limit bound a job instead.
 #[cfg(unix)]
-pub const LIMITS: [(libc::c_int, u64); 2] = [
-    (libc::RLIMIT_DATA as libc::c_int, 6 << 30),
-    (libc::RLIMIT_NPROC as libc::c_int, 512),
-];
+pub const LIMITS: [(libc::c_int, u64); 1] = [(libc::RLIMIT_DATA as libc::c_int, 6 << 30)];
 
 /// `p` as an SBPL string.
 pub fn quote(p: &Path) -> String {
@@ -23,7 +22,9 @@ pub fn profile(s: &Sandbox, tmp: &Path, read: &[PathBuf]) -> String {
     let mut l = vec![
         "(version 1)".to_string(),
         "(deny default)".into(),
-        "(allow process-fork process-exec signal sysctl-read mach-lookup ipc-posix-shm)".into(),
+        "(allow process-fork process-exec sysctl-read mach-lookup ipc-posix-shm)".into(),
+        // its own processes only: never the person's apps or Wilco
+        "(allow signal (target same-sandbox))".into(),
     ];
     // the system and its tools, read only
     let system = [
@@ -63,7 +64,20 @@ pub fn profile(s: &Sandbox, tmp: &Path, read: &[PathBuf]) -> String {
         sub(&s.root.join(".wilco/home"))
     ));
     if s.net {
+        // the internet, but never this computer itself, as pasta's namespace keeps Linux's out:
+        // no loopback address (SBPL's "localhost" is every one of them), no socket of another
+        // program (a Docker socket) but the system's name lookup. Later rules win.
         l.push("(allow network*)".into());
+        l.push(r#"(deny network-outbound (remote ip "localhost:*"))"#.into());
+        l.push("(deny network-outbound (remote unix-socket))".into());
+        // and nothing listens on this computer's own addresses or takes a connection in
+        l.push(r#"(deny network-bind (local ip "localhost:*"))"#.into());
+        l.push("(deny network-inbound)".into());
+        l.push(format!(
+            "(allow network-outbound (remote unix-socket {}) (remote unix-socket {}) (remote unix-socket (literal \"/private/var/run/mDNSResponder\")))",
+            sub(&s.root),
+            sub(tmp)
+        ));
     }
     l.join("\n")
 }
@@ -113,9 +127,68 @@ mod tests {
     }
 
     #[test]
+    fn a_command_signals_only_what_runs_in_its_own_sandbox() {
+        let p = profile(&kite(false), Path::new(TMP), &[]);
+        assert!(p.contains("(allow signal (target same-sandbox))"), "{p}");
+        assert!(
+            !p.lines()
+                .any(|l| l.contains("signal") && !l.contains("same-sandbox")),
+            "{p}"
+        );
+    }
+
+    #[test]
     fn the_internet_switch_adds_network() {
         let p = profile(&kite(true), Path::new(TMP), &[]);
         assert!(p.contains("(allow network*)"));
+    }
+
+    #[test]
+    fn the_internet_never_reaches_this_computer_itself() {
+        let p = profile(&kite(true), Path::new(TMP), &[]);
+        let allow = p.find("(allow network*)").unwrap();
+        // later rules win: each deny comes after the allow
+        for deny in [
+            r#"(deny network-outbound (remote ip "localhost:*"))"#,
+            "(deny network-outbound (remote unix-socket))",
+        ] {
+            assert!(p.find(deny).is_some_and(|d| d > allow), "{deny}\n{p}");
+        }
+        // sockets in the project and its temp folder, and the system's name lookup, stay open
+        let sockets = p
+            .find(
+                r#"(allow network-outbound (remote unix-socket (subpath "/Users/ana/code/kite"))"#,
+            )
+            .unwrap();
+        assert!(
+            sockets
+                > p.find("(deny network-outbound (remote unix-socket))")
+                    .unwrap()
+        );
+        assert!(p.contains(&format!(r#"(remote unix-socket (subpath "{TMP}"))"#)));
+        assert!(p.contains(r#"(remote unix-socket (literal "/private/var/run/mDNSResponder"))"#));
+        // nothing listens on this computer's own addresses, nothing comes in
+        for deny in [
+            r#"(deny network-bind (local ip "localhost:*"))"#,
+            "(deny network-inbound)",
+        ] {
+            assert!(p.find(deny).is_some_and(|d| d > allow), "{deny}\n{p}");
+        }
+        // and with the internet off there is no network at all
+        assert!(!profile(&kite(false), Path::new(TMP), &[]).contains("network"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_limits_never_count_the_persons_other_processes() {
+        // RLIMIT_NPROC counts every process of the user on a Mac
+        assert!(LIMITS
+            .iter()
+            .all(|(r, _)| *r != libc::RLIMIT_NPROC as libc::c_int));
+        assert_eq!(
+            &LIMITS[..],
+            &[(libc::RLIMIT_DATA as libc::c_int, 6u64 << 30)][..]
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The sandbox every command runs in: on Linux bwrap inside its own systemd scope, on macOS
-//! sandbox-exec with the profile in [`super::seatbelt`], in a process group of its own.
+//! sandbox-exec with the profile in [`super::seatbelt`], in a process group of its own. Windows
+//! has none: each command runs in Git for Windows' bash in a job object, and every one asks.
 //!
 //! The project is writable; its `.git` and `.wilco` are read-only (only `.wilco/home` is
 //! writable), so a command can neither write nor remove nor replace them. Everything else is
@@ -7,12 +8,50 @@
 use crate::platform::process::HeldStart;
 use std::fs;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
+
+pub const NO_GIT_BASH: &str = "The workshop on Windows needs Git for Windows, which brings bash. Install it with: winget install Git.Git";
+
+/// Git for Windows' bash, which every Windows command runs in: where its installer puts it for
+/// everyone, then for one person, then beside a `git.exe` on PATH. Never System32's (WSL's).
+pub fn git_bash(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    git_bash_on(env, &|p: &Path| p.is_file())
+}
+
+fn git_bash_on(
+    env: &dyn Fn(&str) -> Option<String>,
+    is: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let bash = |p: PathBuf| p.join("Git").join("bin").join("bash.exe");
+    let installed = [
+        env("ProgramFiles").map(|d| bash(d.into())),
+        env("LocalAppData").map(|d| bash(PathBuf::from(d).join("Programs"))),
+    ];
+    let beside_git = env("PATH")
+        .unwrap_or_default()
+        .split(';')
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .filter(|d| is(&d.join("git.exe")))
+        .flat_map(|d| {
+            [
+                d.join("bash.exe"),
+                d.join("..").join("bin").join("bash.exe"),
+            ]
+        })
+        .collect::<Vec<_>>();
+    installed
+        .into_iter()
+        .flatten()
+        .chain(beside_git)
+        .find(|p| is(p))
+}
 
 pub struct Sandbox {
     pub root: PathBuf,
@@ -56,7 +95,7 @@ const MASK_DIRS: [&str; 7] = [
 const NO_BWRAP: &str = "The workshop needs bubblewrap (bwrap). Install the bubblewrap package.";
 #[cfg(target_os = "linux")]
 const NO_RESOLVER: &str = "The internet cannot go on: /etc/resolv.conf points to a file that is not there. Check this computer's network settings, then turn the internet on again.";
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 const NO_SANDBOX_EXEC: &str = "The workshop needs macOS's sandbox (/usr/bin/sandbox-exec), which this Mac does not let Wilco use.";
 #[cfg(target_os = "macos")]
 const NOT_UTF8: &str = "Wilco can only run commands in a folder whose path is plain text (UTF-8). Rename the folder and try again.";
@@ -152,10 +191,6 @@ pub fn prepare(s: &Sandbox) -> Result<(), String> {
         if s.root.to_str().is_none() || s.data.to_str().is_none() {
             return Err(NOT_UTF8.into());
         }
-        // each command's own temp folder starts empty
-        let tmp = s.data.join("tmp");
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).map_err(fail)?;
         fs::create_dir_all(s.data.join("home")).map_err(fail)?;
     }
     #[cfg(target_os = "linux")]
@@ -173,6 +208,7 @@ pub fn prepare(s: &Sandbox) -> Result<(), String> {
 }
 
 /// Numbers in a version folder's name, for picking the newest.
+#[cfg(unix)]
 fn version(name: &str) -> Vec<u64> {
     name.split(|c: char| !c.is_ascii_digit())
         .filter_map(|n| n.parse().ok())
@@ -180,6 +216,7 @@ fn version(name: &str) -> Vec<u64> {
 }
 
 /// Toolchain folders in the real home, bound read-only, and their bins.
+#[cfg(unix)]
 fn toolchains(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut binds, mut bins) = (vec![], vec![]);
     let rustup = home.join(".rustup");
@@ -250,22 +287,70 @@ pub fn kill_leftover_scopes() -> bool {
 }
 
 /// On macOS a command's group has a watcher that ends it when the Wilco that started it ends
-/// (see `harden`), so none is left for the next Wilco.
+/// (see `harden`), and on Windows its job ends with Wilco's handle to it, so none is left for
+/// the next Wilco.
 #[cfg(not(target_os = "linux"))]
 pub fn kill_leftover_scopes() -> bool {
     true
 }
 
 /// macOS: each live command's process group, by its unit name. A scope is its group there.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 static GROUPS: Mutex<Vec<(String, i32)>> = Mutex::new(Vec::new());
 
-/// Notes that `unit` runs as the process group `pid` leads (`harden` made it one).
-pub(crate) fn started(unit: &str, pid: u32) {
-    #[cfg(not(target_os = "linux"))]
-    GROUPS.lock().unwrap().push((unit.to_string(), pid as i32));
+/// Windows: each live command's job, by its unit name. A scope is its job there.
+#[cfg(windows)]
+static JOBS: Mutex<Vec<(String, crate::platform::job::Job)>> = Mutex::new(Vec::new());
+/// Windows: a command's memory, and the processes it may run at once.
+#[cfg(windows)]
+const JOB_MEMORY: u64 = 6 << 30;
+#[cfg(windows)]
+const JOB_PROCESSES: u32 = 512;
+
+/// macOS: each command's own temp folder (/tmp is the person's), by its unit name.
+#[cfg(target_os = "macos")]
+static TEMPS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+
+/// `unit` has ended and its process was reaped. On macOS what is left of its group goes, the
+/// group is forgotten before its number can be reused, and its temp folder is removed. On
+/// Windows its job ends, and with it whatever it still ran.
+pub(crate) fn ended(unit: &str) {
+    #[cfg(windows)]
+    JOBS.lock().unwrap().retain(|(u, _)| u != unit);
+    #[cfg(target_os = "macos")]
+    {
+        scope(&["kill"], unit);
+        GROUPS.lock().unwrap().retain(|(u, _)| u != unit);
+        let mut temps = TEMPS.lock().unwrap();
+        if let Some(i) = temps.iter().position(|(u, _)| u == unit) {
+            let _ = fs::remove_dir_all(&temps.remove(i).1);
+        }
+    }
     #[cfg(target_os = "linux")]
-    let _ = (unit, pid);
+    let _ = unit;
+}
+
+/// Notes that `unit` runs as `child`: on macOS the process group it leads (`harden` made it
+/// one); on Windows a job of its own is made and `child` put in it. Err: the child must not run.
+pub(crate) fn started(unit: &str, child: &std::process::Child) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    GROUPS
+        .lock()
+        .unwrap()
+        .push((unit.to_string(), child.id() as i32));
+    // shortcut: what bash starts in the moment before it joins the job is in Wilco's own job
+    // only (ends with Wilco, not with Stop); start it suspended if that ever matters
+    #[cfg(windows)]
+    {
+        let fail = |e: std::io::Error| format!("Could not start the command: {e}.");
+        let job = crate::platform::job::Job::new(true, Some(JOB_MEMORY), Some(JOB_PROCESSES))
+            .map_err(fail)?;
+        job.add(child).map_err(fail)?;
+        JOBS.lock().unwrap().push((unit.to_string(), job));
+    }
+    #[cfg(target_os = "linux")]
+    let _ = (unit, child);
+    Ok(())
 }
 
 /// A scope still being set up or torn down counts as live: nothing is restored beside it.
@@ -292,7 +377,16 @@ fn any_live(listing: &str) -> bool {
 #[cfg(not(target_os = "linux"))]
 fn kill_scopes(all: &str) -> bool {
     let prefix = all.trim_end_matches('*');
+    #[cfg(target_os = "macos")]
     let units: Vec<String> = GROUPS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(u, _)| u.starts_with(prefix))
+        .map(|(u, _)| u.clone())
+        .collect();
+    #[cfg(windows)]
+    let units: Vec<String> = JOBS
         .lock()
         .unwrap()
         .iter()
@@ -337,6 +431,7 @@ pub fn bwrap_args(s: &Sandbox, cwd: &Path) -> Vec<String> {
 }
 
 /// The environment a command gets, and nothing else of Wilco's.
+#[cfg(unix)]
 fn env(s: &Sandbox, bins: &[PathBuf]) -> Vec<(&'static str, String)> {
     let mut path: Vec<String> = bins.iter().map(|b| b.display().to_string()).collect();
     #[cfg(target_os = "macos")]
@@ -367,9 +462,6 @@ fn env(s: &Sandbox, bins: &[PathBuf]) -> Vec<(&'static str, String)> {
     if rustup.is_dir() {
         v.push(("RUSTUP_HOME", rustup.display().to_string()));
     }
-    // /tmp is the person's: the command's own temp folder instead
-    #[cfg(target_os = "macos")]
-    v.push(("TMPDIR", s.data.join("tmp").display().to_string()));
     v
 }
 
@@ -465,8 +557,8 @@ pub fn command_line(s: &Sandbox, unit: &str, cwd: &Path, command: &str) -> Vec<S
 
 /// sandbox-exec with this project's profile + `bash --noprofile --norc` followed by `bash_args`,
 /// in only the environment [`env`] gives. The spawn sets the working folder.
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn line(s: &Sandbox, _unit: &str, _cwd: &Path, bash_args: &[&str]) -> Vec<String> {
+#[cfg(target_os = "macos")]
+pub(crate) fn line(s: &Sandbox, unit: &str, _cwd: &Path, bash_args: &[&str]) -> Vec<String> {
     // a profile matches real paths (a Mac's /var is /private/var)
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let s = &Sandbox {
@@ -476,7 +568,12 @@ pub(crate) fn line(s: &Sandbox, _unit: &str, _cwd: &Path, bash_args: &[&str]) ->
         net: s.net,
     };
     let (read, bins) = toolchains(&s.real_home);
-    let profile = crate::workshop::seatbelt::profile(s, &s.data.join("tmp"), &read);
+    // its own temp folder, empty: another command's beside it is left alone
+    let tmp = s.data.join("tmp").join(unit);
+    let _ = fs::remove_dir_all(&tmp);
+    let _ = fs::create_dir_all(&tmp);
+    TEMPS.lock().unwrap().push((unit.to_string(), tmp.clone()));
+    let profile = crate::workshop::seatbelt::profile(s, &tmp, &read);
     let mut v: Vec<String> = vec![
         "/usr/bin/sandbox-exec".into(),
         "-p".into(),
@@ -485,7 +582,19 @@ pub(crate) fn line(s: &Sandbox, _unit: &str, _cwd: &Path, bash_args: &[&str]) ->
         "-i".into(),
     ];
     v.extend(env(s, &bins).into_iter().map(|(k, v)| format!("{k}={v}")));
+    v.push(format!("TMPDIR={}", tmp.display()));
     v.extend(["/bin/bash", "--noprofile", "--norc"].map(String::from));
+    v.extend(bash_args.iter().map(|a| a.to_string()));
+    v
+}
+
+/// Git for Windows' `bash --noprofile --norc` followed by `bash_args`: no sandbox, so every
+/// command asks first. `harden` sets its environment; the spawn sets the working folder.
+#[cfg(windows)]
+pub(crate) fn line(_s: &Sandbox, _unit: &str, _cwd: &Path, bash_args: &[&str]) -> Vec<String> {
+    let bash =
+        git_bash(&|k| std::env::var(k).ok()).map_or("bash.exe".into(), |b| b.display().to_string());
+    let mut v = vec![bash, "--noprofile".into(), "--norc".into()];
     v.extend(bash_args.iter().map(|a| a.to_string()));
     v
 }
@@ -514,9 +623,25 @@ pub(crate) fn line(s: &Sandbox, unit: &str, cwd: &Path, bash_args: &[&str]) -> V
     v
 }
 
+/// Windows: `kill` and `is-active` on the unit's job.
+#[cfg(windows)]
+pub(crate) fn scope(action: &[&str], unit: &str) -> bool {
+    let jobs = JOBS.lock().unwrap();
+    let Some((_, job)) = jobs.iter().find(|(u, _)| u == unit) else {
+        return false;
+    };
+    match action.first() {
+        Some(&"kill") => {
+            job.kill();
+            true
+        }
+        _ => job.active(),
+    }
+}
+
 /// macOS: `kill` and `is-active` on the unit's process group. A group found gone is forgotten,
 /// so its number, once free for reuse, is never signalled.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn scope(action: &[&str], unit: &str) -> bool {
     let mut groups = GROUPS.lock().unwrap();
     let Some(i) = groups.iter().position(|(u, _)| u == unit) else {
@@ -640,7 +765,7 @@ fn syscall_ok(r: libc::c_long) -> std::io::Result<()> {
 
 /// macOS: a process group of its own with a watcher that ends it when Wilco ends (there is no
 /// PDEATHSIG), the limits systemd's scope sets on Linux, and none of this process's fds.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub fn harden(cmd: &mut Command) {
     crate::platform::process::watch_us(cmd);
     let open_max = match unsafe { libc::sysconf(libc::_SC_OPEN_MAX) } {
@@ -670,6 +795,24 @@ pub fn harden(cmd: &mut Command) {
             Ok(())
         });
     }
+}
+
+/// Windows: the person's own environment, with no pager or editor that waits for keys, and a
+/// program that asks for administrator runs without it instead of prompting. No console window.
+/// Its job (see `started`) holds what it may use.
+#[cfg(windows)]
+pub fn harden(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.env("__COMPAT_LAYER", "RunAsInvoker")
+        .env("TERM", "xterm-256color")
+        .env("CARGO_TERM_COLOR", "always")
+        .env("FORCE_COLOR", "1")
+        .env("CLICOLOR_FORCE", "1")
+        .env("PAGER", "cat")
+        .env("GIT_PAGER", "cat")
+        .env("EDITOR", "false")
+        .creation_flags(CREATE_NO_WINDOW);
 }
 
 /// Ties the child to the spawning thread and keeps this process's fds and keys from it.
@@ -729,7 +872,11 @@ pub fn run(
     let mut child = cmd
         .spawn_held()
         .map_err(|e| format!("Could not start the sandbox: {e}."))?;
-    started(unit, child.id());
+    if let Err(e) = started(unit, &child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
     // bounded: a flood waits in the pipe, not in memory
     let (tx, rx) = mpsc::sync_channel::<(usize, Vec<u8>)>(64);
     fn reader(mut r: impl Read + Send + 'static, i: usize, tx: mpsc::SyncSender<(usize, Vec<u8>)>) {
@@ -796,6 +943,7 @@ pub fn run(
     while scope(&["is-active", "--quiet"], unit) && Instant::now() < gone {
         std::thread::sleep(Duration::from_millis(20));
     }
+    ended(unit);
     while let Ok((i, d)) = rx.recv_timeout(gone.saturating_duration_since(Instant::now())) {
         o.take(i, &d);
     }
@@ -849,7 +997,16 @@ pub fn for_model(r: &Ran) -> String {
 }
 
 /// What the workshop lacks here, said plainly; None when it can run.
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn missing() -> Option<String> {
+    if git_bash(&|k| std::env::var(k).ok()).is_none() {
+        return Some(NO_GIT_BASH.into());
+    }
+    crate::workshop::git::available().err()
+}
+
+/// What the workshop lacks here, said plainly; None when it can run.
+#[cfg(target_os = "macos")]
 pub fn missing() -> Option<String> {
     let works = Command::new("/usr/bin/sandbox-exec")
         .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
@@ -900,7 +1057,59 @@ pub fn missing() -> Option<String> {
 mod tests {
     use super::*;
 
-    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn git_bash_is_found_where_git_for_windows_puts_it() {
+        let env = |k: &str| match k {
+            "ProgramFiles" => Some(r"C:\Program Files".to_string()),
+            "LocalAppData" => Some(r"C:\Users\ana\AppData\Local".to_string()),
+            "PATH" => Some(r"C:\Windows\System32;D:\Tools\Git\cmd".to_string()),
+            _ => None,
+        };
+        let program_files = Path::new(r"C:\Program Files")
+            .join("Git")
+            .join("bin")
+            .join("bash.exe");
+        let pf = program_files.to_str().unwrap().to_string();
+        let found = git_bash_on(&env, &|p: &Path| p.to_str() == Some(pf.as_str()));
+        assert_eq!(found, Some(program_files));
+        let local = Path::new(r"C:\Users\ana\AppData\Local")
+            .join("Programs")
+            .join("Git")
+            .join("bin")
+            .join("bash.exe");
+        let l = local.to_str().unwrap().to_string();
+        assert_eq!(
+            git_bash_on(&env, &|p: &Path| p.to_str() == Some(l.as_str())),
+            Some(local)
+        );
+        // a Git for Windows elsewhere, found by the git.exe on PATH: its bin beside cmd
+        let cmd = Path::new(r"D:\Tools\Git\cmd");
+        let (git, bash) = (
+            cmd.join("git.exe"),
+            cmd.join("..").join("bin").join("bash.exe"),
+        );
+        let (g, b) = (
+            git.to_str().unwrap().to_string(),
+            bash.to_str().unwrap().to_string(),
+        );
+        let on_path =
+            move |p: &Path| p.to_str() == Some(g.as_str()) || p.to_str() == Some(b.as_str());
+        assert_eq!(git_bash_on(&env, &on_path), Some(bash));
+        // WSL's bash in System32 is never Git's
+        let wsl = Path::new(r"C:\Windows\System32").join("bash.exe");
+        let w = wsl.to_str().unwrap().to_string();
+        assert_eq!(
+            git_bash_on(&env, &move |p: &Path| p.to_str() == Some(w.as_str())),
+            None
+        );
+        assert_eq!(git_bash_on(&|_: &str| None, &|_: &Path| true), None);
+        assert_eq!(
+            NO_GIT_BASH,
+            "The workshop on Windows needs Git for Windows, which brings bash. Install it with: winget install Git.Git"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_line_is_sandbox_exec_with_the_profile_and_a_clean_environment() {
         let (_t, sb) = layout();
@@ -908,7 +1117,7 @@ mod tests {
         let l = line(&sb, "u", &sb.root, &["-c", "true"]);
         assert_eq!(&l[..2], ["/usr/bin/sandbox-exec", "-p"]);
         let root = sb.root.canonicalize().unwrap();
-        let tmp = sb.data.canonicalize().unwrap().join("tmp");
+        let tmp = sb.data.canonicalize().unwrap().join("tmp/u");
         assert_eq!(
             l[2],
             crate::workshop::seatbelt::profile(
@@ -926,11 +1135,25 @@ mod tests {
         assert!(l.contains(&format!("HOME={}/.wilco/home", root.display())));
         assert!(l.contains(&format!("TMPDIR={}", tmp.display())));
         assert!(tmp.is_dir(), "each command's temp folder is there, empty");
+        // another command beside it has its own, and its end takes only its own
+        fs::write(tmp.join("left"), "").unwrap();
+        line(&sb, "v", &sb.root, &[]);
+        assert!(tmp.join("left").exists(), "a running command's files stay");
+        ended("v");
+        assert!(!tmp.with_file_name("v").exists() && tmp.join("left").exists());
+        line(&sb, "u", &sb.root, &[]);
+        assert!(
+            !tmp.join("left").exists(),
+            "a new command with the name starts empty"
+        );
+        ended("u");
+        assert!(!tmp.exists(), "the folder goes when its command ends");
         assert_eq!(
             &l[l.len() - 5..],
             ["/bin/bash", "--noprofile", "--norc", "-c", "true"]
         );
     }
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use std::process::Command;
 
@@ -961,6 +1184,7 @@ mod tests {
         v.iter().map(|x| x.to_string()).collect()
     }
 
+    #[cfg(unix)]
     fn layout() -> (tempfile::TempDir, Sandbox) {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("linia-invoices");
@@ -1215,6 +1439,88 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_reaped_is_forgotten_so_its_number_is_never_signalled() {
+        let mut c = Command::new("sleep");
+        c.arg("30");
+        harden(&mut c);
+        let mut child = crate::platform::process::spawn(&mut c).unwrap();
+        started("wilco-shop-forget-0", &child).unwrap();
+        assert!(scope(&["is-active"], "wilco-shop-forget-0"));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        ended("wilco-shop-forget-0");
+        let known = GROUPS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(u, _)| u == "wilco-shop-forget-0");
+        assert!(!known, "a later Stop finds nothing to signal");
+    }
+
+    /// The exit of `command` run for real in `sb`'s sandbox, and what it said.
+    #[cfg(target_os = "macos")]
+    fn ran_in(sb: &Sandbox, command: &str) -> (Option<i32>, String) {
+        let mut log = Vec::new();
+        let r = run(
+            sb,
+            "wilco-shop-test-0",
+            &sb.root,
+            command,
+            &Deadline::in_(Duration::from_secs(30)),
+            &AtomicBool::new(false),
+            &mut log,
+            &mut |_| {},
+        )
+        .unwrap();
+        (r.exit, format!("{}{}", r.head, r.tail))
+    }
+
+    /// Real sandbox-exec, on a Mac (CI): the internet on never reaches this computer itself.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn with_the_internet_on_a_command_never_reaches_this_computer() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("kite");
+        fs::create_dir_all(&root).unwrap();
+        let sb = sandbox_at(t.path(), root.clone());
+        prepare(&sb).unwrap();
+        let v4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let v6 = std::net::TcpListener::bind("[::1]:0").unwrap();
+        // a program's socket outside the project, as Docker's is
+        let outside = std::os::unix::net::UnixListener::bind(t.path().join("docker.sock")).unwrap();
+        let inside = std::os::unix::net::UnixListener::bind(root.join("app.sock")).unwrap();
+        let (v4p, v6p) = (
+            v4.local_addr().unwrap().port(),
+            v6.local_addr().unwrap().port(),
+        );
+        // nc works in the sandbox: the project's own socket answers
+        let (ok, said) = ran_in(&sb, "nc -z -U app.sock");
+        assert_eq!(ok, Some(0), "{said}");
+        let refused = [
+            format!("nc -z -w 3 127.0.0.1 {v4p}"),
+            format!("nc -z -w 3 ::1 {v6p}"),
+            format!("nc -z -w 3 localhost {v4p}"),
+            format!("nc -z -U {}", t.path().join("docker.sock").display()),
+        ];
+        for r in &refused {
+            let (exit, said) = ran_in(&sb, r);
+            assert_ne!(exit, Some(0), "{r}: {said}");
+        }
+        // with the internet off nothing at all, not even the project's own socket
+        let off = Sandbox {
+            net: false,
+            ..sandbox_at(t.path(), root.clone())
+        };
+        for r in refused.iter().chain([&"nc -z -U app.sock".to_string()]) {
+            let (exit, said) = ran_in(&off, r);
+            assert_ne!(exit, Some(0), "internet off: {r}: {said}");
+        }
+        drop((v4, v6, outside, inside));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn prepare_makes_the_protected_folders_and_refuses_links() {
         let t = tempfile::tempdir().unwrap();
@@ -1229,14 +1535,9 @@ mod tests {
             fs::read_to_string(sb.data.join("resolv.conf")).unwrap(),
             "nameserver 198.18.0.53\n"
         );
-        // a Mac's command gets its own temp folder, emptied each time, and a home in the data
-        #[cfg(not(target_os = "linux"))]
-        {
-            assert!(sb.data.join("home").is_dir());
-            fs::write(sb.data.join("tmp/left"), "").unwrap();
-            prepare(&sb).unwrap();
-            assert_eq!(fs::read_dir(sb.data.join("tmp")).unwrap().count(), 0);
-        }
+        // a Mac's command has a home in the data (its temp folder comes with its line)
+        #[cfg(target_os = "macos")]
+        assert!(sb.data.join("home").is_dir());
         // a real repo gets /.wilco/ excluded, once
         fs::remove_dir_all(root.join(".git")).unwrap();
         git(&root, &["init", "-q"]);

@@ -16,7 +16,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -297,7 +299,7 @@ fn ignored_list(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out(root, &args, &[])?
         .split(|b| *b == 0)
         .filter(|r| !r.is_empty())
-        .map(|r| PathBuf::from(OsStr::from_bytes(r.strip_suffix(b"/").unwrap_or(r))))
+        .map(|r| crate::platform::fs::path_from_bytes(r.strip_suffix(b"/").unwrap_or(r)))
         .collect())
 }
 
@@ -361,16 +363,13 @@ fn files_under(root: &Path, rel: &Path) -> (Vec<PathBuf>, u64, Vec<PathBuf>) {
             continue;
         };
         if m.is_dir() {
-            // listed through the folder held open, no link followed on the way
-            let Ok(d) = open_no_links(root, &at, libc::O_RDONLY | libc::O_DIRECTORY) else {
-                continue;
-            };
-            for name in crate::platform::fs::names_in(&d).into_iter().flatten() {
+            for name in names_at(root, &at).into_iter().flatten() {
                 todo.push(at.join(name));
             }
             continue;
         }
-        if !m.is_file() && !m.is_symlink() {
+        // a link is never copied on Windows, where making one needs developer mode
+        if !m.is_file() && (!m.is_symlink() || cfg!(windows)) {
             odd.push(at);
             continue;
         }
@@ -383,8 +382,22 @@ fn files_under(root: &Path, rel: &Path) -> (Vec<PathBuf>, u64, Vec<PathBuf>) {
     (files, size, odd)
 }
 
+/// The names in folder `rel`, listed through the folder held open, no link followed on the way.
+#[cfg(unix)]
+fn names_at(root: &Path, rel: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+    let d = open_no_links(root, rel, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    crate::platform::fs::names_in(&d)
+}
+
+#[cfg(windows)]
+fn names_at(root: &Path, rel: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    let found = crate::workshop::fsx_win::list_dir(root, &rel).map_err(io::Error::other)?;
+    Ok(found.into_iter().map(|(n, _)| n).collect())
+}
+
 /// `rel` under `root` opened with no link followed anywhere on the way.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn open_no_links(root: &Path, rel: &Path, flags: libc::c_int) -> io::Result<fs::File> {
     open_beneath_walk(root, rel, flags)
 }
@@ -420,6 +433,7 @@ fn open_no_links(root: &Path, rel: &Path, flags: libc::c_int) -> io::Result<fs::
 /// `rel` under `root` opened one name at a time, each with `O_NOFOLLOW`, each folder with
 /// `O_DIRECTORY`: no link anywhere on the way is followed, and nothing leads out (macOS has no
 /// openat2). Built on every unix so Linux runs its tests.
+#[cfg(unix)]
 pub(crate) fn open_beneath_walk(
     root: &Path,
     rel: &Path,
@@ -461,6 +475,29 @@ pub(crate) fn open_beneath_walk(
 /// Copies the file (mode and mtime kept) or link at `rel` under `root` to a
 /// path already cleared. No link on the way is followed, so a folder swapped
 /// for a link meanwhile is an error, never a copy of what it points to.
+#[cfg(windows)]
+fn copy_entry(root: &Path, rel: &Path, to: &Path) -> io::Result<()> {
+    use crate::workshop::fsx_win::{hold, is_link, open_as_is};
+    let held = hold(root, rel, false).map_err(|s| s.io())?;
+    let mut from = open_as_is(&held.at, true, true)?;
+    let m = from.metadata()?;
+    // shortcut: a link is not copied on Windows, where making one needs developer mode
+    if is_link(&m) {
+        return Err(io::Error::other("a link"));
+    }
+    if !m.is_file() {
+        return Err(io::Error::other("not a file"));
+    }
+    let mut copy = fs::File::create_new(to)?;
+    io::copy(&mut from, &mut copy)?;
+    copy.set_modified(m.modified()?)?;
+    copy.set_permissions(m.permissions())
+}
+
+/// Copies the file (mode and mtime kept) or link at `rel` under `root` to a
+/// path already cleared. No link on the way is followed, so a folder swapped
+/// for a link meanwhile is an error, never a copy of what it points to.
+#[cfg(unix)]
 fn copy_entry(root: &Path, rel: &Path, to: &Path) -> io::Result<()> {
     let name = rel
         .file_name()
@@ -728,7 +765,7 @@ fn changes(root: &Path, from: &str, to: &str) -> Result<Vec<Change>, String> {
         let head = String::from_utf8_lossy(head);
         // :<from mode> <to mode> <from sha> <to sha> <status>
         let f: Vec<&str> = head.trim_start_matches(':').split(' ').collect();
-        let rel = PathBuf::from(OsStr::from_bytes(path));
+        let rel = crate::platform::fs::path_from_bytes(path);
         let name = rel.to_string_lossy().into_owned();
         if f.len() < 5 {
             return Err(ODD.into());
@@ -811,11 +848,13 @@ fn write_file(root: &Path, rel: &Path, mode: &str, src: Src) -> Result<bool, Str
     let Some(at) = reach(root, rel, true).map_err(io_says)? else {
         return Ok(false);
     };
+    #[cfg(unix)]
     let old = fs::symlink_metadata(&at)
         .ok()
         .filter(|m| m.is_file())
         .map(|m| m.permissions().mode() & 0o7777);
     clear(&at).map_err(io_says)?;
+    #[cfg(unix)]
     if mode == "120000" {
         let target = match src {
             Src::Blob(sha) => out(root, &["cat-file", "blob", sha], &[])?,
@@ -824,17 +863,20 @@ fn write_file(root: &Path, rel: &Path, mode: &str, src: Src) -> Result<bool, Str
         symlink(OsStr::from_bytes(&target), &at).map_err(io_says)?;
         return Ok(true);
     }
+    // Windows: a link comes back as a file of its target's path, as git there checks it out
     let exec = mode == "100755";
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(if exec { 0o777 } else { 0o666 })
-        .open(&at)
-        .map_err(io_says)?;
+    #[cfg(windows)]
+    let _ = exec;
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    o.mode(if exec { 0o777 } else { 0o666 });
+    let mut f = o.open(&at).map_err(io_says)?;
     match src {
         Src::Blob(sha) => git::git_into(root, &["cat-file", "blob", sha], f)?,
         Src::Bytes(b) => f.write_all(b).map_err(io_says)?,
     }
+    #[cfg(unix)]
     if let Some(bits) = old {
         let bits = match exec {
             true => bits | (bits & 0o444) >> 2,
@@ -964,7 +1006,7 @@ pub fn restore(
     }
     let list: Vec<u8> = gone
         .iter()
-        .flat_map(|c| [c.rel.as_os_str().as_bytes(), b"\0"].concat())
+        .flat_map(|c| [&crate::platform::fs::path_to_bytes(&c.rel)[..], b"\0"].concat())
         .collect();
     let still = match git_raw(
         root,
@@ -978,7 +1020,7 @@ pub fn restore(
     let still: HashSet<&[u8]> = still.split(|b| *b == 0).collect();
     for c in gone
         .iter()
-        .filter(|c| !still.contains(c.rel.as_os_str().as_bytes()))
+        .filter(|c| !still.contains(&crate::platform::fs::path_to_bytes(&c.rel)[..]))
     {
         match remove(root, &c.rel)? {
             true => r.files += 1,
@@ -1128,7 +1170,7 @@ fn put_rules(p: &Project, s: &Snapshot) -> Result<(), String> {
         let Some((head, _)) = text.split_once('\t') else {
             continue;
         };
-        let rel = Path::new(OsStr::from_bytes(&rec[head.len() + 1..]));
+        let rel = &crate::platform::fs::path_from_bytes(&rec[head.len() + 1..]);
         let f: Vec<&str> = head.split(' ').collect();
         if f.len() == 3 && f[1] == "blob" && plain_rel(rel) && rel.ends_with(".gitignore") {
             write_file(&p.root, rel, f[0], Src::Blob(f[2]))?;
@@ -1326,10 +1368,8 @@ pub fn undo_line(p: &Project, job: &str, who: &str) -> String {
 
 /// Local `hh:mm` of a unix time.
 fn clock(at: u64) -> String {
-    let t = at as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+    let tm = crate::platform::fs::local_time(at as i64);
+    format!("{:02}:{:02}", tm.hour, tm.min)
 }
 
 #[cfg(test)]
@@ -1337,6 +1377,7 @@ mod tests {
     use super::*;
 
     /// The cases a link-free open must refuse, against both ways of opening.
+    #[cfg(unix)]
     fn refuses_links_on_the_way(open: fn(&Path, &Path, libc::c_int) -> io::Result<fs::File>) {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("root");
@@ -1370,6 +1411,7 @@ mod tests {
         assert!(open(&root, Path::new("l"), libc::O_RDONLY | libc::O_DIRECTORY).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_component_walk_refuses_a_symlink_anywhere_on_the_way() {
         refuses_links_on_the_way(open_beneath_walk);
@@ -1383,6 +1425,7 @@ mod tests {
     use crate::workshop::git::{git, test_home};
     use crate::workshop::paths::open;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
     use std::path::Path;
     use std::process::Command;
@@ -1455,6 +1498,7 @@ mod tests {
     }
 
     #[derive(Debug, PartialEq)]
+    #[cfg(unix)]
     struct State {
         files: BTreeMap<String, String>,
         index: Option<Vec<u8>>,
@@ -1465,6 +1509,7 @@ mod tests {
 
     /// Everything Undo must put back: every entry's kind, mode and bytes, the
     /// index bytes, the status, HEAD and every branch.
+    #[cfg(unix)]
     fn state(p: &Project) -> State {
         let index = fs::read(p.root.join(".git/index")).ok();
         let mut files = BTreeMap::new();
@@ -1520,6 +1565,7 @@ mod tests {
         plain(&p.root, &["rev-parse", r]).trim().to_string()
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_restores_staged_unstaged_and_untracked() {
         let t = tempfile::tempdir().unwrap();
@@ -1545,6 +1591,7 @@ mod tests {
         assert!(r.files >= 4, "{r:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_restores_an_unborn_repo() {
         let t = tempfile::tempdir().unwrap();
@@ -1570,6 +1617,7 @@ mod tests {
         assert_eq!(read(&p, ".git/HEAD"), "ref: refs/heads/main\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_restores_modes_links_and_odd_names() {
         let t = tempfile::tempdir().unwrap();
@@ -1600,6 +1648,7 @@ mod tests {
         assert_eq!(state(&p), was);
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_restores_branches_and_keeps_the_tips() {
         let t = tempfile::tempdir().unwrap();
@@ -1627,6 +1676,7 @@ mod tests {
         assert_eq!(rev(&p, "refs/wilco/after/j1/heads/main"), main_job);
     }
 
+    #[cfg(unix)]
     #[test]
     fn ignored_files_come_back_and_big_folders_say_so() {
         let t = tempfile::tempdir().unwrap();
@@ -1719,6 +1769,7 @@ mod tests {
         assert_eq!(read(&p, ".env"), "TOKEN=mine, saved in the editor\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn ignored_changed_by_a_tool_is_copied_first() {
         let t = tempfile::tempdir().unwrap();
@@ -1748,6 +1799,7 @@ mod tests {
         assert_eq!(state(&p), was);
     }
 
+    #[cfg(unix)]
     fn ten(change: &[(usize, &str)]) -> String {
         (1..=10)
             .map(|n| match change.iter().find(|(at, _)| *at == n) {
@@ -1759,6 +1811,7 @@ mod tests {
 
     /// A job changes line 2 of render.rs and other.txt; then the person edits
     /// render.rs line `line`. Returns the state before the job and the Mine.
+    #[cfg(unix)]
     fn person_edits(p: &Project, line: (usize, &str)) -> (State, Vec<Mine>) {
         put(p, "src/render.rs", &ten(&[]));
         put(p, "other.txt", "other\n");
@@ -1784,6 +1837,7 @@ mod tests {
         (was, mine)
     }
 
+    #[cfg(unix)]
     #[test]
     fn keep_mine_merges_around_the_person_edit() {
         let t = tempfile::tempdir().unwrap();
@@ -1795,6 +1849,7 @@ mod tests {
         assert!(r.kept_as_left.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn keep_mine_conflict_keeps_the_person_file() {
         let t = tempfile::tempdir().unwrap();
@@ -1806,6 +1861,7 @@ mod tests {
         assert_eq!(r.kept_as_left, ["src/render.rs"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_mine_too_puts_it_back() {
         let t = tempfile::tempdir().unwrap();
@@ -1816,6 +1872,7 @@ mod tests {
         assert!(r.kept_as_left.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn redo_brings_the_job_back() {
         let t = tempfile::tempdir().unwrap();
@@ -1856,6 +1913,7 @@ mod tests {
         assert_eq!(read(&p, "a.txt"), "job\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_redo_can_be_tried_again() {
         let t = tempfile::tempdir().unwrap();
@@ -1874,6 +1932,7 @@ mod tests {
         assert_eq!(read(&p, "keep/x.txt"), "job\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_redo_retried_keeps_an_edit_outside_the_job() {
         let t = tempfile::tempdir().unwrap();
@@ -1897,6 +1956,7 @@ mod tests {
         assert_eq!(read(&p, "keep/x.txt"), "job\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_redo_retried_keeps_what_it_overwrites() {
         let t = tempfile::tempdir().unwrap();
@@ -1954,6 +2014,7 @@ mod tests {
         assert_eq!(read(&p, "c.txt"), "j2\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn redo_keeps_what_it_replaces_and_can_be_undone() {
         let t = tempfile::tempdir().unwrap();
@@ -1969,6 +2030,7 @@ mod tests {
         assert_eq!(state(&p), was);
     }
 
+    #[cfg(unix)]
     #[test]
     fn snapshot_refs_survive_gc() {
         let t = tempfile::tempdir().unwrap();
@@ -1998,6 +2060,7 @@ mod tests {
         assert_eq!(plain(&p.root, &["show", ":README.md"]), "staged\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_removes_a_nested_repo_the_job_made() {
         let t = tempfile::tempdir().unwrap();
@@ -2218,6 +2281,7 @@ mod tests {
         assert_eq!(read(&p, "a.txt"), "job\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_never_writes_through_a_link_the_job_planted() {
         let t = tempfile::tempdir().unwrap();
@@ -2312,6 +2376,7 @@ mod tests {
         assert_eq!(job_dir(&p, "j1"), p.data.join("jobs/j1"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_never_follows_a_link_planted_above_an_ignored_file() {
         let t = tempfile::tempdir().unwrap();
@@ -2344,6 +2409,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn copying_never_goes_through_a_link_on_the_way() {
         let t = tempfile::tempdir().unwrap();
@@ -2364,6 +2430,7 @@ mod tests {
         assert_eq!(files, [PathBuf::from("cache")]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fifo_in_an_ignored_folder_is_skipped_not_read() {
         let t = tempfile::tempdir().unwrap();
@@ -2405,6 +2472,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_keeps_permission_bits() {
         let t = tempfile::tempdir().unwrap();
@@ -2423,6 +2491,7 @@ mod tests {
         assert_eq!(state(&p), was);
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_works_when_the_job_unignored_a_nested_repo() {
         let t = tempfile::tempdir().unwrap();
