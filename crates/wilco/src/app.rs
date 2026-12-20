@@ -686,7 +686,7 @@ pub fn quit_running() {
     match running() {
         Some((pid, old)) => {
             wilco_core::platform::process::terminate(pid as u32);
-            println!(
+            say!(
                 "Stopping {}.",
                 if old {
                     "the older version of Wilco"
@@ -695,7 +695,7 @@ pub fn quit_running() {
                 }
             );
         }
-        None => println!("Wilco is not running."),
+        None => say!("Wilco is not running."),
     }
 }
 
@@ -1120,6 +1120,11 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             // a menu bar app: no Dock icon
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            // the panel is a pop-up from the tray, not a window of its own on the taskbar
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("panel") {
+                let _ = w.set_skip_taskbar(true);
+            }
             panel::install(&app.get_webview_window("panel").expect("panel window"))?;
             // keys someone else holds leave Wilco running without them; Settings says why
             #[cfg(not(target_os = "linux"))]

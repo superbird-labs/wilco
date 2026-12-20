@@ -380,14 +380,15 @@ pub fn play(
                 }
             };
             let Some(first) = first else { continue };
-            let began = std::time::Instant::now();
-            let mut shown = usize::MAX;
+            let mut shown = None;
             let mut playing = crate::sound::self_command(player, "play")
                 .args(target.iter().flat_map(|t| ["--target", t]))
                 .arg("-")
                 .stdin(std::process::Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("Could not play the sound: {e}"))?;
+            // timed from when the player runs: starting one can take a while on a busy Mac
+            let began = std::time::Instant::now();
             let mut input = playing.stdin.take().expect("piped");
             // the sound given to the player so far, for its loudness
             let given = Arc::new(Mutex::new(first.clone()));
@@ -425,11 +426,12 @@ pub fn play(
                 // shortcut: timed from the start of the player, not its real clock; close
                 // enough for a line on the page, ask the player for its position if it drifts
                 let at = (began.elapsed().as_millis() / LEVEL_MS) as usize;
-                if at != shown {
-                    shown = at;
+                if shown != Some(at) {
                     let l = levels(&given.lock().unwrap());
+                    let loud = loudest_since(&l, shown, at);
+                    shown = Some(at);
                     level(Playing {
-                        level: l.get(at).copied().unwrap_or(0.0),
+                        level: loud,
                         sentence,
                         at_ms: began.elapsed().as_millis() as u64,
                         of_ms: l.len() as u64 * LEVEL_MS as u64,
@@ -468,6 +470,16 @@ pub fn wav_head(rate: u32, len: u32) -> Vec<u8> {
     w.extend_from_slice(b"data");
     w.extend_from_slice(&len.to_le_bytes());
     w
+}
+
+/// The loudest of `l` after slot `shown` up to slot `at`: a level shown late (a slow clock, a
+/// player slow to start) still shows what it skipped.
+fn loudest_since(l: &[f32], shown: Option<usize>, at: usize) -> f32 {
+    let from = shown.map_or(0, |s| s + 1);
+    l.iter()
+        .take(at + 1)
+        .skip(from)
+        .fold(0.0, |a: f32, &b| a.max(b))
 }
 
 /// How loud each 50 ms of a 16-bit WAV is, 0 to 1, on the microphone's scale;
@@ -1109,6 +1121,18 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn a_level_shown_late_is_the_loudest_since_the_last_one() {
+        let l = [0.0, 0.1, 0.9, 0.2, 0.0];
+        assert_eq!(loudest_since(&l, None, 0), 0.0);
+        // a slow clock skipped the loud 50 ms: it is still shown
+        assert_eq!(loudest_since(&l, Some(0), 3), 0.9);
+        assert_eq!(loudest_since(&l, Some(3), 4), 0.0);
+        // a player started late: its first level covers all it missed
+        assert_eq!(loudest_since(&l, None, 6), 0.9);
+        assert_eq!(loudest_since(&l, Some(5), 6), 0.0, "past the end is quiet");
+    }
+
     #[test]
     fn the_player_can_be_a_stand_in() {
         assert_eq!(player_from(None), PathBuf::from("pw-play"));

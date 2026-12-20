@@ -92,7 +92,16 @@ fn our_end() -> std::io::Result<i32> {
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn watch_us(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
-    let Ok(end) = our_end() else { return };
+    let end = match our_end() {
+        Ok(end) => end,
+        Err(e) => return eprintln!("wilco: helpers may outlive Wilco (no pipe to watch): {e}"),
+    };
+    // the watcher is a bare fork of Wilco: it closes every descriptor Wilco may hold
+    let open_max = match unsafe { libc::sysconf(libc::_SC_OPEN_MAX) } {
+        // shortcut: an unlimited table is closed to 1M, raise it if a Mac ever has more open
+        n if n > 0 => n.min(1 << 20) as i32,
+        _ => 4096,
+    };
     // SAFETY: only async-signal-safe calls between fork and exec, and no allocation
     unsafe {
         cmd.pre_exec(move || {
@@ -103,7 +112,7 @@ pub(crate) fn watch_us(cmd: &mut Command) {
             match libc::fork() {
                 -1 => Err(std::io::Error::last_os_error()),
                 0 => {
-                    for fd in 0..4096 {
+                    for fd in 0..open_max {
                         if fd != end {
                             libc::close(fd);
                         }
@@ -114,6 +123,9 @@ pub(crate) fn watch_us(cmd: &mut Command) {
                         revents: 0,
                     };
                     loop {
+                        // POLLHUP: every write end is closed, so we are gone. POLLERR and
+                        // POLLNVAL come unasked too and mean the pipe cannot be watched any
+                        // more: the group ends then as well, as no helper may outlive us unseen
                         if libc::poll(&mut p, 1, 1000) > 0 {
                             libc::kill(-group, libc::SIGKILL);
                             libc::_exit(0);

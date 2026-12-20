@@ -48,29 +48,41 @@ pub fn toggle_at(icon: tauri::Rect) {
 }
 
 fn put_by(w: &tauri::WebviewWindow, icon: tauri::Rect) -> Option<()> {
-    use crate::placement::{place, Rect};
+    use crate::placement::{place_on, Rect, Screen};
+    // all in physical pixels: each screen keeps its own scale
     let scale = w.scale_factor().ok()?;
-    let pos = icon.position.to_logical::<f64>(scale);
-    let size = icon.size.to_logical::<f64>(scale);
+    let pos = icon.position.to_physical::<f64>(scale);
+    let size = icon.size.to_physical::<f64>(scale);
     let icon = Rect {
         x: pos.x,
         y: pos.y,
         w: size.width,
         h: size.height,
     };
-    let m = w.monitor_from_point(icon.x, icon.y).ok().flatten()?;
-    let s = m.scale_factor();
-    let area = m.work_area();
-    let work = Rect {
-        x: area.position.x as f64 / s,
-        y: area.position.y as f64 / s,
-        w: area.size.width as f64 / s,
-        h: area.size.height as f64 / s,
+    let rect = |p: tauri::PhysicalPosition<i32>, s: tauri::PhysicalSize<u32>| Rect {
+        x: p.x as f64,
+        y: p.y as f64,
+        w: s.width as f64,
+        h: s.height as f64,
     };
-    let panel = w.outer_size().ok()?.to_logical::<f64>(s);
+    let screens: Vec<Screen> = w
+        .available_monitors()
+        .ok()?
+        .iter()
+        .map(|m| Screen {
+            bounds: rect(*m.position(), *m.size()),
+            work: rect(m.work_area().position, m.work_area().size),
+            scale: m.scale_factor(),
+        })
+        .collect();
+    let panel = w.outer_size().ok()?.to_logical::<f64>(scale);
     let os = wilco_core::platform::Target::HERE.os;
-    let (x, y) = place(os, icon, work, (panel.width, panel.height));
-    w.set_position(tauri::LogicalPosition::new(x, y)).ok()
+    let (x, y) = place_on(os, icon, &screens, (panel.width, panel.height))?;
+    w.set_position(tauri::PhysicalPosition::new(
+        x.round() as i32,
+        y.round() as i32,
+    ))
+    .ok()
 }
 
 /// The ask and talk shortcuts now: the person's own, else the defaults.
@@ -88,30 +100,28 @@ pub fn keys() -> (Option<String>, Option<String>) {
 /// Binds the shortcuts again, from the settings file: ask opens or closes the panel, talk
 /// starts talking out loud.
 pub fn bind_keys(app: &tauri::AppHandle) -> Result<(), String> {
+    let (ask_keys, talk_keys) = keys();
+    bind(app, ask_keys.as_deref(), talk_keys.as_deref())
+}
+
+/// Binds these shortcuts in place of the ones bound now; each on its own.
+pub fn bind(
+    app: &tauri::AppHandle,
+    ask_keys: Option<&str>,
+    talk_keys: Option<&str>,
+) -> Result<(), String> {
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
     let g = app.global_shortcut();
     g.unregister_all().map_err(|e| e.to_string())?;
-    let (ask_keys, talk_keys) = keys();
-    let taken = |k: &str, e: tauri_plugin_global_shortcut::Error| {
-        format!("{k} could not be set ({e}). Another app may use it: try other keys.")
-    };
-    if let Some(k) = ask_keys.as_deref() {
-        g.on_shortcut(k, |app, _, e| {
+    crate::placement::each_bound([ask_keys, talk_keys], |i, k| {
+        let job: fn() = if i == 0 { toggle } else { talk };
+        g.on_shortcut(k, move |app, _, e| {
             if e.state == ShortcutState::Pressed {
-                let _ = app.run_on_main_thread(toggle);
+                let _ = app.run_on_main_thread(job);
             }
         })
-        .map_err(|e| taken(k, e))?;
-    }
-    if let Some(k) = talk_keys.as_deref() {
-        g.on_shortcut(k, |app, _, e| {
-            if e.state == ShortcutState::Pressed {
-                let _ = app.run_on_main_thread(talk);
-            }
-        })
-        .map_err(|e| taken(k, e))?;
-    }
-    Ok(())
+        .map_err(|e| format!("{k} could not be set ({e}). Another app may use it: try other keys."))
+    })
 }
 
 /// The panel is open, for threads that do not hold the window.

@@ -1,4 +1,21 @@
 //! `wilco`: every kind of AI on this computer, from the bar or the command line.
+
+/// println! that a reader who went away early (`wilco models | head -1`) does not turn into a
+/// panic: on Windows, or anywhere SIGPIPE is ignored, the write just fails.
+macro_rules! say {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($t)*);
+    }};
+}
+
+/// print! the same way.
+macro_rules! say_part {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout(), $($t)*);
+    }};
+}
 mod app;
 #[cfg(target_os = "linux")]
 mod browse;
@@ -50,19 +67,19 @@ fn show_machine() {
     let m = machine::detect();
     for c in &m.cards {
         if c.vram > 0 {
-            println!("Graphics card: {}, {}", c.name, gb(c.vram));
+            say!("Graphics card: {}, {}", c.name, gb(c.vram));
         } else {
-            println!("Graphics card: {}, shares the computer's memory", c.name);
+            say!("Graphics card: {}, shares the computer's memory", c.name);
         }
     }
     if m.cards.is_empty() {
-        println!("Graphics card: none found, models run on the processor");
+        say!("Graphics card: none found, models run on the processor");
     }
-    println!("Memory: {}", gb(m.ram));
-    println!("Class: {}", m.class.as_str());
+    say!("Memory: {}", gb(m.ram));
+    say!("Class: {}", m.class.as_str());
     let used = machine::foreign_vram(&[]);
     if used > 0 {
-        println!("Used by other apps on the card: {}", gb(used));
+        say!("Used by other apps on the card: {}", gb(used));
     }
 }
 
@@ -71,7 +88,7 @@ fn show_models(cfg: &config::Config) {
     let aliases =
         config::merged_aliases(cfg, models::default_aliases(machine::detect().class, &list));
     for (alias, id) in &aliases {
-        println!("{alias:<13} {id}");
+        say!("{alias:<13} {id}");
     }
     let others: Vec<&str> = list
         .iter()
@@ -79,10 +96,10 @@ fn show_models(cfg: &config::Config) {
         .filter(|id| !aliases.values().any(|a| a == id))
         .collect();
     if !others.is_empty() {
-        println!("\nAlso here: {}", others.join(", "));
+        say!("\nAlso here: {}", others.join(", "));
     }
     for n in notes {
-        println!("Skipped {n}");
+        say!("Skipped {n}");
     }
 }
 
@@ -90,14 +107,14 @@ fn serve(cfg: config::Config) -> Result<(), String> {
     let mut downloading = false;
     let mut progress = |done: u64, total: u64| {
         downloading = true;
-        print!(
+        say_part!(
             "\rDownloading the engine: {} of {} MB",
             done >> 20,
             total >> 20
         );
         let _ = std::io::stdout().flush();
     };
-    let mut note = |n: &str| println!("{n}");
+    let mut note = |n: &str| say!("{n}");
     let start::Running {
         mut engine,
         gateway,
@@ -116,12 +133,12 @@ fn serve(cfg: config::Config) -> Result<(), String> {
         let _ = tx.send(());
     })
     .map_err(|e| e.to_string())?;
-    println!("Ready at http://127.0.0.1:{port}/v1 (key: wilco key)");
+    say!("Ready at http://127.0.0.1:{port}/v1 (key: wilco key)");
     loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Err(mpsc::RecvTimeoutError::Timeout) => engine.check()?,
             _ => {
-                println!("\nStopping the engine.");
+                say!("\nStopping the engine.");
                 return Ok(()); // the engine is dropped here, which stops it
             }
         }
@@ -173,7 +190,7 @@ fn listen(file: &std::path::Path) -> Result<(), String> {
         &mut |i, n| eprintln!("Listening, piece {i} of {n}..."),
         &stop,
     )?;
-    println!("{words}");
+    say!("{words}");
     drop(own);
     Ok(())
 }
@@ -261,29 +278,29 @@ fn main() -> ExitCode {
             Cmd::Talk => app::run_talk(),
             // the running app does it; the state file says whether there is a call to do it to
             Cmd::Call(_) => match app::running() {
-                None => println!("Wilco is not running."),
-                Some(_) if !app::on_call() => println!("There is no call."),
+                None => say!("Wilco is not running."),
+                Some(_) if !app::on_call() => say!("There is no call."),
                 Some(_) => app::run(false),
             },
             Cmd::UnloadAll => match app::running() {
                 // the running app does it; nothing is started for it
                 Some(_) => app::run(false),
-                None => println!("Wilco is not running."),
+                None => say!("Wilco is not running."),
             },
             // the running app does it; the bar's desk file says whether there is one to stop
             #[cfg(target_os = "linux")]
             Cmd::DeskStop => match app::running() {
-                None => println!("Wilco is not running."),
-                Some(_) if !working::desk_said_up() => println!("There is no private desk."),
+                None => say!("Wilco is not running."),
+                Some(_) if !working::desk_said_up() => say!("There is no private desk."),
                 Some(_) => app::run(false),
             },
             // the running app stops its job; nothing is started for it
             Cmd::Stop => match app::running() {
-                None => println!("Wilco is not running."),
+                None => say!("Wilco is not running."),
                 Some(_) => app::run(false),
             },
             #[cfg(not(target_os = "linux"))]
-            Cmd::DeskStop => println!("There is no private desk."),
+            Cmd::DeskStop => say!("There is no private desk."),
             #[cfg(not(target_os = "linux"))]
             Cmd::Autostart(_) => {
                 let c = wilco_core::platform::can();
@@ -297,7 +314,7 @@ fn main() -> ExitCode {
                     &desktop::lua_command(""),
                     desktop::hypr_check,
                 )?;
-                println!(
+                say!(
                     "{}",
                     if on {
                         "Wilco starts with the computer."
@@ -317,14 +334,14 @@ fn main() -> ExitCode {
                     "Wilco plays and records through PipeWire here: pw-play, pw-record.".into(),
                 )
             }
-            Cmd::Help => println!("{}", cmd::USAGE),
-            Cmd::Version => println!("wilco {}", env!("CARGO_PKG_VERSION")),
+            Cmd::Help => say!("{}", cmd::USAGE),
+            Cmd::Version => say!("wilco {}", env!("CARGO_PKG_VERSION")),
             Cmd::Machine => show_machine(),
             Cmd::Models => show_models(&config::load_or_create()?),
-            Cmd::Key => println!("{}", config::load_or_create()?.key),
+            Cmd::Key => say!("{}", config::load_or_create()?.key),
             Cmd::Connect(tool) => {
                 let cfg = config::load_or_create()?;
-                print!(
+                say_part!(
                     "{}",
                     connect::setup(tool.as_deref(), cfg.gateway_port, &cfg.key)?
                 );

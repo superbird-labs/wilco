@@ -105,14 +105,20 @@ pub fn set_shortcut(app: AppHandle, which: String, keys: Option<String>) -> Resu
         k.parse::<tauri_plugin_global_shortcut::Shortcut>()
             .map_err(|_| format!("{k} is not a shortcut Wilco can use. Try other keys."))?;
     }
-    let (mut ask, mut talk) = crate::panel::keys();
+    let (old_ask, old_talk) = crate::panel::keys();
+    let (mut ask, mut talk) = (old_ask.clone(), old_talk.clone());
     match which.as_str() {
         "ask" => ask = keys,
         "talk" => talk = keys,
         _ => return Err(format!("There is no {which} shortcut.")),
     }
-    config::set_shortcuts(config::Shortcuts { ask, talk })?;
-    crate::panel::bind_keys(&app)
+    // bound first, saved only if it took: a failed change leaves the old shortcuts working
+    let back = |e: String| {
+        let _ = crate::panel::bind(&app, old_ask.as_deref(), old_talk.as_deref());
+        e
+    };
+    crate::panel::bind(&app, ask.as_deref(), talk.as_deref()).map_err(back)?;
+    config::set_shortcuts(config::Shortcuts { ask, talk }).map_err(back)
 }
 
 static WAITING: AtomicBool = AtomicBool::new(false);
