@@ -10,9 +10,13 @@ for name in wilco-bwrap wilco-pasta; do
     rm -f "$OURS"
   fi
 done
-# the drop-in postinst added beside a distro profile's abstraction, then the profiles reload
-for d in "$R"/etc/apparmor.d/abstractions/*.d/wilco; do
-  [ -f "$d" ] || continue
+# the drop-in postinst added beside a distro profile's abstraction, only while it is still exactly
+# what postinst wrote (the same text as there), then the profiles reload
+DROPIN='# added by wilco: lets pasta make its user namespace; removed with the wilco package
+userns,
+'
+for d in "$R"/etc/apparmor.d/abstractions/*.d/wilco-userns; do
+  [ -f "$d" ] && printf '%s' "$DROPIN" | cmp -s - "$d" || continue
   abs=$(basename "$(dirname "$d")" .d)
   rm -f "$d"
   for prof in "$R"/etc/apparmor.d/*; do

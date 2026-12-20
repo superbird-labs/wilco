@@ -194,11 +194,55 @@ pub fn resolv_conf() -> String {
 }
 
 pub fn wrap(hosts: &[String], inner: Vec<String>) -> Vec<String> {
-    wrap_with(pasta_help(), hosts, inner)
+    wrap_with(pasta_help(), dns_host_here(pasta_help()), hosts, inner)
+}
+
+/// The nameservers a resolv.conf lists that a job's queries can be forwarded to: IPv4, not loopback.
+fn real_nameservers(resolv: &str) -> Vec<String> {
+    resolv
+        .lines()
+        .filter_map(|l| {
+            l.trim()
+                .strip_prefix("nameserver")?
+                .trim()
+                .parse::<Ipv4Addr>()
+                .ok()
+        })
+        .filter(|a| !a.is_loopback() && !a.is_unspecified())
+        .map(|a| a.to_string())
+        .collect()
+}
+
+/// pasta forwards a job's DNS to the first nameserver of the host's /etc/resolv.conf. Where that is
+/// only a local stub (systemd-resolved's 127.0.0.53) the queries go nowhere, so a pasta that has
+/// `--dns-host` is told the real upstream, read from systemd-resolved's own file.
+fn dns_host(help: &str, etc: &str, upstream: &str) -> Option<String> {
+    let has = help.lines().any(|l| {
+        l.split_whitespace()
+            .any(|w| w.trim_end_matches(',') == "--dns-host")
+    });
+    if !has || !real_nameservers(etc).is_empty() {
+        return None;
+    }
+    real_nameservers(upstream).into_iter().next()
+}
+
+fn dns_host_here(help: &str) -> Option<String> {
+    let read = |p| std::fs::read_to_string(p).unwrap_or_default();
+    dns_host(
+        help,
+        &read("/etc/resolv.conf"),
+        &read("/run/systemd/resolve/resolv.conf"),
+    )
 }
 
 /// [`wrap`] for a pasta whose `--help` said `help`. One that cannot be asked gets every fence option.
-fn wrap_with(help: &str, hosts: &[String], inner: Vec<String>) -> Vec<String> {
+fn wrap_with(
+    help: &str,
+    dns_host: Option<String>,
+    hosts: &[String],
+    inner: Vec<String>,
+) -> Vec<String> {
     let fence =
         fence_args(help).unwrap_or_else(|_| vec!["--map-host-loopback", "none", "--no-map-gw"]);
     let mut v: Vec<String> = ["pasta", "--quiet", "--config-net", "-4"]
@@ -219,12 +263,14 @@ fn wrap_with(help: &str, hosts: &[String], inner: Vec<String>) -> Vec<String> {
             // into the job's output whenever the host's is a local stub (systemd-resolved)
             "--dns",
             DNS,
-            "--",
-            "/usr/bin/sh",
-            "-c",
-            LOCKDOWN,
-            "sh",
         ])
+        .chain(
+            dns_host
+                .as_deref()
+                .into_iter()
+                .flat_map(|h| ["--dns-host", h]),
+        )
+        .chain(["--", "/usr/bin/sh", "-c", LOCKDOWN, "sh"])
         .map(String::from)
         .collect();
     v.push(hosts.join(" "));
@@ -239,7 +285,7 @@ mod tests {
     #[test]
     fn wrap_puts_pasta_and_the_lockdown_first() {
         let hosts = ["192.168.1.134".to_string(), "172.17.0.1".into()];
-        let w = wrap_with(NEW, &hosts, vec!["bwrap".into(), "x".into()]);
+        let w = wrap_with(NEW, None, &hosts, vec!["bwrap".into(), "x".into()]);
         assert_eq!(
             w.join(" "),
             format!(
@@ -287,8 +333,27 @@ mod tests {
     }
 
     #[test]
+    fn a_local_stub_resolver_is_replaced_by_the_real_upstream() {
+        let stub = "nameserver 127.0.0.53\noptions edns0 trust-ad\n";
+        let upstream = "# resolved\nnameserver 127.0.0.1\nnameserver 2a02:2f0c::1\nnameserver 100.100.1.1\nnameserver 100.100.0.1\n";
+        assert_eq!(dns_host(NEW, stub, upstream), Some("100.100.1.1".into()));
+        // a pasta without the option cannot be told; a real resolver needs no help
+        assert_eq!(dns_host(OLD, stub, upstream), None);
+        assert_eq!(dns_host(NEW, "nameserver 192.168.1.1\n", upstream), None);
+        assert_eq!(dns_host(NEW, stub, "nameserver 127.0.0.1\n"), None);
+        assert_eq!(dns_host(NEW, "", ""), None);
+        let w = wrap_with(NEW, Some("100.100.1.1".into()), &[], vec![]);
+        let i = w.iter().position(|a| a == "--dns-host").unwrap();
+        assert_eq!(w[i + 1], "100.100.1.1");
+        assert!(w.iter().position(|a| a == "--").unwrap() > i);
+        assert!(!wrap_with(NEW, None, &[], vec![])
+            .iter()
+            .any(|a| a == "--dns-host"));
+    }
+
+    #[test]
     fn pasta_is_given_a_resolver_so_it_stays_quiet() {
-        let w = wrap_with(OLD, &[], vec![]);
+        let w = wrap_with(OLD, None, &[], vec![]);
         let i = w.iter().position(|a| a == "--dns").unwrap();
         assert_eq!(w[i + 1], DNS);
         assert!(OLD.contains("--dns "));
@@ -311,7 +376,7 @@ mod tests {
     #[test]
     fn the_old_pasta_gets_no_option_it_does_not_know() {
         let hosts = ["192.168.1.134".to_string()];
-        let w = wrap_with(OLD, &hosts, vec!["bwrap".into()]);
+        let w = wrap_with(OLD, None, &hosts, vec!["bwrap".into()]);
         assert!(!w.iter().any(|a| a == "--map-host-loopback"));
         assert!(w.iter().any(|a| a == "--no-map-gw"));
         // everything else pasta is given is in its usage text

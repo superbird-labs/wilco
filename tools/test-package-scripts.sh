@@ -26,9 +26,9 @@ machine() {
   esac
   case "${4:-1}" in
     1) printf '#!/bin/sh\nexit 0\n' > "$M/bin/pasta" ;;
-    0) printf '#!/bin/sh\nexit 1\n' > "$M/bin/pasta" ;;
+    0) printf '#!/bin/sh\necho "pasta: no route to the network" >&2\nexit 1\n' > "$M/bin/pasta" ;;
     # Ubuntu's own profile: pasta starts only once its local file has the userns rule
-    2) printf '#!/bin/sh\ngrep -qs "^userns," "%s/etc/apparmor.d/local/usr.bin.pasta" "%s/etc/apparmor.d/abstractions/passt.d/wilco"\n' "$M" "$M" > "$M/bin/pasta" ;;
+    2) printf '#!/bin/sh\ngrep -qs "^userns," "%s/etc/apparmor.d/local/usr.bin.pasta" "%s/etc/apparmor.d/abstractions/passt.d/wilco-userns" && exit 0\necho "Couldn'"'"'t write to /proc/self/uid_map: Operation not permitted" >&2\nexit 1\n' "$M" "$M" > "$M/bin/pasta" ;;
   esac
   # stands in for setpriv: drops its options and runs bwrap or pasta
   printf '#!/bin/sh\nwhile [ "$1" != bwrap ] && [ "$1" != pasta ]; do shift; done\nexec "$@"\n' > "$M/bin/setpriv"
@@ -65,13 +65,13 @@ passt_hooks() {
   printf '# passt\n' > "$M/etc/apparmor.d/abstractions/passt"
 }
 passt_hooks; mkdir -p "$M/etc/apparmor.d/abstractions/passt.d"; echo 'include if exists <abstractions/passt.d>' >> "$M/etc/apparmor.d/abstractions/passt"
-out=$(run "$POST" configure); D=$M/etc/apparmor.d/abstractions/passt.d/wilco
+out=$(run "$POST" configure); D=$M/etc/apparmor.d/abstractions/passt.d/wilco-userns
 check "an abstraction's drop-in folder gets our own file, and the profile reloads" "grep -qx 'userns,' $D && grep -q '^-r .*usr.bin.passt' $LOG && echo \"$out\" | grep -q 'allowed user namespaces for pasta'"
 check "and the distro's own files are not edited" "[ \$(wc -l < $M/etc/apparmor.d/abstractions/passt) = 2 ] && [ ! -e $M/etc/apparmor.d/local ]"
 run "$PRE" remove >/dev/null
 check "prerm deletes the drop-in file only" "[ ! -e $D ] && [ -d $M/etc/apparmor.d/abstractions/passt.d ] && [ -e $M/etc/apparmor.d/usr.bin.passt ]"
 passt_hooks; mkdir -p "$M/etc/apparmor.d/abstractions/passt.d"; out=$(run "$POST" configure)
-check "a drop-in folder the abstraction does not include is not used" "[ ! -e $M/etc/apparmor.d/abstractions/passt.d/wilco ] && echo \"$out\" | grep -q 'pasta does not start for an ordinary user'"
+check "a drop-in folder the abstraction does not include is not used" "[ ! -e $M/etc/apparmor.d/abstractions/passt.d/wilco-userns ] && echo \"$out\" | grep -q 'pasta does not start for an ordinary user'"
 passt_hooks; out=$(run "$POST" configure)
 check "with no hook at all nothing of the distro's is touched, and the plain line shows" "[ ! -e $M/etc/apparmor.d/local ] && [ \$(wc -l < $M/etc/apparmor.d/abstractions/passt) = 1 ] && echo \"$out\" | grep -q 'pasta does not start for an ordinary user'"
 machine 1 1 1 0; out=$(run "$POST" configure); rc=$?
@@ -132,5 +132,18 @@ machine 1 1 1 0; mkdir -p "$M/etc/apparmor.d/local"; printf 'profile pasta /usr/
 check "a pasta profile with no local include is left alone, with the plain line" "[ ! -e $M/etc/apparmor.d/local/usr.bin.pasta ] && echo \"$out\" | grep -q 'pasta does not start for an ordinary user'"
 machine 1 1 1 1; mkdir -p "$M/etc/apparmor.d/local"; printf 'profile pasta /usr/bin/pasta {\n  include if exists <local/usr.bin.pasta>\n}\n' > "$M/etc/apparmor.d/usr.bin.pasta"; run "$POST" configure >/dev/null
 check "a pasta profile that already lets pasta start is not touched" "[ ! -e $M/etc/apparmor.d/local/usr.bin.pasta ]"
+
+# only AppArmor's refusal is amended, not any failure (offline, a container with no route)
+machine 1 1 1 0; mkdir -p "$M/etc/apparmor.d/local"; printf 'profile pasta /usr/bin/pasta {\n  include if exists <local/usr.bin.pasta>\n}\n' > "$M/etc/apparmor.d/usr.bin.pasta"; run "$POST" configure >/dev/null
+check "a pasta that fails for another reason is not amended" "[ ! -e $M/etc/apparmor.d/local/usr.bin.pasta ]"
+# prerm deletes a drop-in only while it is what postinst wrote
+passt_hooks; mkdir -p "$M/etc/apparmor.d/abstractions/passt.d"; echo 'include if exists <abstractions/passt.d>' >> "$M/etc/apparmor.d/abstractions/passt"
+run "$POST" configure >/dev/null; echo '# edited' >> "$M/etc/apparmor.d/abstractions/passt.d/wilco-userns"; run "$PRE" remove >/dev/null
+check "prerm keeps a drop-in that was edited" "[ -e $M/etc/apparmor.d/abstractions/passt.d/wilco-userns ]"
+printf 'userns,\n' > "$M/etc/apparmor.d/abstractions/passt.d/wilco"; run "$PRE" remove >/dev/null
+check "prerm leaves a file of someone else's called wilco alone" "[ -e $M/etc/apparmor.d/abstractions/passt.d/wilco ]"
+# leftovers of the package manager are not profiles
+machine 1 1 1; echo 'profile pasta /usr/bin/pasta {' > "$M/etc/apparmor.d/usr.bin.pasta.dpkg-old"; run "$POST" configure >/dev/null
+check "a .dpkg-old file does not stop ours" "cmp -s $M/etc/apparmor.d/wilco-pasta $PASTA_PROFILE"
 
 [ "$fails" = 0 ] && echo "PASS: postinst and prerm" || { echo "$fails failed"; exit 1; }

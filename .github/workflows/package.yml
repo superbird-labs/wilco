@@ -17,7 +17,17 @@ env:
 
 jobs:
   package:
-    runs-on: ubuntu-24.04
+    # x86-64 does every check; arm64 builds the same packages for the Raspberry Pi and Asahi
+    # and checks they install and start (the artifacts are what gets run on those machines)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
     env:
       CHECK_ALL: "1"
     steps:
@@ -48,6 +58,18 @@ jobs:
         run: cargo install tauri-cli --version '^2' --locked
       - name: Build and check the AppImage, .deb and .rpm
         run: TAURI=$(command -v cargo-tauri) tools/check-package.sh "$RUNNER_TEMP/package"
+      - name: Keep the packages (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: wilco-deb-${{ matrix.arch }}
+          path: ${{ runner.temp }}/package/bundle-target/release/bundle/deb/*.deb
+          if-no-files-found: error
+      - name: Keep the AppImage (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: wilco-appimage-${{ matrix.arch }}
+          path: ${{ runner.temp }}/package/bundle-target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
       - name: Which pasta and passt profiles this runner has
         run: |
           ls /etc/apparmor.d | grep -E 'pasta|passt' || true
@@ -64,8 +86,16 @@ jobs:
           # whichever profile allows it (ours, or a marked rule in Ubuntu's own): pasta starts for an ordinary user
           sudo setpriv --reuid=65534 --regid=65534 --clear-groups pasta --quiet -4 -- true
           sudo setpriv --reuid=65534 --regid=65534 --clear-groups bwrap --unshare-all --ro-bind / / true
+          wilco --version
+          dpkg -s wilco | grep -E '^(Architecture|Version|Depends):'
       - name: The sandbox runs instead of skipping
+        if: matrix.arch == 'amd64'
         run: WILCO_REQUIRE_SANDBOX=1 cargo test -p wilco-core --test workshop_sandbox --locked
+      - name: A job with the internet on resolves a real name (as an ordinary user, Ubuntu's 127.0.0.53 resolver)
+        if: matrix.arch == 'amd64'
+        run: |
+          resolvectl status | head -20 || true
+          WILCO_TEST_DNS=1 WILCO_REQUIRE_SANDBOX=1 cargo test -p wilco-core --test workshop_sandbox --locked a_job_resolves_a_real_name -- --nocapture
       - name: Removing the .deb takes the profile out
         run: |
           sudo apt-get remove -y wilco

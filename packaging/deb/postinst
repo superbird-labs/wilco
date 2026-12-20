@@ -10,12 +10,14 @@ DIR=$R/etc/apparmor.d
 [ "$(cat "$R/proc/sys/kernel/apparmor_restrict_unprivileged_userns" 2>/dev/null)" = 1 ] || exit 0
 command -v apparmor_parser >/dev/null 2>&1 || exit 0
 # the program as an ordinary user: root passes whatever AppArmor says, so it proves nothing
+PERR=
 probe() {
+  PERR=
   command -v "$1" >/dev/null 2>&1 || return 0
   if command -v setpriv >/dev/null 2>&1; then
-    setpriv --reuid=65534 --regid=65534 --clear-groups "$@" >/dev/null 2>&1
+    PERR=$(setpriv --reuid=65534 --regid=65534 --clear-groups "$@" 2>&1 >/dev/null)
   elif command -v runuser >/dev/null 2>&1; then
-    runuser -u nobody -- "$@" >/dev/null 2>&1
+    PERR=$(runuser -u nobody -- "$@" 2>&1 >/dev/null)
   fi
 }
 # A distro profile of pasta/passt that refuses user namespaces: add a rule where the profile has a
@@ -23,10 +25,14 @@ probe() {
 #  1. a drop-in folder its abstraction includes (abstractions/NAME.d): our own file there
 #  2. its local file (include if exists <local/NAME>): one marked line (prerm takes out that line)
 MARK='userns,  # added by wilco'
+# exactly this text; prerm deletes the drop-in only when it still is
+DROPIN='# added by wilco: lets pasta make its user namespace; removed with the wilco package
+userns,
+'
 amend() {
   for abs in $(sed -n 's/^[[:space:]]*include[[:space:]]*<abstractions\/\([^>]*\)>.*/\1/p' "$1"); do
     if [ -d "$DIR/abstractions/$abs.d" ] && grep -q "abstractions/$abs.d" "$DIR/abstractions/$abs" 2>/dev/null; then
-      printf '# added by wilco: lets pasta make its user namespace; removed with the wilco package\nuserns,\n' > "$DIR/abstractions/$abs.d/wilco" || return 1
+      printf '%s' "$DROPIN" > "$DIR/abstractions/$abs.d/wilco-userns" || return 1
       apparmor_parser -r "$1"
       return
     fi
@@ -37,6 +43,8 @@ amend() {
   grep -qxF "$MARK" "$DIR/$inc" 2>/dev/null || printf '%s\n' "$MARK" >> "$DIR/$inc" || return 1
   apparmor_parser -r "$1"
 }
+# a leftover of the package manager's, not a profile
+leftover() { case $1 in *.dpkg-*|*.rpmsave|*.rpmnew|*.rpmorig|*.bak|*~) return 0 ;; esac; return 1; }
 # whether a profile file of someone else's attaches to pasta's own path (passt's profile covers only passt)
 covers_pasta() { grep -v '^[[:space:]]*#' "$1" | grep -q '/usr/bin/[^ ]*pasta'; }
 # setup NAME WHAT: loads the shipped profile NAME for WHAT unless someone else's profile
@@ -49,7 +57,7 @@ setup() {
   pats="$DIR/*$what*"
   [ "$what" = pasta ] && pats="$pats $DIR/*passt*"
   for f in $pats; do
-    [ -f "$f" ] && [ "$f" != "$ours" ] || continue
+    [ -f "$f" ] && [ "$f" != "$ours" ] && ! leftover "$f" || continue
     [ "$what" = pasta ] && ! covers_pasta "$f" && continue
     run_probe "$what" || echo "wilco: $what does not start for an ordinary user (another AppArmor profile for it exists, so wilco left it alone)."
     return 0
@@ -70,9 +78,10 @@ run_probe() {
 setup wilco-bwrap bwrap
 setup wilco-pasta pasta
 # pasta is still refused: a distro profile that covers it may have a hook for a rule
-if ! run_probe pasta; then
+# (only when it is AppArmor saying no: offline or in a container, pasta fails for other reasons)
+if ! run_probe pasta && case $PERR in *uid_map*|*"clone: Operation not permitted"*) true ;; *) false ;; esac; then
   for f in "$DIR"/*passt* "$DIR"/*pasta*; do
-    [ -f "$f" ] && [ "$f" != "$DIR/wilco-pasta" ] && amend "$f"
+    [ -f "$f" ] && [ "$f" != "$DIR/wilco-pasta" ] && ! leftover "$f" && amend "$f"
   done
   run_probe pasta && echo "wilco: allowed user namespaces for pasta in the distro's AppArmor profile (a drop-in or a line marked 'added by wilco'); removing wilco takes it out."
 fi

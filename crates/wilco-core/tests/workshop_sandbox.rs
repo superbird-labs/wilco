@@ -793,6 +793,20 @@ fn internet_keeps_exit_codes() {
     assert_eq!((g.ran.exit, g.shown.as_str()), (Some(7), "hi\n"));
 }
 
+/// Sends one DNS query out of this computer, so it only runs where asked (`WILCO_TEST_DNS=1`, as the
+/// package CI job does): a job with the internet on resolves a real name through pasta's forward,
+/// whatever resolver the host has (Ubuntu's is a 127.0.0.53 stub).
+#[test]
+fn a_job_resolves_a_real_name() {
+    if std::env::var_os("WILCO_TEST_DNS").is_none() || refused() || no_internet() {
+        return;
+    }
+    let t = online();
+    let g = go(&t, "getent hosts github.com");
+    assert_eq!(g.ran.exit, Some(0), "{}", g.shown);
+    assert!(g.shown.contains("github.com"), "{}", g.shown);
+}
+
 /// The comm names of the processes in a scope.
 fn in_scope(unit: &str) -> String {
     let path = format!(

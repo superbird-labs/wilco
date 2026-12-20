@@ -64,13 +64,17 @@ fn xdg_entry(exec: &str) -> String {
     )
 }
 
-/// `wilco` when the login session will find it on its path, else where this copy runs from
-/// (the AppImage, `~/.local/bin`), quoted for a `.desktop` file when it has spaces.
-fn xdg_exec_for(on_path: bool, exe: &Path) -> String {
-    let p = exe.display().to_string();
-    if on_path {
-        "wilco".into()
-    } else if p.contains(' ') {
+/// What the login session should run: the AppImage file when this is one (`appimage`, its
+/// `$APPIMAGE`: the running binary sits in a temporary mount that is gone after exit), else
+/// `wilco` when the session will find it on its path, else where this copy runs from
+/// (`~/.local/bin`), quoted for a `.desktop` file when it has spaces.
+fn xdg_exec_for(on_path: bool, exe: &Path, appimage: Option<&str>) -> String {
+    let p = match appimage.filter(|a| !a.is_empty()) {
+        Some(a) => a.to_string(),
+        None if on_path => return "wilco".into(),
+        None => exe.display().to_string(),
+    };
+    if p.contains(' ') {
         format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""))
     } else {
         p
@@ -82,7 +86,7 @@ fn xdg_exec() -> String {
         std::env::split_paths(&v).any(|d| d.join("wilco").is_file() && d.is_absolute())
     });
     match std::env::current_exe() {
-        Ok(exe) => xdg_exec_for(on_path, &exe),
+        Ok(exe) => xdg_exec_for(on_path, &exe, std::env::var("APPIMAGE").ok().as_deref()),
         Err(_) => "wilco".into(),
     }
 }
@@ -399,13 +403,22 @@ mod tests {
 
     #[test]
     fn the_desktop_file_runs_wilco_from_where_it_is_when_the_path_would_not_find_it() {
-        let exe = Path::new("/opt/Wilco.AppImage");
-        assert_eq!(xdg_exec_for(true, exe), "wilco");
-        assert_eq!(xdg_exec_for(false, exe), "/opt/Wilco.AppImage");
+        let exe = Path::new("/home/me/.local/bin/wilco");
+        assert_eq!(xdg_exec_for(true, exe, None), "wilco");
+        assert_eq!(xdg_exec_for(false, exe, None), "/home/me/.local/bin/wilco");
         assert_eq!(
-            xdg_exec_for(false, Path::new("/home/a b/bin/wilco")),
+            xdg_exec_for(false, Path::new("/home/a b/bin/wilco"), None),
             "\"/home/a b/bin/wilco\""
         );
+        // an AppImage runs from a temporary mount: the file itself is what starts it again
+        let mount = Path::new("/tmp/.mount_WilcoAbc/usr/bin/wilco");
+        for on_path in [true, false] {
+            assert_eq!(
+                xdg_exec_for(on_path, mount, Some("/home/me/Apps/Wilco.AppImage")),
+                "/home/me/Apps/Wilco.AppImage"
+            );
+        }
+        assert_eq!(xdg_exec_for(true, mount, Some("")), "wilco");
     }
 
     #[test]
