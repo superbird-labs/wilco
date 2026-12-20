@@ -705,10 +705,10 @@ fn keys_refused_on(k: &Combo, os: crate::platform::Os) -> Result<(), String> {
                 .into(),
         );
     }
-    // Alt+F4 closes the app in front, Alt+Tab leaves it, Ctrl+Esc opens Start and
-    // Ctrl+Shift+Esc the Task Manager
+    // Alt+F4 closes the app in front, Alt+Tab and Alt+Esc leave it, Alt+Space opens its
+    // window menu, Ctrl+Esc opens Start and Ctrl+Shift+Esc the Task Manager
     if windows
-        && ((has("alt") && matches!(k.key.as_str(), "F4" | "Tab"))
+        && ((has("alt") && matches!(k.key.as_str(), "F4" | "Tab" | "Escape" | "space"))
             || (has("ctrl") && k.key == "Escape"))
     {
         return Err("On your screen Wilco does not press keys that reach the system.".into());
@@ -1307,6 +1307,12 @@ const NAMED_KEYS: [(&str, &str); 20] = [
 
 /// "ctrl+shift+t", "Return", "f5".
 pub fn keys(combo: &str) -> Result<Combo, String> {
+    keys_on(combo, crate::platform::Target::HERE.os)
+}
+
+/// [`keys`] as `os` names them: Cmd and Option only on a Mac.
+fn keys_on(combo: &str, os: crate::platform::Os) -> Result<Combo, String> {
+    let mac = os == crate::platform::Os::Macos;
     let bad = || {
         format!(
             "Wilco does not know the keys \"{}\". Name them like ctrl+l, Return or f5.",
@@ -1322,8 +1328,9 @@ pub fn keys(combo: &str) -> Result<Combo, String> {
             "shift" => Some("shift"),
             "alt" => Some("alt"),
             "altgr" => Some("altgr"),
-            "super" | "logo" | "win" | "meta" | "cmd" | "command" => Some("logo"),
-            "option" | "opt" => Some("alt"),
+            "super" | "logo" | "win" | "meta" => Some("logo"),
+            "cmd" | "command" if mac => Some("logo"),
+            "option" | "opt" if mac => Some("alt"),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()
@@ -1378,6 +1385,54 @@ impl Combo {
         }
         a
     }
+}
+
+/// `k` as Windows presses it: the key's virtual-key code, and the modifiers' codes in the
+/// order they go down. `None` for a key Windows has no code for here (AltGr).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn win_key(k: &Combo) -> Option<(u16, Vec<u16>)> {
+    const CODES: [(&str, u16); 15] = [
+        ("Return", 0x0D),
+        ("Tab", 0x09),
+        ("space", 0x20),
+        ("BackSpace", 0x08),
+        ("Escape", 0x1B),
+        ("Delete", 0x2E),
+        ("Insert", 0x2D),
+        ("Home", 0x24),
+        ("End", 0x23),
+        ("Page_Up", 0x21),
+        ("Page_Down", 0x22),
+        ("Left", 0x25),
+        ("Up", 0x26),
+        ("Right", 0x27),
+        ("Down", 0x28),
+    ];
+    let one = |c: char| match c {
+        'a'..='z' => Some(c.to_ascii_uppercase() as u16),
+        '0'..='9' => Some(c as u16),
+        _ => None,
+    };
+    let mut ch = k.key.chars();
+    let code = match (ch.next(), ch.next()) {
+        (Some(c), None) => one(c)?,
+        _ => match k.key.strip_prefix('F').and_then(|n| n.parse::<u16>().ok()) {
+            Some(n @ 1..=12) => 0x70 + n - 1,
+            _ => CODES.iter().find(|(n, _)| *n == k.key)?.1,
+        },
+    };
+    let mods = k
+        .mods
+        .iter()
+        .map(|m| match *m {
+            "ctrl" => Some(0x11),
+            "shift" => Some(0x10),
+            "alt" => Some(0x12),
+            "logo" => Some(0x5B),
+            _ => None,
+        })
+        .collect::<Option<Vec<u16>>>()?;
+    Some((code, mods))
 }
 
 /// A Mac's virtual key code for `k`'s key (ANSI layout) and its modifier flags; `None` for a
@@ -1763,11 +1818,11 @@ mod tests {
             "ctrl+f8",
             "shift+Insert",
         ] {
-            let k = keys(bad).unwrap();
+            let k = keys_on(bad, Os::Macos).unwrap();
             assert!(keys_refused_on(&k, Os::Macos).is_err(), "{bad}");
         }
         assert_eq!(
-            keys_refused_on(&keys("cmd+c").unwrap(), Os::Macos).unwrap_err(),
+            keys_refused_on(&keys_on("cmd+c", Os::Macos).unwrap(), Os::Macos).unwrap_err(),
             "On your screen Wilco does not press Cmd: it runs your Mac's own shortcuts."
         );
         for fine in [
@@ -1779,7 +1834,7 @@ mod tests {
             "Escape",
         ] {
             assert_eq!(
-                keys_refused_on(&keys(fine).unwrap(), Os::Macos),
+                keys_refused_on(&keys_on(fine, Os::Macos).unwrap(), Os::Macos),
                 Ok(()),
                 "{fine}"
             );
@@ -1800,6 +1855,8 @@ mod tests {
             "Alt+F4",
             "alt+Tab",
             "alt+shift+Tab",
+            "alt+Escape",
+            "alt+space",
             "ctrl+Escape",
             "ctrl+shift+Escape",
             "ctrl+alt+Delete",
@@ -1819,12 +1876,33 @@ mod tests {
     }
 
     #[test]
+    fn windows_virtual_keys_and_modifiers() {
+        assert_eq!(win_key(&keys("Return").unwrap()), Some((0x0D, vec![])));
+        assert_eq!(win_key(&keys("a").unwrap()), Some((0x41, vec![])));
+        assert_eq!(win_key(&keys("9").unwrap()), Some((0x39, vec![])));
+        assert_eq!(win_key(&keys("f5").unwrap()), Some((0x74, vec![])));
+        assert_eq!(
+            win_key(&keys("ctrl+shift+Left").unwrap()),
+            Some((0x25, vec![0x11, 0x10]))
+        );
+        assert_eq!(
+            win_key(&keys("alt+Page_Down").unwrap()),
+            Some((0x22, vec![0x12]))
+        );
+        assert_eq!(
+            win_key(&keys("altgr+a").unwrap()),
+            None,
+            "no AltGr key to press"
+        );
+    }
+
+    #[test]
     fn mac_key_codes_and_modifiers() {
         assert_eq!(mac_key(&keys("Return").unwrap()), Some((36, 0)));
         assert_eq!(mac_key(&keys("a").unwrap()), Some((0, 0)));
         assert_eq!(mac_key(&keys("shift+Tab").unwrap()), Some((48, 0x20000)));
         assert_eq!(
-            mac_key(&keys("ctrl+option+z").unwrap()),
+            mac_key(&keys_on("ctrl+option+z", Os::Macos).unwrap()),
             Some((6, 0x40000 | 0x80000))
         );
         assert_eq!(mac_key(&keys("f5").unwrap()), Some((96, 0)));
@@ -2163,6 +2241,12 @@ mod tests {
             "ctrl+shift",
         ] {
             assert!(keys(bad).is_err(), "{bad}");
+        }
+        // a Mac's own names only on a Mac
+        for mac in ["cmd+v", "command+q", "option+Left", "opt+a"] {
+            assert!(keys_on(mac, Os::Linux).is_err(), "{mac}");
+            assert!(keys_on(mac, Os::Windows).is_err(), "{mac}");
+            assert!(keys_on(mac, Os::Macos).is_ok(), "{mac}");
         }
     }
 

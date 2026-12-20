@@ -44,8 +44,7 @@ pub fn candidates(t: Target, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBu
             let path = env("PATH").unwrap_or_default();
             NAMES
                 .iter()
-                // Linux's own separator, whichever OS reads the table
-                .flat_map(|n| path.split(':').map(move |d| Path::new(d).join(n)))
+                .flat_map(|n| std::env::split_paths(&path).map(move |d| d.join(n)))
                 .collect()
         }
         Os::Macos => {
@@ -335,12 +334,16 @@ fn launch_as(
 ) -> Result<Launched, String> {
     let log_path = runtime.join("browse.log");
     // read when it fails: what the browser said on its way out
-    let did_not_start = || {
+    // `why`: the error that kept it from starting at all
+    let did_not_start = |why: Option<std::io::Error>| {
+        let why = why.map(|e| format!(": {e}")).unwrap_or_default();
         let said = format!(
-            "The browser did not start. Its log is in {}.",
+            "The browser did not start{why}. Its log is in {}.",
             log_path.display()
         );
-        let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+        // a browser's log need not be UTF-8 (a Windows code page)
+        let text = std::fs::read(&log_path).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         match &lines[lines.len().saturating_sub(10)..] {
             [] => said,
@@ -421,9 +424,9 @@ fn launch_as(
     let spawned = spawned.map(|(child, from, to)| (child, from, to, ()));
     let (child, from_browser, to_browser, _job) = match spawned {
         Ok(s) => s,
-        Err(_) => {
+        Err(e) => {
             let _ = std::fs::remove_dir_all(&profile);
-            return Err(did_not_start());
+            return Err(did_not_start(Some(e)));
         }
     };
     let mut b = Launched {
@@ -437,7 +440,7 @@ fn launch_as(
     };
     match b.cdp.send("Browser.getVersion", json!({}), None, START) {
         Ok(v) => b.version = v["product"].as_str().unwrap_or_default().to_string(),
-        Err(_) => return Err(did_not_start()), // dropping b closes it
+        Err(_) => return Err(did_not_start(None)), // dropping b closes it
     }
     // Chromium writes Local State about 0.25 s after it starts (the spike's finding); Default/ is
     // ours. A reused profile has it already, so there the lock Chromium takes as it starts counts
@@ -838,12 +841,33 @@ mod tests {
         let mut c = Command::new(real_python());
         c.args(["-I", "-c", "import sys; print('no display'); sys.exit(1)"]);
         let e = launch(c, t.path(), "127.0.0.1:9".parse().unwrap()).err();
+        // what the log holds now, for when it was read too soon or not at all
+        let now = std::fs::read(t.path().join("browse.log"));
         assert_eq!(
             e,
             Some(format!(
                 "The browser did not start. Its log is in {}. Its last lines:\nno display",
                 t.path().join("browse.log").display()
-            ))
+            )),
+            "the log now: {now:?}"
+        );
+    }
+
+    #[test]
+    fn a_browser_that_cannot_be_started_says_why() {
+        let t = tempfile::tempdir().unwrap();
+        let c = Command::new(t.path().join("no-such-browser"));
+        let e = launch(c, t.path(), "127.0.0.1:9".parse().unwrap())
+            .err()
+            .unwrap();
+        let start = "The browser did not start: ";
+        assert!(e.starts_with(start) && e.contains("os error"), "{e}");
+        assert!(
+            e.ends_with(&format!(
+                "Its log is in {}.",
+                t.path().join("browse.log").display()
+            )),
+            "{e}"
         );
     }
 
@@ -1064,9 +1088,10 @@ mod tests {
 
     #[test]
     fn linux_finding_is_unchanged() {
-        let c = candidates(LINUX, &|k| {
-            (k == "PATH").then(|| "/usr/bin:/opt/bin".into())
-        });
+        // PATH as this OS joins it: the table is read where it runs
+        let path = std::env::join_paths(["/usr/bin", "/opt/bin"]).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let c = candidates(LINUX, &|k| (k == "PATH").then(|| path.clone()));
         assert_eq!(
             c,
             NAMES

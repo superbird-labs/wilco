@@ -517,7 +517,16 @@ mod tests {
             e(&home.join(".config/x")),
             "Wilco does not work in system folders."
         );
-        // Unix's own system folders; Windows' come from its environment
+        // Windows' own: the drive holds the home, and its system folders come from its environment
+        #[cfg(windows)]
+        {
+            assert_eq!(e(Path::new(r"C:\")), HOLDS);
+            for v in ["SystemRoot", "ProgramFiles"] {
+                let d = std::env::var(v).unwrap();
+                assert_eq!(e(Path::new(&d)), SYSTEM, "{v}");
+            }
+        }
+        // Unix's own system folders
         if cfg!(unix) {
             assert_eq!(e(Path::new("/")), "Wilco does not work in system folders.");
             assert_eq!(

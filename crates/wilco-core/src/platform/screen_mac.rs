@@ -296,9 +296,22 @@ impl MacScreen {
         }
     }
 
+    /// Whether Wilco is still in front or has a window on screen.
+    pub fn wilco_shown() -> bool {
+        let me = std::process::id() as i64;
+        Self::front_pid() == Some(me) || Self::on_screen().iter().any(|w| w.pid == me)
+    }
+
     /// The windows on screen, front to back: the person's apps only, never Wilco's own.
     fn listed() -> Vec<Win> {
         let me = std::process::id() as i64;
+        let mut out = Self::on_screen();
+        out.retain(|w| w.pid != me);
+        out
+    }
+
+    /// Every app's normal windows on screen, front to back.
+    fn on_screen() -> Vec<Win> {
         let mut out = vec![];
         unsafe {
             // on screen only, and no desktop elements
@@ -317,9 +330,6 @@ impl MacScreen {
                 ) else {
                     continue;
                 };
-                if pid == me {
-                    continue;
-                }
                 let mut r = CGRect::default();
                 let b = get(kCGWindowBounds);
                 if b.is_null() || !CGRectMakeWithDictionaryRepresentation(b, &mut r) {

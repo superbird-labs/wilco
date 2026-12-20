@@ -1520,16 +1520,22 @@ fn steps(
                         crate::nudge::NOTE_WORDS,
                     ),
                 );
+                // the screen cannot be seen or acted on any more: nothing else may be tried, and
+                // the job's end says where to turn it on (once)
+                if e == crate::platform::screen_perm::WAITING {
+                    on(Piece::StepFailed {
+                        id: step,
+                        text: "Stopped.".into(),
+                        fix: None,
+                    });
+                    on(Piece::Failed(e));
+                    return messages;
+                }
                 on(Piece::StepFailed {
                     id: step,
                     text: e.clone(),
                     fix: None,
                 });
-                // the screen cannot be seen or acted on any more: nothing else may be tried
-                if e == crate::platform::screen_perm::WAITING {
-                    on(Piece::Failed(e));
-                    return messages;
-                }
                 if stuck {
                     on(Piece::Failed(STUCK.into()));
                     return messages;
@@ -3231,6 +3237,12 @@ pub(crate) mod tests {
         let (got, _) = go(port, job(vec![c]));
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert_eq!(got.last(), Some(&Piece::Failed(WAITING.into())));
+        // the line once: the step itself only says it stopped
+        let said = got
+            .iter()
+            .filter(|p| format!("{p:?}").contains(WAITING))
+            .count();
+        assert_eq!(said, 1, "{got:?}");
     }
 
     #[test]

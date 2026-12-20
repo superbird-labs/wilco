@@ -443,7 +443,8 @@ fn windows_env(
     let shown = |p: &Path| p.display().to_string();
     let mut path: Vec<String> = path.iter().map(|p| shown(p)).collect();
     let mut seen = std::collections::HashSet::new();
-    path.retain(|p| seen.insert(p.to_lowercase()));
+    // one folder however it is written: Windows reads / as \ and any case as the same
+    path.retain(|p| seen.insert(p.to_lowercase().replace('/', "\\")));
     v.extend([
         ("PATH", path.join(";")),
         ("HOME", shown(&home)),
@@ -1198,7 +1199,7 @@ mod tests {
             "SystemDrive" => Some("C:".to_string()),
             "ComSpec" => Some("C:/Windows/System32/cmd.exe".to_string()),
             "PATHEXT" => Some(".COM;.EXE;.BAT;.CMD".to_string()),
-            "PATH" => Some(r"C:\Python\Scripts;C:\Python;;C:/Windows/System32".into()),
+            "PATH" => Some(r"C:\Python\Scripts;C:\Python;;C:\WINDOWS\system32".into()),
             "ProgramFiles" => Some(r"C:\Program Files".into()),
             "ProgramFiles(x86)" | "ProgramData" | "PROCESSOR_ARCHITECTURE" | "OS" => {
                 Some("y".into())
@@ -1265,7 +1266,8 @@ mod tests {
                 // the person's own PATH after Git's: a PATH is no secret, and tools must be found
                 Path::new(r"C:\Python\Scripts").to_path_buf(),
                 Path::new(r"C:\Python").to_path_buf(),
-                Path::new("C:/Windows").join("System32"),
+                // Windows' own folder once, however each names it
+                Path::new(r"C:\WINDOWS\system32").to_path_buf(),
             ]
             .map(|p| p.display().to_string())
         );
@@ -1722,7 +1724,37 @@ mod tests {
             &mut |_| {},
         )
         .unwrap();
-        (r.exit, format!("{}{}", r.head, r.tail))
+        // why it ended too, when it did not end by itself
+        let why = r
+            .why
+            .as_ref()
+            .map(|w| format!(" ({w}, after {} ms)", r.ms))
+            .unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        let why = match (r.exit, r.why.is_none()) {
+            // ended by a signal: the same profile run by hand says which, and sandbox-exec's own words
+            (None, true) => {
+                let tmp = tempfile::tempdir().unwrap();
+                let o = crate::platform::process::output(
+                    Command::new("/usr/bin/sandbox-exec")
+                        .args([
+                            "-p",
+                            &crate::workshop::seatbelt::profile(sb, tmp.path(), &[]),
+                        ])
+                        .args(["/bin/sh", "-c", command])
+                        .current_dir(&sb.root),
+                )
+                .unwrap();
+                format!(
+                    " (by hand: {:?}, said {:?} {:?})",
+                    o.status,
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                )
+            }
+            _ => why,
+        };
+        (r.exit, format!("{}{}{why}", r.head, r.tail))
     }
 
     /// Real sandbox-exec, on a Mac (CI): the internet on never reaches this computer itself.

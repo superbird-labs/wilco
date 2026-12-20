@@ -13,6 +13,9 @@ pub mod process;
 #[cfg(target_os = "macos")]
 pub mod screen_mac;
 pub mod screen_perm;
+#[cfg(windows)]
+pub mod screen_win;
+pub mod screen_win_math;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -132,7 +135,7 @@ pub fn can_on(t: Target) -> Can {
             private_desk: Some(
                 "There is no private desk on Windows: Use this computer works on your screen.",
             ),
-            your_screen: Some("Use this computer is not on Windows yet."),
+            your_screen: None,
             start_with_computer: Some("Starting with the computer is not on Windows yet."),
             sandbox: Sandbox::None,
             talk_over: Some("Talking over an answer needs headphones on Windows."),
@@ -229,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn mac_and_windows_rows_as_built_so_far() {
+    fn mac_and_windows_rows_are_the_final_table() {
         assert_eq!(
             can_on(ALL[2]),
             Can {
@@ -261,7 +264,7 @@ mod tests {
                 private_desk: Some(
                     "There is no private desk on Windows: Use this computer works on your screen."
                 ),
-                your_screen: Some("Use this computer is not on Windows yet."),
+                your_screen: None,
                 start_with_computer: Some("Starting with the computer is not on Windows yet."),
                 sandbox: Sandbox::None,
                 talk_over: Some("Talking over an answer needs headphones on Windows."),

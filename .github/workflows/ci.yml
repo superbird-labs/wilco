@@ -41,6 +41,16 @@ jobs:
             build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev libgtk-layer-shell-dev libsoup-3.0-dev poppler-utils \
             libasound2-dev
+      # the workshop's sandbox: Ubuntu's AppArmor keeps bwrap from making its namespaces, and
+      # its pasta is older than --map-host-loopback (pasta as on the owner's machine)
+      - name: Bubblewrap's namespaces and a current pasta
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          git clone --depth 1 --branch 2026_10_02.cba3570 https://passt.top/passt "$RUNNER_TEMP/passt"
+          make -C "$RUNNER_TEMP/passt" -j4
+          sudo make -C "$RUNNER_TEMP/passt" install prefix=/usr
+          pasta --version
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

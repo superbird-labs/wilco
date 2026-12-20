@@ -3292,6 +3292,23 @@ mod tests {
         }
     }
 
+    /// Says yes to each step that waits for the person until the job ends.
+    #[cfg(windows)]
+    fn yes_until_the_end(s: &Shared) {
+        let until = Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            // the lock only for the look: the job takes it too
+            let mut g = s.working.lock().unwrap();
+            let Some(w) = g.as_mut() else { return };
+            if let Some(id) = w.pending.clone() {
+                crate::working::answer(w, &id, true).unwrap();
+            }
+            drop(g);
+            assert!(Instant::now() < until, "the job did not end");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     fn wait_for(got: &Got, kind: &str) {
         let until = Instant::now() + std::time::Duration::from_secs(60);
         while !kinds(got).iter().any(|k| k == kind) {
@@ -3345,6 +3362,9 @@ mod tests {
         ]);
         let (on, got) = channel();
         go(s, port, Ask::Task("Add fn a to linia".into()), Some(on)).unwrap();
+        // no sandbox on Windows: each command asks first, and the person says yes
+        #[cfg(windows)]
+        yes_until_the_end(s);
         wait_end(s);
         let k = kinds(&got);
         for want in [

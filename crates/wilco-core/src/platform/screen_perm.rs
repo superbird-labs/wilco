@@ -39,6 +39,25 @@ pub fn ready(p: &dyn Probe, asked_before: bool) -> Ready {
     Ready::Waiting(WAITING)
 }
 
+/// Waits up to `within` for `shown()` to say no: Wilco's windows gone and another app in front.
+pub fn gone_within(shown: impl Fn() -> bool, within: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + within;
+    loop {
+        if !shown() {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// The line when another app holds the stop `keys`: no job on the screen starts without them.
+pub fn stop_taken(keys: &str) -> String {
+    format!("{keys} stops a job on your screen, and another app holds it. Free it, then try again.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +107,32 @@ mod tests {
         let p = P(false, false, Cell::new(0));
         assert!(matches!(ready(&p, true), Ready::Waiting(WAITING)));
         assert_eq!(p.2.get(), 11, "both asked, each once");
+    }
+
+    #[test]
+    fn hidden_only_once_wilco_is_seen_gone_within_the_wait() {
+        use std::time::{Duration, Instant};
+        // gone on the third look
+        let looks = Cell::new(0);
+        let shown = || {
+            looks.set(looks.get() + 1);
+            looks.get() < 3
+        };
+        assert!(gone_within(shown, Duration::from_secs(2)));
+        assert_eq!(looks.get(), 3);
+        // never gone: no, and no longer than the wait
+        let t = Instant::now();
+        assert!(!gone_within(|| true, Duration::from_millis(200)));
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_stop_key_taken_says_so() {
+        // neither macOS nor Windows says which app holds a key
+        assert_eq!(
+            stop_taken("Control+Alt+Escape"),
+            "Control+Alt+Escape stops a job on your screen, and another app holds it. Free it, then try again."
+        );
     }
 
     #[test]

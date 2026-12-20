@@ -155,8 +155,6 @@ pub fn set_open(open: bool) {
 
 /// The panel steps aside (`away`) for a look or an action on the person's own screen, and comes
 /// back after, as `panel.rs` does; `fade` is the desktop's own fade-out time.
-// shortcut: nothing steps the panel aside off Linux until Your screen comes here (Tasks 16, 17)
-#[allow(dead_code)]
 pub fn aside(app: &tauri::AppHandle, away: bool, fade: std::time::Duration) -> Result<(), String> {
     ASIDE.store(away, SeqCst);
     let Some(w) = app.get_webview_window("panel") else {
@@ -177,7 +175,6 @@ pub fn aside(app: &tauri::AppHandle, away: bool, fade: std::time::Duration) -> R
     Ok(())
 }
 
-#[allow(dead_code)]
 pub const NOT_ASIDE: &str =
     "Wilco's panel did not step aside, so Wilco did nothing: keys or clicks could reach it.";
 
