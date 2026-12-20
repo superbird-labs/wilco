@@ -1480,6 +1480,32 @@ test('scrolled up to read, new words never pull you down; Newest goes back', asy
   assert.ok(!(await page.locator('#newest').isVisible()));
 });
 
+test('a scroll up is kept even when new words land before its scroll event', async () => {
+  const long = words(...Array.from({ length: 30 }, () => 'Line of words. '));
+  const page = await open({ ...READY, pieces: [...long, { kind: 'Done' }] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.fill('#q', 'First');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  await page.fill('#q', 'Second');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => document.querySelector('.past').textContent.length > 30);
+  await page.waitForSelector('.card[data-state="answered"]');
+  await page.waitForFunction(() => document.querySelector('.sheet').scrollHeight > document.querySelector('.sheet').clientHeight + 100);
+  // the person scrolls up, and words land in the same frame: the scroll event comes after them
+  const top = await page.evaluate(async () => {
+    const sheet = document.querySelector('.sheet');
+    sheet.scrollTop = 0;
+    document.querySelector('.answer').append(' More words.');
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return sheet.scrollTop;
+  });
+  assert.equal(top, 0, 'the new words did not pull the reader down');
+  assert.ok(await page.locator('#newest').isVisible());
+  await page.click('#newest');
+  assert.ok(await atBottom(page));
+});
+
 test('a picture stays in the conversation above the next question, and New clears it all', async () => {
   const page = await open({ ...READY, pieces: [...words('A lighthouse.'), { kind: 'Done' }] });
   await page.waitForSelector('.foot .state:text("Ready")');

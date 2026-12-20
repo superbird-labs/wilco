@@ -759,9 +759,11 @@ fn dns_goes_to_the_forward_address() {
         return;
     }
     let t = online();
-    assert_eq!(ok(&t, "cat /etc/resolv.conf"), "nameserver 198.18.0.53\n");
+    let resolv = wilco_core::workshop::net::resolv_conf();
+    assert_eq!(ok(&t, "cat /etc/resolv.conf"), resolv);
     // reached through the default route, not refused
-    ok(&t, "ip -4 route get 198.18.0.53");
+    let ns = resolv.trim_start_matches("nameserver ").trim();
+    ok(&t, &format!("ip -4 route get {ns}"));
 }
 
 #[test]

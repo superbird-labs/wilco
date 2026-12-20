@@ -489,6 +489,7 @@ function archive() {
   resetActs();
   drawing.clear();
   stick = true;
+  placed = sheet.scrollTop;
 }
 
 function resetActs() {
@@ -568,19 +569,25 @@ let lastWords = false;       // the newest ask was answered in words (a failed o
 let lastAsk = null;          // [question, spoken] of the newest ask, for Again
 let stick = true;            // follow the newest words, unless the person scrolled up to read
 let anchor = 'end';          // an answer is followed as it is written; a picture or a recording's words from their start
+let placed = 0;              // where the sheet was last seen at rest: by follow or by its scroll event
 const behind = () => card.toggleAttribute('data-behind', !stick && sheet.scrollHeight > sheet.clientHeight + 24);
+const near = () => sheet.scrollHeight - sheet.scrollTop - sheet.clientHeight < 24;
 function follow() {
+  // the person scrolled up and new words landed before its scroll event: they read where they went
+  if (stick && sheet.scrollTop < placed - 1) stick = near();
   if (stick) sheet.scrollTop = anchor === 'start' ? turn.offsetTop - 24 : sheet.scrollHeight;
+  placed = sheet.scrollTop;
   behind();
 }
 sheet.addEventListener('scroll', () => {
-  stick = sheet.scrollHeight - sheet.scrollTop - sheet.clientHeight < 24;
+  stick = near();
+  placed = sheet.scrollTop;
   behind();
 });
 // a step's ticking clock is not new words: it never moves the sheet
 new MutationObserver(ms => { if (ms.some(m => m.target.nodeName !== 'TIME')) follow(); }).observe(sheet, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['src', 'hidden'] });
 // a card that asks is always seen: the sheet goes to it, however far up the person was reading
-function toNewest() { stick = true; follow(); }
+function toNewest() { stick = true; placed = sheet.scrollTop; follow(); }
 $('#newest').addEventListener('click', toNewest);
 
 /* asking: a spoken question is answered aloud too, a typed one only in words */

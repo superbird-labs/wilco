@@ -1068,7 +1068,7 @@ mod tests {
         assert!(root.join(".wilco/home").is_dir());
         assert_eq!(
             fs::read_to_string(sb.data.join("resolv.conf")).unwrap(),
-            "nameserver 198.18.0.53\n"
+            crate::workshop::net::resolv_conf()
         );
         // a real repo gets /.wilco/ excluded, once
         fs::remove_dir_all(root.join(".git")).unwrap();
