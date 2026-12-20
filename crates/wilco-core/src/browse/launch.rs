@@ -370,11 +370,10 @@ fn launch_as(
             last => format!("{said} Its last lines:\n{}", last.join("\n")),
         }
     };
-    // the folder's real path: `sweep` finds leftovers by it (a Mac's /var is /private/var)
-    #[cfg(unix)]
-    let runtime = &runtime
-        .canonicalize()
-        .unwrap_or_else(|_| runtime.to_path_buf());
+    // the folder's real path: `sweep` finds leftovers by it (a Mac's /var is /private/var,
+    // Windows' temp folder may be named in 8.3 short form, C:\Users\RUNNER~1)
+    let runtime =
+        &crate::platform::fs::canonical(runtime).unwrap_or_else(|_| runtime.to_path_buf());
     let fresh = reuse.is_none();
     let profile = reuse.unwrap_or_else(|| runtime.join(format!("browse-{}", random_name())));
     // a reused profile's folders are there already
@@ -705,7 +704,7 @@ fn end_naming(profile: &Path) {
 /// at start, before any browser of this Wilco is open.
 pub fn sweep(runtime: &Path) {
     // browsers were given the folder's real path
-    let Ok(runtime) = runtime.canonicalize() else {
+    let Ok(runtime) = crate::platform::fs::canonical(runtime) else {
         return;
     };
     for e in std::fs::read_dir(&runtime).into_iter().flatten().flatten() {
@@ -864,7 +863,8 @@ mod tests {
         let b = launch(stand_in(&[]), &runtime, "127.0.0.1:9".parse().unwrap()).unwrap();
         assert_eq!(b.version, "Fake/1");
         assert!(
-            b.profile.starts_with(runtime.canonicalize().unwrap()),
+            b.profile
+                .starts_with(crate::platform::fs::canonical(&runtime).unwrap()),
             "{:?}",
             b.profile
         );
