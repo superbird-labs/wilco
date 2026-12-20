@@ -27,6 +27,7 @@ fn keep_in(root: &Path, sheet: &Sheet, files: &[(&str, &[u8])]) -> Option<String
     }
 }
 
+#[cfg(target_os = "linux")]
 /// A Workshop job's sheet, with the diff of each edit step and files copied by
 /// path (the command log, which can be gigabytes).
 pub(crate) fn keep_shop(
@@ -47,6 +48,7 @@ pub(crate) fn keep_shop(
     Some(id)
 }
 
+#[cfg(target_os = "linux")]
 /// Changes a Workshop sheet's record (Go on, Keep, Undo, Redo, Commit); its files stay.
 pub(crate) fn update_shop(root: &Path, id: &str, f: impl FnOnce(&mut Sheet)) {
     let mut sheet = match sheets::read(root, id) {

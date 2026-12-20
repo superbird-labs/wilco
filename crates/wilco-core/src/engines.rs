@@ -121,7 +121,6 @@ fn unpack(archive: &Path, dest: &Path) -> io::Result<()> {
 /// Unpacks a zip into `dest`, keeping each file's run permission; entries
 /// that would land outside `dest` are skipped.
 fn unzip(archive: &Path, dest: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let mut z = zip::ZipArchive::new(std::fs::File::open(archive)?)?;
     for i in 0..z.len() {
         let mut f = z.by_index(i)?;
@@ -137,9 +136,7 @@ fn unzip(archive: &Path, dest: &Path) -> io::Result<()> {
             std::fs::create_dir_all(parent)?;
         }
         io::copy(&mut f, &mut std::fs::File::create(&out)?)?;
-        if let Some(mode) = f.unix_mode() {
-            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode & 0o755))?;
-        }
+        crate::platform::fs::set_runnable(&out, f.unix_mode())?;
     }
     Ok(())
 }
@@ -337,6 +334,7 @@ pub fn ensure_llama(m: &Machine, on_progress: &mut dyn FnMut(u64, u64)) -> Resul
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_zip_unpacks_runnable_and_never_outside_its_folder() {
         use std::io::Write;

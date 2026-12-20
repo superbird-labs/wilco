@@ -2,11 +2,13 @@
 pub mod anthropic;
 pub mod apps;
 pub mod ask;
+#[cfg(target_os = "linux")]
 pub mod browse;
 pub mod calls;
 pub mod card;
 pub mod catalog;
 pub mod classify;
+#[cfg(target_os = "linux")]
 pub mod computer;
 pub mod config;
 pub mod docs;
@@ -28,11 +30,14 @@ pub mod live;
 pub mod machine;
 pub mod models;
 pub mod modelscope;
+// the fence Browse and the workshop connect through
+#[cfg(target_os = "linux")]
 pub mod net;
 pub mod nudge;
 pub mod passages;
 pub mod plan;
 pub mod platform;
+#[cfg(target_os = "linux")]
 pub mod pointer;
 pub mod prune;
 pub mod realtime;
@@ -40,6 +45,7 @@ pub mod repair;
 pub mod roles;
 pub mod router;
 pub mod scanner;
+#[cfg(target_os = "linux")]
 pub mod screen;
 pub mod sheets;
 pub mod speak;
@@ -49,4 +55,5 @@ pub mod talk;
 pub mod toolcheck;
 pub mod voices;
 pub mod work;
+// the workshop runs on Linux; its records are read everywhere (see workshop/mod.rs)
 pub mod workshop;

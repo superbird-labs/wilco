@@ -6,9 +6,12 @@
 //! It runs in a PipeWire process of its own, not as a module of the sound
 //! server: there, under load, it got the whole server killed for using too
 //! much realtime time. Here it can only take itself down, and it dies with us.
+#[cfg(target_os = "linux")]
 use std::process::Command;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 pub struct Echo {
     _process: Running,
     /// Its config, private to us and gone with it.
@@ -19,6 +22,7 @@ pub struct Echo {
     pub sink: String,
 }
 
+#[cfg(target_os = "linux")]
 fn pactl(args: &[&str]) -> Result<String, String> {
     let out = Command::new("pactl")
         .args(args)
@@ -32,6 +36,7 @@ fn pactl(args: &[&str]) -> Result<String, String> {
 
 /// The canceller's PipeWire config: it records from `mic` and plays into
 /// `speaker` only, never falling back to another device if they go.
+#[cfg(target_os = "linux")]
 fn conf(name: &str, mic: &str, speaker: &str) -> String {
     let q = |s: &str| serde_json::to_string(s).unwrap();
     format!(
@@ -63,6 +68,7 @@ context.modules = [
 /// The microphone and speakers a canceller joins: `mic` and `speaker`, or the
 /// default ones when None. A named microphone with no named speakers is refused:
 /// a check's virtual microphone must never be paired with the real speakers.
+#[cfg(target_os = "linux")]
 pub fn devices(mic: Option<&str>, speaker: Option<&str>) -> Result<(String, String), String> {
     if mic.is_some() && speaker.is_none() {
         return Err("A microphone was named, but no speakers.".into());
@@ -80,6 +86,7 @@ pub fn devices(mic: Option<&str>, speaker: Option<&str>) -> Result<(String, Stri
 
 /// `text` in a new file of its own in `dir`, readable by us alone and removed
 /// when dropped: a PipeWire config can run programs, so none can be slipped in.
+#[cfg(target_os = "linux")]
 fn conf_file(dir: &std::path::Path, text: &str) -> Result<tempfile::NamedTempFile, String> {
     use std::io::Write;
     let mut f = tempfile::Builder::new()
@@ -93,11 +100,13 @@ fn conf_file(dir: &std::path::Path, text: &str) -> Result<tempfile::NamedTempFil
 
 /// A program that runs until this is dropped, then is killed and reaped: never
 /// signalled by a number that may by then be another process's.
+#[cfg(target_os = "linux")]
 struct Running {
     stop: Option<std::sync::mpsc::Sender<()>>,
     waiter: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(target_os = "linux")]
 impl Running {
     fn start(mut cmd: Command) -> Result<Running, String> {
         let (ready, started) = std::sync::mpsc::channel();
@@ -132,6 +141,7 @@ impl Running {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Running {
     fn drop(&mut self) {
         drop(self.stop.take());
@@ -141,6 +151,7 @@ impl Drop for Running {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Echo {
     /// Starts the canceller between `mic` and `speaker`.
     pub fn load(mic: &str, speaker: &str) -> Result<Echo, String> {
@@ -174,8 +185,14 @@ impl Echo {
     }
 }
 
+#[cfg(target_os = "linux")]
+type Canceller = Echo;
+/// No echo canceller here yet: a spoken conversation needs headphones.
+#[cfg(not(target_os = "linux"))]
+type Canceller = ();
+
 /// The echo canceller of the spoken conversation going on, if one is.
-pub struct Conversation<E = Echo> {
+pub struct Conversation<E = Canceller> {
     echo: Option<(String, String, E)>,
 }
 
@@ -220,6 +237,7 @@ impl<E> Conversation<E> {
 }
 
 /// The default speakers are headphones: the microphone cannot hear the voice.
+#[cfg(target_os = "linux")]
 pub fn headphones() -> bool {
     let Ok(sink) = pactl(&["get-default-sink"]) else {
         return false;
@@ -230,6 +248,13 @@ pub fn headphones() -> bool {
     on_headphones(&json, &sink)
 }
 
+/// Not known here yet, so never assumed.
+#[cfg(not(target_os = "linux"))]
+pub fn headphones() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
 fn on_headphones(json: &str, sink: &str) -> bool {
     let Ok(serde_json::Value::Array(sinks)) = serde_json::from_str(json) else {
         return false;
@@ -247,6 +272,7 @@ fn on_headphones(json: &str, sink: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn headphones_are_known_by_their_port_or_their_form() {
         let json = r#"[
@@ -261,6 +287,7 @@ mod tests {
         assert!(!on_headphones("not json", "usb"));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_canceller_hears_and_plays_only_the_devices_it_is_given() {
         let c = conf(
@@ -274,11 +301,13 @@ mod tests {
         assert!(c.contains(r#"node.name = "wilco_echo_7_speaker""#));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_named_microphone_never_meets_the_real_speakers() {
         assert!(devices(Some("wilco_check_1_mic"), None).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn its_settings_are_ours_alone_and_go_with_it() {
         use std::os::unix::fs::PermissionsExt;
@@ -297,6 +326,7 @@ mod tests {
         assert!(!gone.exists());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn stopping_it_kills_its_own_process_and_no_other() {
         let r = Running::start({

@@ -909,6 +909,7 @@ mod tests {
         AtomicBool::new(false)
     }
 
+    #[cfg(unix)]
     #[test]
     fn add_file_never_overwrites_and_never_moves() {
         let d = tempfile::tempdir().unwrap();

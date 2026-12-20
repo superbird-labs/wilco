@@ -164,9 +164,7 @@ pub static CALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 #[tauri::command]
 pub fn call_state(who: Option<String>, muted: bool) {
     CALL.store(who.is_some(), std::sync::atomic::Ordering::SeqCst);
-    let Some(p) =
-        std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join("wilco.call"))
-    else {
+    let Some(p) = wilco_core::platform::fs::runtime_dir().map(|d| d.join("wilco.call")) else {
         return;
     };
     match who {

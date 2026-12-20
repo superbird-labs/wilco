@@ -832,6 +832,7 @@ mod tests {
         assert_eq!(rd(&p, &l).err().as_deref(), Some(TOO_BIG));
     }
 
+    #[cfg(unix)]
     #[test]
     fn not_ordinary_files_fail_plainly_and_fast() {
         let t = Instant::now();

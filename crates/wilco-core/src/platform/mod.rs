@@ -2,6 +2,9 @@
 
 use serde::Serialize;
 
+pub mod fs;
+pub mod process;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Os {

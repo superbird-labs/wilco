@@ -108,28 +108,7 @@ pub fn free_port() -> u16 {
         .unwrap_or(0)
 }
 
-/// Starts `cmd` so that it dies with us, even if we are killed without a chance
-/// to clean up. PDEATHSIG follows the thread that spawns it: call this from a
-/// long-lived thread.
-pub fn spawn_tied(cmd: &mut Command) -> std::io::Result<Child> {
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-    // "Text file busy": another process forked while the file was still open for
-    // writing (seen when tests write a script and run it at once). It passes.
-    for _ in 0..20 {
-        match cmd.spawn() {
-            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
-                std::thread::sleep(Duration::from_millis(25))
-            }
-            r => return r,
-        }
-    }
-    cmd.spawn()
-}
+pub use crate::platform::process::spawn_tied;
 
 pub struct Engine {
     child: Child,
@@ -223,9 +202,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        crate::platform::process::kill_group(&mut self.child);
     }
 }
 
@@ -437,6 +414,7 @@ mod tests {
         assert!(a.key.starts_with("wilco-") && a.key != b.key);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn dropping_the_engine_stops_the_process() {
         let d = tempfile::tempdir().unwrap();
@@ -453,6 +431,7 @@ mod tests {
         assert!(!Path::new(&format!("/proc/{pid}")).exists());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn dropping_the_engine_stops_the_instances_it_started_too() {
         // the router starts an instance of its own per model, also to measure its memory

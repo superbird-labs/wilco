@@ -4,25 +4,8 @@
 //! the model is never asked.
 use super::page::Control;
 use super::sites::{host_of, Sites};
-use serde::{Deserialize, Serialize};
 
-/// The person's switch. Only the person sets it; nothing the model or a page says reaches it.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    #[default]
-    Everything,
-    Risky,
-}
-
-impl Mode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Everything => "Ask for everything",
-            Mode::Risky => "Ask for risky",
-        }
-    }
-}
+pub use crate::config::BrowseMode as Mode;
 
 /// Folded for matching: compatibility-decomposed (so fullwidth letters are letters), marks and
 /// invisible format characters dropped, lowercase. NFKD rather than NFD, so a page cannot slip a

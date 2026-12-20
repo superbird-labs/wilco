@@ -49,7 +49,7 @@ pub struct Config {
     pub pictures_dir: Option<PathBuf>,
     /// Browse's switch: Ask for everything until the person picks Ask for risky.
     #[serde(default)]
-    pub browse_mode: crate::browse::risk::Mode,
+    pub browse_mode: BrowseMode,
     /// The person's name, face and line per exact model id.
     #[serde(default)]
     pub looks: BTreeMap<String, Look>,
@@ -203,16 +203,34 @@ pub fn set_engine_at(path: &Path, sleep_minutes: u32, models_at_once: u8) -> Res
     })
 }
 
+/// Browse's switch. Only the person sets it; nothing the model or a page says reaches it.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowseMode {
+    #[default]
+    Everything,
+    Risky,
+}
+
+impl BrowseMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            BrowseMode::Everything => "Ask for everything",
+            BrowseMode::Risky => "Ask for risky",
+        }
+    }
+}
+
 pub fn set_engine(sleep_minutes: u32, models_at_once: u8) -> Result<(), String> {
     set_engine_at(&config_path(), sleep_minutes, models_at_once)
 }
 
 /// Browse's switch, from now on.
-pub fn set_browse_mode_at(path: &Path, mode: crate::browse::risk::Mode) -> Result<(), String> {
+pub fn set_browse_mode_at(path: &Path, mode: BrowseMode) -> Result<(), String> {
     update_at(path, |c| c.browse_mode = mode)
 }
 
-pub fn set_browse_mode(mode: crate::browse::risk::Mode) -> Result<(), String> {
+pub fn set_browse_mode(mode: BrowseMode) -> Result<(), String> {
     set_browse_mode_at(&config_path(), mode)
 }
 
@@ -452,7 +470,7 @@ mod tests {
 
     #[test]
     fn old_configs_load_without_browse_mode() {
-        use crate::browse::risk::Mode;
+        use super::BrowseMode as Mode;
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("config.json");
         std::fs::write(&p, r#"{"key": "fox-old"}"#).unwrap();

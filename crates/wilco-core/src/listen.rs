@@ -80,12 +80,9 @@ pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new() -> Result<Scratch, String> {
-        use std::os::unix::fs::DirBuilderExt;
         let name = crate::gateway::new_key().replacen("wilco-", "wilco-listen-", 1);
         let p = std::env::temp_dir().join(name);
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&p)
+        crate::platform::fs::private_dir(&p)
             .map_err(|e| format!("Could not make a folder for the pieces: {e}"))?;
         Ok(Scratch(p))
     }
@@ -348,7 +345,7 @@ impl Mic {
     /// Ends the recording; the folder (and the file in it) goes when the Scratch is dropped.
     pub fn finish(mut self) -> Result<(Scratch, PathBuf), String> {
         // INT, as Ctrl-C would: pw-record then finishes the file properly
-        unsafe { libc::kill(self.child.id() as i32, libc::SIGINT) };
+        crate::platform::process::interrupt(&self.child);
         // a recorder stuck on PipeWire may never answer INT: it gets three seconds
         let until = std::time::Instant::now() + Duration::from_secs(3);
         while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < until {
@@ -464,6 +461,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         assert!(p.iter().all(|(a, b)| b - a <= 30.0));
     }
 
+    #[cfg(unix)]
     #[test]
     fn scratch_is_private_and_goes_away() {
         use std::os::unix::fs::PermissionsExt;

@@ -38,7 +38,7 @@ jobs:
           - os: ubuntu-24.04-arm
             experimental: false
           - os: macos-14
-            experimental: true
+            experimental: false
           - os: windows-latest
             experimental: true
     steps:

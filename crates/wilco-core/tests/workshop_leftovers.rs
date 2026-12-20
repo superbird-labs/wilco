@@ -1,5 +1,6 @@
 //! Its own test binary: kill_leftover_scopes kills every workshop scope of
 //! this user, so it must not run beside the other sandbox tests.
+#![cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 

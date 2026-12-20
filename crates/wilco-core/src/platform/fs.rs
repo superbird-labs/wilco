@@ -1,0 +1,175 @@
+//! The few file and system calls that differ per OS.
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Where Wilco keeps its sockets, pid and state files while it runs. Linux: a non-empty
+/// `$XDG_RUNTIME_DIR`. Elsewhere: `<cache>/wilco/run`, made private.
+pub fn runtime_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        runtime_dir_of(std::env::var_os("XDG_RUNTIME_DIR"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let d = dirs::cache_dir()?.join("wilco").join("run");
+        std::fs::create_dir_all(&d).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).ok()?;
+        }
+        Some(d)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn runtime_dir_of(xdg: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    xdg.filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+/// Makes folder `p` that only this user can open (0700 on unix).
+pub fn private_dir(p: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(p)
+    }
+    #[cfg(windows)]
+    {
+        std::fs::create_dir(p)
+    }
+}
+
+/// Gives an unpacked file its run permission: the archive's mode (or 0755 without one),
+/// never more than 0755. Nothing on Windows.
+pub fn set_runnable(p: &Path, zip_mode: Option<u32>) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = zip_mode.unwrap_or(0o755) & 0o755;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
+    }
+    #[cfg(windows)]
+    {
+        let _ = (p, zip_mode);
+        Ok(())
+    }
+}
+
+/// A moment on the person's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub min: u32,
+    pub sec: u32,
+}
+
+/// Second `secs` since 1970 on the person's clock.
+#[cfg(unix)]
+pub fn local_time(secs: i64) -> LocalTime {
+    let t = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    LocalTime {
+        year: tm.tm_year + 1900,
+        month: (tm.tm_mon + 1) as u32,
+        day: tm.tm_mday as u32,
+        hour: tm.tm_hour as u32,
+        min: tm.tm_min as u32,
+        sec: tm.tm_sec as u32,
+    }
+}
+
+/// Free bytes on the disk that holds `p`, for this user.
+#[cfg(unix)]
+pub fn free_space(p: &Path) -> io::Result<u64> {
+    let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes().to_vec())?;
+    let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut v) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((v.f_bavail as u64).saturating_mul(v.f_frsize as u64))
+}
+
+/// Opens `p` (a file, a folder or a link) in the person's own app for it, without waiting;
+/// the opener is reaped when it closes.
+pub fn open_path(p: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    let opener = "xdg-open";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    std::process::Command::new(opener)
+        .arg(p)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|mut c| drop(std::thread::spawn(move || c.wait())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_dir_is_only_ours() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("mine");
+        private_dir(&p).unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runnable_keeps_only_the_run_bits_we_allow() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        for zip_mode in [Some(0o4777), None] {
+            let p = t.path().join("f");
+            std::fs::write(&p, "x").unwrap();
+            set_runnable(&p, zip_mode).unwrap();
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o755, "{zip_mode:?}");
+        }
+    }
+
+    #[test]
+    fn local_time_of_a_known_second() {
+        extern "C" {
+            fn tzset();
+        }
+        std::env::set_var("TZ", "UTC");
+        unsafe { tzset() };
+        assert_eq!(
+            local_time(1_766_188_800),
+            LocalTime {
+                year: 2025,
+                month: 12,
+                day: 20,
+                hour: 0,
+                min: 0,
+                sec: 0
+            }
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn runtime_dir_is_xdg_runtime_dir_on_linux() {
+        // the variable itself is not set here: other tests read it at the same time
+        assert_eq!(runtime_dir_of(Some("/r".into())), Some(PathBuf::from("/r")));
+        assert_eq!(runtime_dir_of(Some("".into())), None);
+        assert_eq!(runtime_dir_of(None), None);
+    }
+
+    #[test]
+    fn free_space_of_a_temp_dir_is_more_than_nothing() {
+        assert!(free_space(&std::env::temp_dir()).unwrap() > 0);
+    }
+}

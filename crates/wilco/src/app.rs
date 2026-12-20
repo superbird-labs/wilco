@@ -44,14 +44,21 @@ impl Shared {
             answering: Mutex::new(None),
             working: Mutex::new(None),
             attached: Mutex::new(vec![]),
+            #[cfg(target_os = "linux")]
             desk: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             yours: Default::default(),
+            #[cfg(target_os = "linux")]
             screen: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             stop_key: Mutex::new(None),
             kept: Mutex::new(None),
             checking: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             shop: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             browse: Default::default(),
+            #[cfg(target_os = "linux")]
             signing: Mutex::new(None),
         }
     }
@@ -96,22 +103,29 @@ pub(crate) struct Shared {
     /// The documents and pages the conversation holds.
     pub(crate) attached: Mutex<Vec<crate::working::Held>>,
     /// The private desk Use this computer works on, while it runs.
+    #[cfg(target_os = "linux")]
     pub(crate) desk: Mutex<Option<crate::working::DeskHeld>>,
     /// The tray's choice: Use this computer works on the person's own screen.
+    #[cfg(target_os = "linux")]
     pub(crate) yours: std::sync::atomic::AtomicBool,
     /// The person's own screen, while a job works on it (for the tray's picture).
+    #[cfg(target_os = "linux")]
     pub(crate) screen: Mutex<Option<Arc<wilco_core::computer::Desk>>>,
     /// Super+Esc bound to `wilco stop` while a job works on the person's own screen.
+    #[cfg(target_os = "linux")]
     pub(crate) stop_key: Mutex<Option<wilco_core::screen::Bound>>,
     /// The job that stopped at a limit, for the trail's Go on; any other job lets it go.
     pub(crate) kept: Mutex<Option<crate::working::Kept>>,
     /// The stop flag of the dossier's tool check, while it runs.
     pub(crate) checking: Mutex<Option<Arc<AtomicBool>>>,
     /// The project open in the workshop.
+    #[cfg(target_os = "linux")]
     pub(crate) shop: Mutex<Option<crate::workshop::Open>>,
     /// The crew's browser and the person's Browse switch.
+    #[cfg(target_os = "linux")]
     pub(crate) browse: Arc<wilco_core::browse::Slot>,
     /// Signing in to a site by hand on the desk, until Save this login or Cancel.
+    #[cfg(target_os = "linux")]
     pub(crate) signing: Mutex<Option<crate::browse::Signing>>,
 }
 
@@ -457,6 +471,7 @@ pub(crate) fn stop_answer(state: &Shared) {
         a.stop();
     }
     // a keyring unlock dialog waited on is given up
+    #[cfg(target_os = "linux")]
     crate::browse::KEYRING_STOP.store(true, Ordering::SeqCst);
     let desk_or_none = match state.working.lock().unwrap().as_ref() {
         Some(w) => {
@@ -467,12 +482,16 @@ pub(crate) fn stop_answer(state: &Shared) {
     };
     // Stop ends a Browse job and closes the crew's browser with it, or an idle one; the working
     // lock is let go first (the idle closer holds the crew, then working)
+    #[cfg(target_os = "linux")]
     if desk_or_none {
         crate::browse::close_soon(&state.browse);
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = desk_or_none;
     if let Some(c) = state.checking.lock().unwrap().as_ref() {
         c.store(true, Ordering::SeqCst);
     }
+    #[cfg(target_os = "linux")]
     crate::workshop::stop_drafts();
 }
 
@@ -568,7 +587,10 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
         };
         let routes = gateway.routes.clone();
         // outside agents' Browse calls, gated by the panel's cards
-        *gateway.browse.write().unwrap() = Some(crate::outside::hook(app.clone()));
+        #[cfg(target_os = "linux")]
+        {
+            *gateway.browse.write().unwrap() = Some(crate::outside::hook(app.clone()));
+        }
         shared.shelf.set(routes.clone(), &machine, vec![], &cfg);
         std::thread::spawn(move || gateway.serve_on(server));
         let a2 = app.clone();
@@ -631,7 +653,7 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
 }
 
 fn runtime_file(name: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join(name))
+    Some(wilco_core::platform::fs::runtime_dir()?.join(name))
 }
 
 /// A running app and whether it is the old one, by the pid files in `dir`:
@@ -656,7 +678,7 @@ pub(crate) fn running_in(dir: &std::path::Path) -> Option<(i32, bool)> {
 }
 
 pub(crate) fn running() -> Option<(i32, bool)> {
-    running_in(std::path::Path::new(&std::env::var_os("XDG_RUNTIME_DIR")?))
+    running_in(&wilco_core::platform::fs::runtime_dir()?)
 }
 
 /// `wilco quit`: asks the running app to stop, the same way logging out does.
@@ -758,6 +780,7 @@ fn tray_thread(app: AppHandle) {
 pub(crate) fn quit(app: &AppHandle) {
     let shared = app.state::<Shared>();
     // Super+Esc is the person's own again, even with a job still on their screen
+    #[cfg(target_os = "linux")]
     drop(shared.stop_key.lock().unwrap().take());
     // a recording or its writing down ends first, so no recording is left on disk
     drop(shared.recorder.lock().unwrap().take());
@@ -783,11 +806,15 @@ pub(crate) fn quit(app: &AppHandle) {
     if let Some(tx) = shared.drawer.lock().unwrap().take() {
         let _ = tx.send(crate::pictures::Msg::Quit);
     }
+    #[cfg(target_os = "linux")]
     crate::workshop::close(app);
+    #[cfg(target_os = "linux")]
     crate::browse::close(&shared.browse);
     // a sign-in under way keeps nothing
+    #[cfg(target_os = "linux")]
     crate::browse::cancel_login(&shared);
     say_state("off");
+    #[cfg(target_os = "linux")]
     crate::working::say_desk(false);
     if let Some(p) = runtime_file("wilco.pid") {
         let _ = std::fs::remove_file(p);
@@ -819,7 +846,11 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
     }
     let (quit_tx, quit_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // the file pickers: GTK's own on Linux
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A second `wilco` or `wilco toggle` opens or closes this one's panel.
             match crate::cmd::parse(&args) {
@@ -850,6 +881,7 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
                 // Super+Esc during a job on the person's own screen, or `wilco stop`
                 Ok(crate::cmd::Cmd::Stop) => stop_answer(&app.state::<Shared>()),
                 // the wing's menu, `wilco desk stop`: the pages ask again whether it is up
+                #[cfg(target_os = "linux")]
                 Ok(crate::cmd::Cmd::DeskStop)
                     if crate::working::end_desk(&app.state::<Shared>()) =>
                 {
@@ -879,13 +911,20 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             working: Mutex::new(None),
             attached: Mutex::new(vec![]),
             kept: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             desk: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             yours: Default::default(),
+            #[cfg(target_os = "linux")]
             screen: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             stop_key: Mutex::new(None),
             checking: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             shop: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             browse: crate::browse::slot(),
+            #[cfg(target_os = "linux")]
             signing: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
@@ -896,8 +935,11 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             stop,
             crate::working::work,
             crate::working::approve,
+            #[cfg(target_os = "linux")]
             crate::working::start_desk,
+            #[cfg(target_os = "linux")]
             crate::working::screen_choice,
+            #[cfg(target_os = "linux")]
             crate::working::stop_desk,
             crate::working::tool_check,
             selftest_step,
@@ -959,30 +1001,53 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::working::attached_page,
             crate::working::tools_available,
             crate::working::can,
+            #[cfg(target_os = "linux")]
             crate::working::desk_seen,
+            #[cfg(target_os = "linux")]
             crate::working::desk_apps,
+            #[cfg(target_os = "linux")]
             crate::working::open_app,
+            #[cfg(target_os = "linux")]
             crate::working::desk_up,
+            #[cfg(target_os = "linux")]
             crate::browse::browse_view,
+            #[cfg(target_os = "linux")]
             crate::browse::browse_take_over,
+            #[cfg(target_os = "linux")]
             crate::browse::browse_give_back,
+            #[cfg(target_os = "linux")]
             crate::browse::browse_mode,
+            #[cfg(target_os = "linux")]
             crate::browse::browse_dialog,
+            #[cfg(target_os = "linux")]
             crate::browse::browse_held,
+            #[cfg(target_os = "linux")]
             crate::browse::login_add,
+            #[cfg(target_os = "linux")]
             crate::browse::login_save,
+            #[cfg(target_os = "linux")]
             crate::browse::login_cancel,
+            #[cfg(target_os = "linux")]
             crate::browse::logins,
+            #[cfg(target_os = "linux")]
             crate::browse::login_set,
+            #[cfg(target_os = "linux")]
             crate::browse::login_remove,
+            #[cfg(target_os = "linux")]
             crate::browse::browse_pick_login,
+            #[cfg(target_os = "linux")]
             crate::browse::browse_about,
+            #[cfg(target_os = "linux")]
             crate::browse::browser_to_get,
+            #[cfg(target_os = "linux")]
             crate::browse::get_browser,
+            #[cfg(target_os = "linux")]
             crate::browse::stop_get_browser,
             crate::sheets::keep_call_sheet,
             crate::settings::settings,
+            #[cfg(target_os = "linux")]
             crate::settings::set_autostart,
+            #[cfg(target_os = "linux")]
             crate::settings::set_shortcut,
             crate::settings::set_engine,
             crate::settings::pick_pictures_folder,
@@ -992,31 +1057,56 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::settings::quit_app,
             crate::settings::open_link,
             crate::panel::take_talk,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_projects,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_pick_folder,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_open,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_new,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_close,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_view,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_watch,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_tree,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_read,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_diff,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_save,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_mode,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_internet,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_shell,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_shell_break,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_start,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_steer,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_go_on,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_extend,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_keep,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_undo_plan,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_undo,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_redo,
             crate::sheets::workshop_log,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_commit_plan,
+            #[cfg(target_os = "linux")]
             crate::workshop::workshop_commit,
         ])
         .setup(move |app| {
@@ -1037,17 +1127,24 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
                 let _ = std::fs::write(p, std::process::id().to_string());
             }
             // a desk said up by a Wilco that was killed went with it
+            #[cfg(target_os = "linux")]
             crate::working::say_desk(false);
             // and the Super+Esc it bound for a job on the person's screen goes now, before
             // any job can bind it again
+            #[cfg(target_os = "linux")]
             crate::working::clear_stop_key();
+            #[cfg(target_os = "linux")]
             std::thread::spawn(crate::workshop::kill_leftovers);
             // before any browser of this Wilco opens: one the last Wilco left would be swept with it
-            if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
-                wilco_core::browse::launch::sweep(&std::path::Path::new(&rt).join("wilco/desk"));
+            #[cfg(target_os = "linux")]
+            if let Some(rt) = wilco_core::platform::fs::runtime_dir() {
+                wilco_core::browse::launch::sweep(&rt.join("wilco/desk"));
             }
+            #[cfg(target_os = "linux")]
             wilco_core::browse::files::sweep_parts(&wilco_core::browse::files::cache_dir());
+            #[cfg(target_os = "linux")]
             let _ = crate::browse::APP.set(handle.clone());
+            #[cfg(target_os = "linux")]
             crate::browse::idle_closer(handle.clone());
             // logout or `wilco quit` (SIGTERM, SIGHUP) quits like the menu does
             let h = handle.clone();
@@ -1056,8 +1153,13 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
                 let _ = h.run_on_main_thread(move || quit(&h2));
             });
             // on Omarchy the bar widget is the mark; a tray icon would be a second one
-            let widget = crate::desktop::config_root().join("omarchy/plugins/superbirdlabs.wilco");
-            if !widget.exists() {
+            #[cfg(target_os = "linux")]
+            let widget = crate::desktop::config_root()
+                .join("omarchy/plugins/superbirdlabs.wilco")
+                .exists();
+            #[cfg(not(target_os = "linux"))]
+            let widget = false;
+            if !widget {
                 let open_item = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
                 let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
                 TrayIconBuilder::with_id("wilco")
@@ -1200,6 +1302,7 @@ mod tests {
         seen
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_picture_added_comes_from_a_paste_or_a_file() {
         use base64::Engine as _;

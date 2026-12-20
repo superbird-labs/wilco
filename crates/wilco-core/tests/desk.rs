@@ -1,6 +1,7 @@
 //! The unknowns under the tools: page breaks from pdftotext, and on a private
 //! desk the virtual pointer, the virtual keyboard and AT-SPI. The desk tests
 //! are ignored: only tools/check-desk.sh runs them, inside its own headless sway.
+#![cfg(target_os = "linux")]
 use std::process::Command;
 
 use wayland_client::globals::{registry_queue_init, GlobalListContents};

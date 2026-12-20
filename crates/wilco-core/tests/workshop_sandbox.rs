@@ -1,4 +1,5 @@
 //! The real sandbox: bwrap in its own systemd scope, in temp projects only.
+#![cfg(target_os = "linux")]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

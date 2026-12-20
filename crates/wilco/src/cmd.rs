@@ -141,6 +141,7 @@ pub fn parse<S: AsRef<std::ffi::OsStr>>(raw: &[S]) -> Result<Cmd, String> {
         }
         Some("browse") => {
             let rest = args[2..].to_vec();
+            #[cfg(target_os = "linux")]
             crate::browse_cli::call_of(&rest)?;
             Ok(Cmd::Browse(rest))
         }
@@ -182,6 +183,7 @@ mod tests {
             .unwrap_err()
             .contains("what to draw"));
     }
+    #[cfg(target_os = "linux")]
     #[test]
     fn browse_verbs_parse_and_bad_ones_say_how() {
         let line = ["browse", "click", "@12", "--as", "Claude Code"];

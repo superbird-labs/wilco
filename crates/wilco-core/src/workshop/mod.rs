@@ -1,10 +1,20 @@
+// what a job shows and how it ended: on every OS, as a Linux computer's sheets carry them
 pub mod event;
+#[cfg(target_os = "linux")]
 pub mod git;
+#[cfg(target_os = "linux")]
 pub mod ledger;
+#[cfg(target_os = "linux")]
 pub mod net;
+#[cfg(target_os = "linux")]
 pub mod paths;
+#[cfg(target_os = "linux")]
 pub mod risk;
+#[cfg(target_os = "linux")]
 pub mod sandbox;
+#[cfg(target_os = "linux")]
 pub mod shell;
+#[cfg(target_os = "linux")]
 pub mod snapshot;
+#[cfg(target_os = "linux")]
 pub mod tools;

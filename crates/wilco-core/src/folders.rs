@@ -228,6 +228,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn settings_pointing_into_the_old_data_folder_follow_it() {
         let t = tempfile::tempdir().unwrap();

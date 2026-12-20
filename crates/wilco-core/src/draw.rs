@@ -140,17 +140,13 @@ pub fn stage_words(stage: &str) -> Option<&'static str> {
 
 /// Local time as `2026-12-14 15-30-02`, for picture names.
 pub fn now_stamp() -> String {
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let t = crate::platform::fs::local_time(secs);
     format!(
         "{}-{:02}-{:02} {:02}-{:02}-{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
+        t.year, t.month, t.day, t.hour, t.min, t.sec
     )
 }
 

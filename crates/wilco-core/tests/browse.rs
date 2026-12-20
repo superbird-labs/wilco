@@ -1,5 +1,6 @@
 //! Browse against a stand-in browser (always) and the real Chromium (ignored: only
 //! tools/check-browse.sh runs those, on its own headless sway inside bwrap --unshare-net).
+#![cfg(target_os = "linux")]
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;

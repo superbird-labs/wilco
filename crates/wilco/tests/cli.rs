@@ -1,7 +1,12 @@
 //! The command line, run as a real process.
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::{
+    path::Path,
+    process::Child,
+    time::{Duration, Instant},
+};
 
 /// The binary with folders of its own, gone with the returned guard: a test
 /// never reads or moves the real ones, and no window reaches the real desktop.
@@ -29,6 +34,7 @@ fn env_of(c: &Command, key: &str) -> PathBuf {
         .unwrap()
 }
 
+#[cfg(target_os = "linux")]
 /// A stand-in for an old app still running: a process whose program is called `horse`.
 fn old_app(run: &Path) -> Child {
     let bin = run.join("horse");
@@ -47,6 +53,7 @@ fn old_app(run: &Path) -> Child {
     child
 }
 
+#[cfg(target_os = "linux")]
 fn ended(child: &mut Child) -> bool {
     let until = Instant::now() + Duration::from_secs(5);
     while Instant::now() < until {
@@ -99,6 +106,7 @@ fn quit_with_nothing_running_says_so() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn quit_stops_an_old_app_found_by_its_old_pid_file() {
     let (_t, mut c) = wilco();
@@ -111,6 +119,7 @@ fn quit_stops_an_old_app_found_by_its_old_pid_file() {
     assert!(ended(&mut old), "the old app was not stopped");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_old_app_running_keeps_a_second_app_from_starting_and_its_folders_in_place() {
     let (_t, mut c) = wilco();
@@ -138,6 +147,7 @@ fn an_old_app_running_keeps_a_second_app_from_starting_and_its_folders_in_place(
     assert!(data.join("super-power-horse/sheets").exists() && !data.join("wilco").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_first_start_moves_the_old_folders_and_keeps_the_key() {
     let (_t, mut c) = wilco();

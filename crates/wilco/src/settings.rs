@@ -2,6 +2,7 @@
 //! how models sleep and how many are awake, where pictures go, what is kept,
 //! and Quit. Desktop files change only here, when the person asks.
 use crate::app::{Msg, Shared};
+#[cfg(target_os = "linux")]
 use crate::desktop;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,16 +14,26 @@ use wilco_core::{config, sheets};
 #[tauri::command]
 pub fn settings() -> Result<serde_json::Value, String> {
     let cfg = config::load_or_create()?;
+    #[cfg(target_os = "linux")]
     let root = desktop::config_root();
+    // starting with the computer and the shortcuts are Omarchy's files; elsewhere not yet
+    #[cfg(target_os = "linux")]
+    let (autostart, ask, talk) = (
+        desktop::autostart(&root),
+        desktop::shortcut(&root, "ask"),
+        desktop::shortcut(&root, "talk"),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let (autostart, ask, talk) = (false, None::<String>, None::<String>);
     let sessions = sheets::list(&sheets::root()).len();
     let (_, sessions_bytes) = count(&sheets::root(), false);
     let pics = crate::pictures::pictures_dir();
     let (pictures, pictures_bytes) = count(&pics, true);
     let old = crate::pictures::old_pictures_dir();
     Ok(serde_json::json!({
-        "autostart": desktop::autostart(&root),
-        "ask": desktop::shortcut(&root, "ask"),
-        "talk": desktop::shortcut(&root, "talk"),
+        "autostart": autostart,
+        "ask": ask,
+        "talk": talk,
         "sleep_minutes": cfg.sleep_minutes,
         "models_at_once": cfg.models_at_once,
         "pictures_dir": pics,
@@ -59,6 +70,7 @@ fn is_picture(p: &Path) -> bool {
         .is_some_and(|e| ["png", "jpg", "jpeg", "webp"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub fn set_autostart(on: bool) -> Result<(), String> {
     desktop::set_autostart(
@@ -69,6 +81,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     )
 }
 
+#[cfg(target_os = "linux")]
 /// `which` is ask or talk; no keys takes the shortcut away.
 #[tauri::command]
 pub fn set_shortcut(which: String, keys: Option<String>) -> Result<(), String> {
@@ -117,8 +130,20 @@ pub fn set_engine(sleep_minutes: u32, models_at_once: u8, app: AppHandle) -> Res
 /// The folder chooser; the folder picked is where pictures go from now on. None when closed.
 #[tauri::command]
 pub async fn pick_pictures_folder(app: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(target_os = "linux")]
     let (tx, rx) = std::sync::mpsc::channel();
     let start = crate::pictures::pictures_dir();
+    #[cfg(not(target_os = "linux"))]
+    let picked: Option<PathBuf> = {
+        use tauri_plugin_dialog::DialogExt;
+        app.dialog()
+            .file()
+            .set_title("Where pictures go")
+            .set_directory(start.parent().unwrap_or(&start))
+            .blocking_pick_folder()
+            .and_then(|f| f.into_path().ok())
+    };
+    #[cfg(target_os = "linux")]
     app.run_on_main_thread(move || {
         use gtk::prelude::*;
         let d = gtk::FileChooserDialog::with_buttons(
@@ -138,7 +163,9 @@ pub async fn pick_pictures_folder(app: AppHandle) -> Result<Option<String>, Stri
         let _ = tx.send(picked);
     })
     .map_err(|e| e.to_string())?;
-    let Some(dir) = rx.recv().map_err(|e| e.to_string())? else {
+    #[cfg(target_os = "linux")]
+    let picked = rx.recv().map_err(|e| e.to_string())?;
+    let Some(dir) = picked else {
         return Ok(None);
     };
     config::use_pictures_dir(&dir)?;
@@ -235,13 +262,7 @@ pub fn open_link(which: String) -> Result<(), String> {
         "issues" => "https://github.com/superbird-labs/wilco/issues",
         _ => return Err(format!("There is no link called {which}.")),
     };
-    std::process::Command::new("xdg-open")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|mut c| drop(std::thread::spawn(move || c.wait()))) // reaped when it closes
+    wilco_core::platform::fs::open_path(Path::new(url))
         .map_err(|e| format!("Could not open the link: {e}"))
 }
 

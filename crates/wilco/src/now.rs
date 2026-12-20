@@ -33,7 +33,7 @@ pub fn watch_now(on: Channel<Now>, window: tauri::Window) {
 }
 
 fn runtime_file(name: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join(name))
+    Some(wilco_core::platform::fs::runtime_dir()?.join(name))
 }
 
 /// What is missing for each job, for this computer.

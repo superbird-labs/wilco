@@ -1,14 +1,19 @@
 //! `wilco`: every kind of AI on this computer, from the bar or the command line.
 mod app;
+#[cfg(target_os = "linux")]
 mod browse;
+#[cfg(target_os = "linux")]
 mod browse_cli;
 mod cmd;
 mod connect;
+#[cfg(target_os = "linux")]
 mod desktop;
 mod library;
 mod listening;
 mod now;
+#[cfg(target_os = "linux")]
 mod outside;
+#[cfg_attr(not(target_os = "linux"), path = "panel_window.rs")]
 mod panel;
 mod pictures;
 mod settings;
@@ -17,6 +22,7 @@ mod shelf;
 mod speaking;
 mod start;
 mod working;
+#[cfg(target_os = "linux")]
 mod workshop;
 
 use cmd::Cmd;
@@ -219,7 +225,10 @@ fn main() -> ExitCode {
         ) {
             // print-only commands end quietly when the reader goes (`wilco models | head`);
             // serve and the app keep ignoring it, so a client hanging up never kills them
-            unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+            #[cfg(unix)]
+            unsafe {
+                libc::signal(libc::SIGPIPE, libc::SIG_DFL)
+            };
         }
         // only commands that read the settings or the data settle the folders
         if !matches!(
@@ -247,6 +256,7 @@ fn main() -> ExitCode {
                 None => println!("Wilco is not running."),
             },
             // the running app does it; the bar's desk file says whether there is one to stop
+            #[cfg(target_os = "linux")]
             Cmd::DeskStop => match app::running() {
                 None => println!("Wilco is not running."),
                 Some(_) if !working::desk_said_up() => println!("There is no private desk."),
@@ -257,6 +267,14 @@ fn main() -> ExitCode {
                 None => println!("Wilco is not running."),
                 Some(_) => app::run(false),
             },
+            #[cfg(not(target_os = "linux"))]
+            Cmd::DeskStop => println!("There is no private desk."),
+            #[cfg(not(target_os = "linux"))]
+            Cmd::Autostart(_) => {
+                let c = wilco_core::platform::can();
+                return Err(c.start_with_computer.unwrap_or_default().into());
+            }
+            #[cfg(target_os = "linux")]
             Cmd::Autostart(on) => {
                 desktop::set_autostart(
                     &desktop::config_root(),
@@ -287,7 +305,15 @@ fn main() -> ExitCode {
                 );
             }
             Cmd::Serve => serve(config::load_or_create()?)?,
+            #[cfg(target_os = "linux")]
             Cmd::Browse(a) => browse_cli::run(&a)?,
+            #[cfg(not(target_os = "linux"))]
+            Cmd::Browse(_) => {
+                return Err(wilco_core::platform::can()
+                    .browse
+                    .unwrap_or_default()
+                    .into())
+            }
             Cmd::Listen(file) => listen(&file)?,
             Cmd::Speak { text, out } => speak(&text, out.as_deref())?,
             Cmd::Draw(prompt) => match pictures::draw_from_command_line(&prompt) {

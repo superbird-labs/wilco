@@ -40,13 +40,7 @@ pub struct CommandRecord {
     pub tests: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(tag = "state", rename_all = "lowercase")]
-pub enum End {
-    Kept,
-    Undone,
-    Committed { hash: String, message: String },
-}
+pub use super::event::End;
 
 const RUNNERS: [&str; 14] = [
     "cargo test",

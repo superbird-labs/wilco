@@ -55,31 +55,7 @@ pub enum Want {
     Delete,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    Everything,
-    #[default]
-    Risky,
-    Free,
-}
-
-impl Mode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Everything => "Ask for everything",
-            Mode::Risky => "Ask for risky",
-            Mode::Free => "Free in the sandbox",
-        }
-    }
-    pub fn line(self) -> &'static str {
-        match self {
-            Mode::Everything => "Asks before every edit and every command.",
-            Mode::Risky => "Edits and tests run on their own. Asks before deleting many files, installing, rewriting history, or touching .env and git hooks.",
-            Mode::Free => "Runs everything in the sandbox on its own. Asks only for the internet.",
-        }
-    }
-}
+pub use super::event::Mode;
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
