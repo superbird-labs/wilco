@@ -60,11 +60,12 @@ impl Shell {
         mut out: Box<dyn FnMut(ShellOut) + Send>,
     ) -> Result<Shell, String> {
         sandbox::prepare(s)?;
+        let mut r = [0u8; 8];
+        getrandom::fill(&mut r).map_err(|e| e.to_string())?;
+        sandbox::claim(unit)?;
         let argv = sandbox::line(s, unit, &s.root, &[]);
         let env = sandbox::command_env(s, unit);
         let (root, named) = (s.root.clone(), unit.to_string());
-        let mut r = [0u8; 8];
-        getrandom::fill(&mut r).map_err(|e| e.to_string())?;
         let token: String = r.iter().map(|b| format!("{b:02x}")).collect();
         let marker = format!("\x1e{token} ").into_bytes();
         let closing = Arc::new(AtomicBool::new(false));

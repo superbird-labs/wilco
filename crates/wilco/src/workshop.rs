@@ -60,7 +60,8 @@ const DID_KEEP: usize = 200;
 const SHOW_MAX: u64 = 2 << 20;
 const EDIT_MAX: u64 = 8 << 20;
 const TREE_MAX: usize = 5000;
-/// Job commands number their units from 0 in each job; the person's shells from here up.
+/// Job commands number their units from 0, one count for all jobs; the person's shells
+/// from here up.
 const SHELL_UNITS: u32 = 1 << 20;
 static SHELLS: AtomicU32 = AtomicU32::new(0);
 
@@ -1445,7 +1446,6 @@ fn set_up(s: &Shared, engine: &Engine, project: &str, ask: &Ask) -> Result<Ready
         }),
         deadline: Arc::new(Deadline::in_(sandbox::COMMAND_LIMIT)),
         log: Mutex::new(log),
-        next_unit: AtomicU32::new(0),
         held: Mutex::new(None),
         reads: Default::default(),
         isolation: wilco_core::platform::can().sandbox,
@@ -4269,7 +4269,6 @@ mod tests {
             emit: Arc::new(|_| {}),
             deadline: Arc::new(Deadline::in_(std::time::Duration::from_secs(1))),
             log: Mutex::new(fs::File::create(dir.join("commands.log")).unwrap()),
-            next_unit: AtomicU32::new(0),
             held: Mutex::new(None),
             reads: Default::default(),
             isolation: wilco_core::platform::can().sandbox,

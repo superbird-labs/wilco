@@ -811,7 +811,6 @@ fn shop_rig(t: T, real_home: &Path) -> ShopRig {
         emit: Arc::new(move |e| seen.lock().unwrap().push(e)),
         deadline: Arc::new(Deadline::in_(Duration::from_secs(1800))),
         log: Mutex::new(log),
-        next_unit: AtomicU32::new(0),
         held: Mutex::new(None),
         reads: Default::default(),
         isolation: wilco_core::platform::Sandbox::Bwrap,
@@ -1349,4 +1348,56 @@ fn shell_works_with_the_internet_on() {
     );
     s.close();
     assert!(!active(&u));
+}
+
+/// Two commands never share a unit name while one is live: the end of a run kills its unit,
+/// so a second command under the same name is refused before it starts, and the first lives.
+#[test]
+fn ending_one_command_never_kills_another_under_the_same_name() {
+    let t = project(false);
+    let u = unit();
+    let first = {
+        let (sb, u) = (
+            Sandbox {
+                root: t.sb.root.clone(),
+                real_home: t.sb.real_home.clone(),
+                data: t.sb.data.clone(),
+                net: false,
+            },
+            u.clone(),
+        );
+        std::thread::spawn(move || {
+            let mut said = String::new();
+            let r = sandbox::run(
+                &sb,
+                &u,
+                &sb.root,
+                "sleep 3; echo alive",
+                &Deadline::in_(Duration::from_secs(60)),
+                &AtomicBool::new(false),
+                &mut vec![],
+                &mut |s| said.push_str(s),
+            )
+            .unwrap();
+            (r.exit, said)
+        })
+    };
+    std::thread::sleep(Duration::from_millis(1000));
+    let second = sandbox::run(
+        &t.sb,
+        &u,
+        &t.sb.root,
+        "true",
+        &Deadline::in_(Duration::from_secs(60)),
+        &AtomicBool::new(false),
+        &mut vec![],
+        &mut |_| {},
+    );
+    assert!(
+        second.as_ref().is_err_and(|e| e.contains("still running")),
+        "{:?}",
+        second.map(|r| r.exit)
+    );
+    let (exit, said) = first.join().unwrap();
+    assert_eq!((exit, said.trim()), (Some(0), "alive"));
 }

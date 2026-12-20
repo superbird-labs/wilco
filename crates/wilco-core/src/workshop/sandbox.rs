@@ -318,10 +318,26 @@ const JOB_PROCESSES: u32 = 512;
 #[cfg(not(target_os = "linux"))]
 static TEMPS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
 
+/// Every live command's unit name. A run's end kills its unit, so a name is never shared: a
+/// second command under a live name would end the first.
+static CLAIMED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Takes `unit` for a command about to start, before anything is made under its name;
+/// [`ended`] frees it. Err: a live command has it, and nothing was touched.
+pub(crate) fn claim(unit: &str) -> Result<(), String> {
+    let mut live = CLAIMED.lock().unwrap();
+    if live.iter().any(|u| u == unit) {
+        return Err(format!("Another command is still running as {unit}."));
+    }
+    live.push(unit.to_string());
+    Ok(())
+}
+
 /// `unit` has ended and its process was reaped. On macOS what is left of its group goes, the
 /// group is forgotten before its number can be reused, and its temp folder is removed. On
 /// Windows its job ends, and with it whatever it still ran.
 pub(crate) fn ended(unit: &str) {
+    CLAIMED.lock().unwrap().retain(|u| u != unit);
     #[cfg(windows)]
     JOBS.lock().unwrap().retain(|(u, _)| u != unit);
     #[cfg(target_os = "macos")]
@@ -995,6 +1011,7 @@ pub fn run(
     // would leave the command unable to find where it is, and it aborts as it starts
     #[cfg(target_os = "macos")]
     let cwd = &crate::platform::fs::canonical(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    claim(unit)?;
     let argv = command_line(s, unit, cwd, command);
     let start = Instant::now();
     let mut cmd = Command::new(&argv[0]);
@@ -1698,6 +1715,17 @@ mod tests {
         assert_eq!(a[i - 1], "--ro-bind");
         assert_eq!(a[i + 1], bin);
         assert!(!a.contains(&"RUSTUP_HOME".to_string()));
+    }
+
+    /// Every OS: a name a live command has is refused to a second until the first ends.
+    #[test]
+    fn a_live_unit_name_is_never_given_to_a_second_command() {
+        let u = "wilco-shop-claim-test-0";
+        claim(u).unwrap();
+        assert!(claim(u).is_err_and(|e| e.contains("still running")));
+        ended(u);
+        claim(u).unwrap();
+        ended(u);
     }
 
     fn sandbox_at(t: &Path, root: PathBuf) -> Sandbox {

@@ -33,7 +33,6 @@ pub struct Shop {
     pub emit: Arc<dyn Fn(Event) + Send + Sync>,
     pub deadline: Arc<Deadline>,
     pub log: Mutex<File>,
-    pub next_unit: AtomicU32,
     /// (tool, args, net) the last ask decided.
     pub held: Mutex<Option<(String, Value, bool)>>,
     /// The files this job read or wrote, as they were then: an edit needs the file as read.
@@ -656,7 +655,10 @@ impl FileTool {
         }
         let secs = args["timeout"].as_u64().unwrap_or(600).clamp(1, 600);
         self.shop.deadline.restart(Duration::from_secs(secs));
-        let n = self.shop.next_unit.fetch_add(1, Ordering::SeqCst);
+        // one count for every job in this Wilco: a stopped job's command still ending never
+        // shares its name with the next job's first
+        static NEXT_UNIT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT_UNIT.fetch_add(1, Ordering::SeqCst);
         let unit = sandbox::unit(&self.p().id, n);
         let emit = &self.shop.emit;
         emit(Event::CmdStart {
@@ -1561,7 +1563,6 @@ mod tests {
             emit: Arc::new(move |e| seen.lock().unwrap().push(e)),
             deadline: Arc::new(Deadline::in_(Duration::from_secs(1800))),
             log: Mutex::new(File::create(t.path().join("log")).unwrap()),
-            next_unit: AtomicU32::new(0),
             held: Mutex::new(None),
             reads: Default::default(),
             isolation: crate::platform::Sandbox::Bwrap,
