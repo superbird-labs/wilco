@@ -213,19 +213,18 @@ fn real_nameservers(resolv: &str) -> Vec<String> {
         .collect()
 }
 
-/// How pasta is given the host's resolver, and so what the job asks: always the forward address,
-/// which the job's routes allow. pasta's host side makes the hop to the real resolver (a router on
-/// the LAN too: the job never has a route there).
+/// How pasta is given the host's resolver. The job only ever asks the forward address, which its
+/// routes allow; pasta's host side makes the hop to the real resolver (a router on the LAN too).
 #[derive(Debug, PartialEq)]
 enum JobDns {
-    /// A newer pasta, one with `--dns-host`: `--dns-forward` goes to the host's resolver,
-    /// the first of /etc/resolv.conf, or `host` when that is only a local stub.
+    /// A newer pasta, one with `--dns-host`: `--dns-forward` goes to the host's resolver, the
+    /// first of /etc/resolv.conf, or `host` when that is only a local stub.
     Forward { host: Option<String> },
-    /// An older pasta (passt 2024_02, Ubuntu 24.04), where `--dns-forward ADDR` maps ADDR to the
-    /// first `--dns` resolver and `--dns` replaces reading /etc/resolv.conf: so `--dns` is the
-    /// real resolver. None known: `--dns` is the forward address alone, so pasta stays quiet, and
-    /// nothing is forwarded.
-    Upstream(Option<String>),
+    /// An older pasta (passt 2024_02, Ubuntu 24.04). It forwards `--dns-forward` to the first
+    /// nameserver it read from /etc/resolv.conf itself (a local stub too: its host side runs
+    /// where the stub is). `--dns ADDR` would stop it reading that file and leave the target
+    /// unset (`dns_host` is only filled from resolv.conf), so it must not be given.
+    OldForward,
 }
 
 impl JobDns {
@@ -235,32 +234,42 @@ impl JobDns {
 
     fn args(&self) -> Vec<&str> {
         match self {
-            // without a resolver of its own pasta prints "Couldn't get any nameserver address"
-            // into the job's output whenever the host's is a local stub (systemd-resolved)
+            // without a resolver of its own a newer pasta prints "Couldn't get any nameserver
+            // address" into the job's output whenever the host's is a local stub
             JobDns::Forward { host } => ["--dns-forward", DNS, "--dns", DNS]
                 .into_iter()
                 .chain(host.iter().flat_map(|h| ["--dns-host", h.as_str()]))
                 .collect(),
-            JobDns::Upstream(Some(r)) => vec!["--dns-forward", DNS, "--dns", r],
-            JobDns::Upstream(None) => vec!["--dns", DNS],
+            JobDns::OldForward => vec!["--dns-forward", DNS],
         }
     }
 }
 
-/// The real resolver: the first usable nameserver of /etc/resolv.conf (`etc`), else, where that is
-/// only a local stub (systemd-resolved's 127.0.0.53), of systemd-resolved's own file (`upstream`).
+/// What the old pasta prints at start, before the job, when the host's resolver is a local stub
+/// (it still forwards to it). `--quiet` and `--log-file` do not hold it back: it is printed before
+/// logging is set up.
+pub const PASTA_NOISE: &str = "Couldn't get any nameserver address\n";
+
+/// `first` (the first bytes the job's output stream gave) without pasta's start-up line.
+pub fn without_pasta_noise(first: &[u8]) -> &[u8] {
+    first.strip_prefix(PASTA_NOISE.as_bytes()).unwrap_or(first)
+}
+
+/// Which way this pasta is given the host's resolver.
 fn job_dns(help: &str, etc: &str, upstream: &str) -> JobDns {
     let has = help.lines().any(|l| {
         l.split_whitespace()
             .any(|w| w.trim_end_matches(',') == "--dns-host")
     });
-    let (own, up) = (real_nameservers(etc), real_nameservers(upstream));
-    if has {
-        return JobDns::Forward {
-            host: own.is_empty().then(|| up.into_iter().next()).flatten(),
-        };
+    if !has {
+        return JobDns::OldForward;
     }
-    JobDns::Upstream(own.into_iter().chain(up).next())
+    JobDns::Forward {
+        host: real_nameservers(etc)
+            .is_empty()
+            .then(|| real_nameservers(upstream).into_iter().next())
+            .flatten(),
+    }
 }
 
 fn job_dns_here(help: &str) -> JobDns {
@@ -375,47 +384,45 @@ mod tests {
     }
 
     #[test]
-    fn an_old_pasta_forwards_the_forward_address_to_the_first_dns_it_is_given() {
-        // passt 2024_02 (Ubuntu 24.04): --dns-forward maps ADDR to the first --dns resolver
+    fn an_old_pasta_reads_its_own_resolver_and_is_never_given_dns() {
+        // passt 2024_02 (Ubuntu 24.04), conf.c: dns_host is set only while reading /etc/resolv.conf,
+        // and -D/--dns stops that read, so --dns-forward would go to 0.0.0.0
         let stub = "nameserver 127.0.0.53\n";
-        for (what, up) in [
+        for (what, etc, up) in [
+            ("a stub and a LAN router", stub, "nameserver 192.168.1.1\n"),
             (
-                "a LAN router",
-                "nameserver 192.168.1.1\nnameserver 8.8.8.8\n",
+                "a stub and a public one",
+                stub,
+                "nameserver 168.63.129.16\n",
             ),
-            ("a public one", "nameserver 168.63.129.16\n"),
-            ("CGNAT", "nameserver 100.100.1.1\n"),
+            ("a stub and nothing known", stub, ""),
+            ("a real resolver", "nameserver 192.168.1.1\n", ""),
+            ("nothing", "", ""),
         ] {
-            let first = up.lines().next().unwrap().trim_start_matches("nameserver ");
-            let d = job_dns(OLD, stub, up);
-            assert_eq!(d, JobDns::Upstream(Some(first.into())), "{what}");
+            let d = job_dns(OLD, etc, up);
+            assert_eq!(d, JobDns::OldForward, "{what}");
             let w = wrap_with(OLD, d, &[], vec![]);
-            assert_eq!(after(&w, "--dns").as_deref(), Some(first), "{what}");
             assert_eq!(after(&w, "--dns-forward").as_deref(), Some(DNS), "{what}");
-            assert!(!w.iter().any(|a| a == "--dns-host"), "{what}");
+            for no in ["--dns", "-D", "--dns-host"] {
+                assert!(!w.iter().any(|a| a == no), "{what}: {no}");
+            }
             // the job itself only ever asks the forward address, which its routes allow
-            assert_eq!(JobDns::Upstream(Some(first.into())).nameserver(), DNS);
+            assert_eq!(JobDns::OldForward.nameserver(), DNS);
         }
-        // a resolver in /etc/resolv.conf is the one pasta forwards to
-        assert_eq!(
-            job_dns(OLD, "nameserver 192.168.1.1\n", "nameserver 8.8.8.8\n"),
-            JobDns::Upstream(Some("192.168.1.1".into()))
-        );
     }
 
     #[test]
-    fn with_no_resolver_known_pasta_is_still_given_one_so_it_stays_quiet() {
-        let stub = "nameserver 127.0.0.53\n";
+    fn pastas_start_up_line_is_taken_off_the_front_of_the_output_only() {
         assert_eq!(
-            job_dns(OLD, stub, "nameserver 127.0.0.1\n"),
-            JobDns::Upstream(None)
+            without_pasta_noise(b"Couldn't get any nameserver address\nhi\n"),
+            b"hi\n"
         );
-        assert_eq!(job_dns(OLD, "", ""), JobDns::Upstream(None));
-        let w = wrap_with(OLD, JobDns::Upstream(None), &[], vec![]);
-        // no forwarding to nowhere: a --dns-forward whose target is itself is no answer either
-        assert_eq!(after(&w, "--dns").as_deref(), Some(DNS));
-        assert!(!w.iter().any(|a| a == "--dns-forward"));
-        assert!(OLD.contains("--dns "));
+        assert_eq!(without_pasta_noise(b"hi\n"), b"hi\n");
+        assert_eq!(
+            without_pasta_noise(b"hi\nCouldn't get any nameserver address\n"),
+            b"hi\nCouldn't get any nameserver address\n"
+        );
+        assert_eq!(without_pasta_noise(b""), b"");
     }
 
     #[test]
@@ -435,12 +442,7 @@ mod tests {
     #[test]
     fn the_old_pasta_gets_no_option_it_does_not_know() {
         let hosts = ["192.168.1.134".to_string()];
-        let w = wrap_with(
-            OLD,
-            JobDns::Forward { host: None },
-            &hosts,
-            vec!["bwrap".into()],
-        );
+        let w = wrap_with(OLD, JobDns::OldForward, &hosts, vec!["bwrap".into()]);
         assert!(!w.iter().any(|a| a == "--map-host-loopback"));
         assert!(w.iter().any(|a| a == "--no-map-gw"));
         // everything else pasta is given is in its usage text

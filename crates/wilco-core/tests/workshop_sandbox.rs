@@ -804,9 +804,31 @@ fn a_job_resolves_a_real_name() {
         return;
     }
     let t = online();
-    let g = go(&t, "getent hosts github.com");
-    assert_eq!(g.ran.exit, Some(0), "{}", g.shown);
-    assert!(g.shown.contains("github.com"), "{}", g.shown);
+    let g = go(
+        &t,
+        "cat /etc/resolv.conf; getent hosts github.com; echo getent exit $?",
+    );
+    // what a failure needs to be understood from the log alone
+    let why = format!(
+        "job's resolv.conf and getent said:\n{}\nthe host's /etc/resolv.conf:\n{}\npasta was started with: {:?}\npasta says:\n{}",
+        g.shown,
+        fs::read_to_string("/etc/resolv.conf").unwrap_or_default(),
+        wilco_core::workshop::net::wrap(&[], vec![])
+            .iter()
+            .take_while(|a| *a != "--")
+            .collect::<Vec<_>>(),
+        Command::new("pasta").arg("--help").output().map_or(String::new(), |o| {
+            String::from_utf8_lossy(&o.stderr)
+                .lines()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }),
+    );
+    assert_eq!(g.ran.exit, Some(0), "{why}");
+    assert!(g.shown.contains("getent exit 0"), "{why}");
+    assert!(g.shown.contains("github.com"), "{why}");
+    assert!(!g.shown.contains("Couldn't get any nameserver"), "{why}");
 }
 
 /// The comm names of the processes in a scope.

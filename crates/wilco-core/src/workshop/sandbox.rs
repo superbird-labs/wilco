@@ -575,18 +575,28 @@ pub fn run(
         .map_err(|e| format!("Could not start the sandbox: {e}."))?;
     // bounded: a flood waits in the pipe, not in memory
     let (tx, rx) = mpsc::sync_channel::<(usize, Vec<u8>)>(64);
-    fn reader(mut r: impl Read + Send + 'static, i: usize, tx: mpsc::SyncSender<(usize, Vec<u8>)>) {
+    fn reader(
+        mut r: impl Read + Send + 'static,
+        i: usize,
+        // pasta's start-up line, which comes first on the job's stderr
+        mut first: bool,
+        tx: mpsc::SyncSender<(usize, Vec<u8>)>,
+    ) {
         std::thread::spawn(move || {
             let mut buf = vec![0; 64 * 1024];
             while let Ok(n @ 1..) = r.read(&mut buf) {
-                if tx.send((i, buf[..n].to_vec())).is_err() {
+                let mut data = &buf[..n];
+                if std::mem::take(&mut first) {
+                    data = crate::workshop::net::without_pasta_noise(data);
+                }
+                if !data.is_empty() && tx.send((i, data.to_vec())).is_err() {
                     break;
                 }
             }
         });
     }
-    reader(child.stdout.take().expect("piped"), 0, tx.clone());
-    reader(child.stderr.take().expect("piped"), 1, tx);
+    reader(child.stdout.take().expect("piped"), 0, false, tx.clone());
+    reader(child.stderr.take().expect("piped"), 1, s.net, tx);
     let mut o = Output {
         log,
         logged: 0,

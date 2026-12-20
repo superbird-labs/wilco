@@ -57,6 +57,7 @@ impl Shell {
         getrandom::fill(&mut r).map_err(|e| e.to_string())?;
         let token: String = r.iter().map(|b| format!("{b:02x}")).collect();
         let marker = format!("\x1e{token} ").into_bytes();
+        let net = s.net;
         let closing = Arc::new(AtomicBool::new(false));
         let closed = closing.clone();
         let (tx, rx) = mpsc::sync_channel(1);
@@ -88,8 +89,14 @@ impl Shell {
             let mut said = Said::default();
             let mut buf = vec![];
             let mut chunk = vec![0; 64 * 1024];
+            // pasta's start-up line comes first, before bash says anything
+            let mut first = net;
             while let Ok(n @ 1..) = read.read(&mut chunk) {
-                buf.extend_from_slice(&chunk[..n]);
+                let mut got = &chunk[..n];
+                if std::mem::take(&mut first) {
+                    got = crate::workshop::net::without_pasta_noise(got);
+                }
+                buf.extend_from_slice(got);
                 cut(&mut buf, &marker, &mut said, &mut out);
             }
             said.text(&buf, &mut out);
