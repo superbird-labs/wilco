@@ -58,6 +58,43 @@ pub fn stop_taken(keys: &str) -> String {
     format!("{keys} stops a job on your screen, and another app holds it. Free it, then try again.")
 }
 
+/// Wilco's own app windows, put away for a whole job on the person's screen and brought back
+/// once when it ends: shown again after each action, one would take the front from the
+/// person's app.
+pub struct PutAway<W>(std::sync::Mutex<Vec<W>>);
+
+impl<W> PutAway<W> {
+    pub const fn new() -> Self {
+        PutAway(std::sync::Mutex::new(Vec::new()))
+    }
+
+    /// Hides each of `shown` and keeps it; an error means Wilco could not step aside.
+    pub fn away(
+        &self,
+        shown: impl IntoIterator<Item = W>,
+        hide: impl Fn(&W) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for w in shown {
+            hide(&w)?;
+            self.0.lock().unwrap().push(w);
+        }
+        Ok(())
+    }
+
+    /// Shows again what [`away`](Self::away) hid, once.
+    pub fn back(&self, show: impl Fn(&W)) {
+        for w in self.0.lock().unwrap().drain(..) {
+            show(&w);
+        }
+    }
+}
+
+impl<W> Default for PutAway<W> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +161,39 @@ mod tests {
         let t = Instant::now();
         assert!(!gone_within(|| true, Duration::from_millis(200)));
         assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_app_window_stays_away_between_actions_and_comes_back_once_at_the_end() {
+        use std::cell::RefCell;
+        // the app's window: shown, and every hide and show it got
+        struct W(&'static str, Cell<bool>);
+        let app = W("sheets", Cell::new(true));
+        let said = RefCell::new(vec![]);
+        let away: PutAway<&W> = PutAway::new();
+        let hide = |w: &&W| {
+            w.1.set(false);
+            said.borrow_mut().push(format!("hide {}", w.0));
+            Ok(())
+        };
+        let shown = || [&app].into_iter().filter(|w| w.1.get());
+        // two actions: each steps aside, and between them the window stays hidden
+        for _ in 0..2 {
+            away.away(shown(), hide).unwrap();
+            assert!(!app.1.get(), "hidden during the action");
+            assert!(!app.1.get(), "and still after it");
+        }
+        // the job ends: back once
+        away.back(|w| {
+            w.1.set(true);
+            said.borrow_mut().push(format!("show {}", w.0));
+        });
+        assert!(app.1.get());
+        assert_eq!(*said.borrow(), ["hide sheets", "show sheets"]);
+        // a window that will not hide: nothing may act
+        let stuck = W("sheets", Cell::new(true));
+        let fails = |_: &&W| Err("no".to_string());
+        assert_eq!(away.away([&stuck], fails), Err("no".into()));
     }
 
     #[test]

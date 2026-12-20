@@ -481,6 +481,11 @@ fn start_work(
         state.stop_key.lock().unwrap().take();
         #[cfg(not(target_os = "linux"))]
         let _ = stop_key(&end_app, false);
+        // done, failed or stopped: the app's windows come back once
+        #[cfg(not(target_os = "linux"))]
+        APP_AWAY.back(|w| {
+            let _ = w.show();
+        });
         *state.working.lock().unwrap() = None;
         let_go(state, started);
         state.busy.fetch_sub(1, Ordering::SeqCst);
@@ -763,27 +768,30 @@ fn stop_key(app: &AppHandle, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Wilco's app windows put away during a Your screen job, back when it ends.
+#[cfg(not(target_os = "linux"))]
+static APP_AWAY: wilco_core::platform::screen_perm::PutAway<tauri::WebviewWindow> =
+    wilco_core::platform::screen_perm::PutAway::new();
+
 /// The person's own screen for one job, with the stop keys to stop it. Wilco's panel steps
 /// aside (on a Mac Wilco also hides, so the person's app is in front again) while each look
 /// and action runs; nothing acts unless the panel is confirmed hidden.
 #[cfg(not(target_os = "linux"))]
 fn own_screen(app: &AppHandle) -> Result<Arc<Desk>, String> {
     let a = app.clone();
-    // Windows: the full app's windows hidden for the aside, shown again after
-    #[cfg(target_os = "windows")]
-    let hidden = std::sync::Mutex::new(Vec::<tauri::WebviewWindow>::new());
     let aside = move |away: bool| {
         if away {
             crate::panel::aside(&a, true, std::time::Duration::from_millis(250))?;
+            // the full app's windows: away until the job ends, never back between actions
+            let shown = a
+                .webview_windows()
+                .into_values()
+                .filter(|w| w.label() != "panel" && w.is_visible().unwrap_or(false));
+            APP_AWAY.away(shown, |w| {
+                w.hide().map_err(|_| crate::panel::NOT_ASIDE.to_string())
+            })?;
             #[cfg(target_os = "macos")]
             a.hide().map_err(|_| crate::panel::NOT_ASIDE.to_string())?;
-            #[cfg(target_os = "windows")]
-            for (label, w) in a.webview_windows() {
-                if label != "panel" && w.is_visible().unwrap_or(false) {
-                    w.hide().map_err(|_| crate::panel::NOT_ASIDE.to_string())?;
-                    hidden.lock().unwrap().push(w);
-                }
-            }
             // the hide runs on the main thread later: Wilco seen gone from the screen and from
             // the front, or nothing acts
             #[cfg(target_os = "macos")]
@@ -801,10 +809,6 @@ fn own_screen(app: &AppHandle) -> Result<Arc<Desk>, String> {
         #[cfg(target_os = "macos")]
         if crate::panel::OPEN.load(Ordering::SeqCst) {
             let _ = a.show();
-        }
-        #[cfg(target_os = "windows")]
-        for w in hidden.lock().unwrap().drain(..) {
-            let _ = w.show();
         }
         crate::panel::aside(&a, false, std::time::Duration::ZERO)
     };

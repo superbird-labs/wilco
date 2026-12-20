@@ -1758,6 +1758,15 @@ mod tests {
                 };
                 let full = line(sb, unit, &cwd, &[])[2].clone();
                 ended(unit);
+                // the same folders with the internet off: no network rule at all
+                let off = Sandbox {
+                    root: sb.root.clone(),
+                    real_home: sb.real_home.clone(),
+                    data: sb.data.clone(),
+                    net: false,
+                };
+                let base = line(&off, unit, &cwd, &[])[2].clone();
+                ended(unit);
                 let lines: Vec<&str> = full.lines().collect();
                 let mut said = format!(
                     " (again: {}; true: {}; curl: {}",
@@ -1773,6 +1782,18 @@ mod tests {
                     let mut less = lines.clone();
                     less.remove(n);
                     said += &format!("; without {l}: {}", run_as(Some(&less.join("\n")), command));
+                }
+                said += &format!("; internet off: {}", run_as(Some(&base), "/usr/bin/true"));
+                let net: Vec<&str> = lines
+                    .iter()
+                    .copied()
+                    .filter(|l| l.contains("network"))
+                    .collect();
+                for l in &net {
+                    said += &format!(
+                        "; off plus only {l}: {}",
+                        run_as(Some(&format!("{base}\n{l}")), "/usr/bin/true")
+                    );
                 }
                 for add in [
                     "(allow system-necp-client-action)",
@@ -1799,7 +1820,7 @@ mod tests {
                     "--last",
                     "3m",
                     "--predicate",
-                    r#"process == "nc" OR process == "curl" OR process == "sandbox-exec" OR eventMessage CONTAINS "Sandbox: nc(" OR eventMessage CONTAINS "Sandbox: bash(" OR eventMessage CONTAINS "Sandbox: curl(" OR eventMessage CONTAINS "Sandbox: env(""#,
+                    r#"process == "nc" OR process == "curl" OR process == "sandbox-exec" OR process == "env" OR process == "bash" OR eventMessage CONTAINS "Sandbox: nc(" OR eventMessage CONTAINS "Sandbox: bash(" OR eventMessage CONTAINS "Sandbox: curl(" OR eventMessage CONTAINS "Sandbox: env(""#,
                 ]))
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default();
@@ -1808,6 +1829,40 @@ mod tests {
                     .filter(|l| !l.starts_with("Timestamp"))
                     .collect();
                 said += &format!("; log: {:?}", &log[log.len().saturating_sub(60)..]);
+                // why it aborted, by the crash report macOS wrote
+                let reports = std::env::var_os("HOME")
+                    .map(|h| Path::new(&h).join("Library/Logs/DiagnosticReports"))
+                    .and_then(|d| fs::read_dir(d).ok())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|e| {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        ["env", "bash", "sandbox-exec", "nc", "true"]
+                            .iter()
+                            .any(|p| n.starts_with(p))
+                    })
+                    .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+                if let Some(r) = reports {
+                    let text = fs::read_to_string(r.path()).unwrap_or_default();
+                    let why: Vec<&str> = text
+                        .lines()
+                        .filter(|l| {
+                            [
+                                "asi",
+                                "abort",
+                                "termination",
+                                "exception",
+                                "indicator",
+                                "crashed",
+                            ]
+                            .iter()
+                            .any(|k| l.to_lowercase().contains(k))
+                        })
+                        .take(20)
+                        .collect();
+                    said += &format!("; report {}: {why:?}", r.file_name().to_string_lossy());
+                }
                 said + ")"
             }
             _ => why,
