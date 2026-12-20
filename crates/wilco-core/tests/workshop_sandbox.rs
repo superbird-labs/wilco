@@ -129,12 +129,17 @@ fn refused() -> bool {
     why.is_some()
 }
 
+fn is_pasta_refusal(e: &str) -> bool {
+    use wilco_core::workshop::net::{APPARMOR_STOPS_PASTA, TOO_OLD};
+    e == TOO_OLD || e == APPARMOR_STOPS_PASTA
+}
+
 /// The internet-mode tests skip where pasta is too old to fence a job in (and say why); a missing
 /// pasta, or any other reason the internet is off, still fails them.
 fn no_internet() -> bool {
     match wilco_core::workshop::net::available() {
-        Err(e) if e == wilco_core::workshop::net::TOO_OLD => {
-            eprintln!("skipped, the internet cannot be fenced here: {e}");
+        Err(e) if is_pasta_refusal(&e) => {
+            eprintln!("skipped, the internet is off here: {e}");
             true
         }
         _ => false,
@@ -146,14 +151,10 @@ fn no_internet() -> bool {
 #[test]
 fn the_sandbox_is_usable_here() {
     let required = std::env::var("WILCO_REQUIRE_SANDBOX").is_ok_and(|v| v == "1");
-    if required
-        && wilco_core::workshop::net::available()
-            == Err(wilco_core::workshop::net::TOO_OLD.to_string())
-    {
-        panic!(
-            "WILCO_REQUIRE_SANDBOX=1 but: {}",
-            wilco_core::workshop::net::TOO_OLD
-        );
+    if let Err(e) = wilco_core::workshop::net::available() {
+        if required && is_pasta_refusal(&e) {
+            panic!("WILCO_REQUIRE_SANDBOX=1 but: {e}");
+        }
     }
     match sandbox::missing() {
         Some(why) if required => panic!("WILCO_REQUIRE_SANDBOX=1 but: {why}"),

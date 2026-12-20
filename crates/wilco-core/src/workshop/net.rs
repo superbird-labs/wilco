@@ -8,6 +8,7 @@ pub const DNS: &str = "198.18.0.53";
 const NO_PASTA: &str =
     "Internet for workshop jobs needs pasta (the passt package). It stays off until then.";
 pub const TOO_OLD: &str = "Internet for workshop jobs needs a newer pasta (the passt package): this one cannot keep a job away from this computer's own network services. It stays off until then.";
+pub const APPARMOR_STOPS_PASTA: &str = "This system's AppArmor stops pasta, so internet for jobs is off. The Wilco package's AppArmor profile lets it through; with another install, allow user namespaces for pasta.";
 const NO_ROUTE: &str = "The internet cannot go on: this computer has no default route. Connect to a network, then turn the internet on again.";
 const NO_ADDRESSES: &str =
     "Wilco could not read this computer's addresses, so the internet stays off.";
@@ -37,7 +38,32 @@ exec "$@""#;
 
 pub fn available() -> Result<(), String> {
     available_on(&std::env::var("PATH").unwrap_or_default())?;
-    fence_args(pasta_help()).map(|_| ())
+    fence_args(pasta_help())?;
+    pasta_starts()
+}
+
+/// Whether pasta can start at all here, asked once with a command that does nothing. Ubuntu's
+/// AppArmor refuses the user namespace pasta makes, as it does bwrap's.
+fn pasta_starts() -> Result<(), String> {
+    static OK: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    OK.get_or_init(|| {
+        let o = Command::new("pasta")
+            .args(["--quiet", "-4", "--", "true"])
+            .output()
+            .map_err(|e| format!("pasta did not start: {e}"))?;
+        probe_result(o.status.success(), &String::from_utf8_lossy(&o.stderr))
+    })
+    .clone()
+}
+
+fn probe_result(ok: bool, stderr: &str) -> Result<(), String> {
+    if ok {
+        return Ok(());
+    }
+    if stderr.contains("uid_map") || stderr.contains("clone: Operation not permitted") {
+        return Err(APPARMOR_STOPS_PASTA.into());
+    }
+    Err(format!("pasta did not start: {}", stderr.trim()))
 }
 
 /// What `pasta --help` says, asked once. Empty when it cannot be run.
@@ -226,6 +252,20 @@ mod tests {
             Err(TOO_OLD.to_string())
         );
         assert_eq!(fence_args(""), Err(TOO_OLD.to_string()));
+    }
+
+    #[test]
+    fn a_pasta_apparmor_stops_says_so_plainly() {
+        let seen = "Couldn't write to /proc/self/uid_map: Operation not permitted\nclone: Operation not permitted\n";
+        assert_eq!(
+            probe_result(false, seen),
+            Err(APPARMOR_STOPS_PASTA.to_string())
+        );
+        assert!(APPARMOR_STOPS_PASTA.contains("AppArmor stops pasta"));
+        assert_eq!(probe_result(true, ""), Ok(()));
+        // any other failure is shown as it is, never taken for the AppArmor one
+        let e = probe_result(false, "No external interface\n").unwrap_err();
+        assert!(e.contains("No external interface") && e != APPARMOR_STOPS_PASTA);
     }
 
     #[test]

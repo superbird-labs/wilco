@@ -74,14 +74,20 @@ fn install_window(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
     tw.set_size(tauri::LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1))?;
     let gw = tw.gtk_window()?;
     gw.connect_focus_out_event(|_, _| {
+        // stepping aside hides the panel, which loses focus: that is not leaving
+        let aside_then = ASIDE.load(std::sync::atomic::Ordering::SeqCst);
         // a moment later: focus moving to one of Wilco's own windows (a file chooser the panel
         // opened) is not leaving
-        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), || {
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
             let ours = gtk::Window::list_toplevels().iter().any(|w| {
                 w.downcast_ref::<gtk::Window>()
                     .is_some_and(|w| w.is_active())
             });
-            if !ours && OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+            let (open, aside) = (
+                OPEN.load(std::sync::atomic::Ordering::SeqCst),
+                aside_then || ASIDE.load(std::sync::atomic::Ordering::SeqCst),
+            );
+            if closes_on_focus_out(ours, open, aside) {
                 set_open(false);
             }
         });
@@ -89,6 +95,12 @@ fn install_window(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
     });
     PANEL.with(|p| *p.borrow_mut() = Some(gw.upcast::<gtk::Window>()));
     Ok(())
+}
+
+/// Focus left the window: it closes only when the person went elsewhere, not to one of Wilco's
+/// own windows, and not because the panel stepped aside for a look or an action.
+fn closes_on_focus_out(ours: bool, open: bool, aside: bool) -> bool {
+    open && !ours && !aside
 }
 
 /// Moves the window to the top right of the screen the pointer is on.
@@ -373,6 +385,14 @@ pub fn panel_place() -> Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stepping_aside_is_not_leaving() {
+        assert!(closes_on_focus_out(false, true, false));
+        assert!(!closes_on_focus_out(false, true, true), "aside hid it");
+        assert!(!closes_on_focus_out(true, true, false), "our own window");
+        assert!(!closes_on_focus_out(false, false, false), "already closed");
+    }
 
     #[test]
     fn the_panel_is_never_left_aside_when_the_main_thread_fails() {

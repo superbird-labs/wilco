@@ -48,9 +48,40 @@ pub fn lua_command(args: &str) -> String {
     }
 }
 
+/// A Hyprland session (Omarchy's): the only one whose config Wilco edits.
+pub fn on_hyprland() -> bool {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+}
+
+/// Wilco's autostart entry for every other desktop: the freedesktop one.
+fn xdg_autostart_file(root: &Path) -> PathBuf {
+    root.join("autostart/wilco.desktop")
+}
+
+const XDG_ENTRY: &str =
+    "[Desktop Entry]\nType=Application\nName=Wilco\nExec=wilco\nX-GNOME-Autostart-enabled=true\n";
+
+/// Whether an autostart `.desktop` file starts its program: not `Hidden=true`, not disabled.
+fn xdg_enabled(text: &str) -> bool {
+    !text.lines().any(|l| {
+        let l = l.trim().replace(' ', "");
+        l.eq_ignore_ascii_case("Hidden=true")
+            || l.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
+    })
+}
+
 /// Whether Wilco starts with the computer.
 pub fn autostart(root: &Path) -> bool {
-    std::fs::read_to_string(autostart_file(root)).is_ok_and(|t| t.lines().any(is_our_start))
+    autostart_in(root, on_hyprland())
+}
+
+/// [`autostart`] for a Hyprland session (`hypr`, the Lua file) or any other (the desktop file).
+pub fn autostart_in(root: &Path, hypr: bool) -> bool {
+    if hypr {
+        return std::fs::read_to_string(autostart_file(root))
+            .is_ok_and(|t| t.lines().any(is_our_start));
+    }
+    std::fs::read_to_string(xdg_autostart_file(root)).is_ok_and(|t| xdg_enabled(&t))
 }
 
 /// Turns starting with the computer on or off; doing it twice changes nothing.
@@ -60,6 +91,21 @@ pub fn set_autostart(
     command: &str,
     check: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
+    set_autostart_in(root, on_hyprland(), on, command, check)
+}
+
+/// [`set_autostart`] for a Hyprland session (`hypr`: Lua with `command`, checked) or any other
+/// (a desktop file under `<root>/autostart`, nothing to check).
+pub fn set_autostart_in(
+    root: &Path,
+    hypr: bool,
+    on: bool,
+    command: &str,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    if !hypr {
+        return set_xdg_autostart(root, on);
+    }
     let file = autostart_file(root);
     let old = read(&file)?;
     let text = old.clone().unwrap_or_default();
@@ -77,6 +123,31 @@ pub fn set_autostart(
         keep_lines(&text, |l| !is_our_start(l))
     };
     edit(&file, old, &new, check)
+}
+
+fn set_xdg_autostart(root: &Path, on: bool) -> Result<(), String> {
+    let file = xdg_autostart_file(root);
+    let say = |e: std::io::Error| format!("Could not change {}: {e}", file.display());
+    if autostart_in(root, false) == on {
+        return Ok(());
+    }
+    if !on {
+        return match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(say(e)),
+            _ => Ok(()),
+        };
+    }
+    std::fs::create_dir_all(file.parent().unwrap_or(root)).map_err(say)?;
+    write(&file, XDG_ENTRY).map_err(say)
+}
+
+/// Shortcuts are set only in Hyprland's config; elsewhere this is the line to show instead.
+pub fn shortcuts_allowed(hypr: bool) -> Result<(), String> {
+    if hypr {
+        Ok(())
+    } else {
+        Err("Set a shortcut to run wilco toggle in your desktop's keyboard settings.".into())
+    }
 }
 
 /// The two shortcuts: what each is for, its mark at the end of Wilco's line, and the command.
@@ -279,6 +350,83 @@ mod tests {
     const AUTOSTART: &str = "-- Extra autostart processes.\n-- o.launch_on_start(\"my-service\")\n";
     const BINDINGS: &str = "-- Keep only your personal keybinding overrides here.\n-- o.bind(\"SUPER + SHIFT + R\", \"SSH\", \"xdg-terminal-exec -e ssh your-server\")\no.bind(\"SUPER + U\", \"Surogate\", \"surogate-cmd\")\n";
     const CMD: &str = "os.getenv(\"HOME\") .. \"/.local/bin/wilco\"";
+
+    // the Lua tests are about Hyprland whatever session the tests run in
+    fn autostart(root: &Path) -> bool {
+        autostart_in(root, true)
+    }
+    fn set_autostart(
+        root: &Path,
+        on: bool,
+        command: &str,
+        check: impl Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        set_autostart_in(root, true, on, command, check)
+    }
+
+    const DESKTOP: &str =
+        "[Desktop Entry]\nType=Application\nName=Wilco\nExec=wilco\nX-GNOME-Autostart-enabled=true\n";
+
+    #[test]
+    fn off_hyprland_autostart_is_one_desktop_file_and_never_the_lua_one() {
+        let d = tempfile::tempdir().unwrap();
+        let file = xdg_autostart_file(d.path());
+        assert_eq!(file, d.path().join("autostart/wilco.desktop"));
+        assert!(!autostart_in(d.path(), false));
+        set_autostart_in(d.path(), false, true, CMD, || Err("never asked".into())).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), DESKTOP);
+        assert!(autostart_in(d.path(), false));
+        // twice changes nothing
+        let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+        set_autostart_in(d.path(), false, true, CMD, ok).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            before
+        );
+        assert!(!d.path().join("hypr").exists());
+        // off removes only that file
+        std::fs::write(d.path().join("autostart/other.desktop"), "x").unwrap();
+        set_autostart_in(d.path(), false, false, CMD, ok).unwrap();
+        assert!(!file.exists());
+        assert!(d.path().join("autostart/other.desktop").exists());
+        set_autostart_in(d.path(), false, false, CMD, ok).unwrap();
+    }
+
+    #[test]
+    fn a_hidden_desktop_file_of_the_persons_reads_as_off() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("autostart")).unwrap();
+        let file = xdg_autostart_file(d.path());
+        std::fs::write(
+            &file,
+            "[Desktop Entry]\nType=Application\nName=Wilco\nExec=wilco\nHidden=true\n",
+        )
+        .unwrap();
+        assert!(!autostart_in(d.path(), false));
+        set_autostart_in(d.path(), false, true, CMD, ok).unwrap();
+        assert!(autostart_in(d.path(), false));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), DESKTOP);
+    }
+
+    #[test]
+    fn on_hyprland_the_lua_file_is_still_the_one() {
+        let d = root(Some(AUTOSTART), None);
+        set_autostart_in(d.path(), true, true, CMD, ok).unwrap();
+        assert!(autostart_in(d.path(), true));
+        assert!(!xdg_autostart_file(d.path()).exists());
+    }
+
+    #[test]
+    fn shortcuts_are_set_only_where_wilco_can_set_them() {
+        assert!(shortcuts_allowed(true).is_ok());
+        assert_eq!(
+            shortcuts_allowed(false),
+            Err(
+                "Set a shortcut to run wilco toggle in your desktop's keyboard settings."
+                    .to_string()
+            )
+        );
+    }
 
     fn root(autostart: Option<&str>, bindings: Option<&str>) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();

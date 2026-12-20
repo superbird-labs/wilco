@@ -34,6 +34,10 @@ export function setupSettings({ invoke, onVoice }) {
     const auto = $('#autostart');
     auto.setAttribute('aria-checked', String(!!s.autostart));
     for (const b of $$('.settings-page .keys')) drawKeys(b, s[b.dataset.which]);
+    // where Wilco cannot set shortcuts, the desktop's own settings are the place
+    for (const r of $$('.settings-page .shortcut')) r.hidden = !s.shortcuts;
+    $('.no-keys').hidden = !!s.shortcuts;
+    $('.no-keys').textContent = s.shortcuts ? '' : "Set a shortcut to run wilco toggle in your desktop's keyboard settings.";
     $('#sleep').value = String(s.sleep_minutes);
     $('#at-once').value = String(s.models_at_once);
     $('.pics-dir').textContent = s.pictures_dir;

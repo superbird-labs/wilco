@@ -1690,7 +1690,7 @@ test('voice list plays a sample, stops it, and uses a voice', async () => {
 
 /* Task 18: Settings in sections, the wing's menu runs the same things */
 const SETTINGS = {
-  autostart: true, ask: 'SUPER + A', talk: null, sleep_minutes: 10, models_at_once: 2,
+  autostart: true, shortcuts: true, ask: 'SUPER + A', talk: null, sleep_minutes: 10, models_at_once: 2,
   pictures_dir: '/home/me/Pictures/Wilco', old_pictures: '/home/me/Pictures/Super Power Horse',
   sessions: 5, sessions_bytes: 1.2 * 2 ** 20, pictures: 2, pictures_bytes: 3 * 2 ** 20,
   sessions_dir: '/home/me/.local/share/wilco/sheets', config_file: '/home/me/.config/wilco/config.json', version: '0.12.0',
@@ -1716,6 +1716,14 @@ test('settings opens on General: start with the computer, the two shortcuts, sle
   assert.match(await page.locator('#quit').innerText(), /Quit/);
   assert.equal(await page.locator('.settings-page .tab:visible').count(), 1);
   await page.screenshot({ path: `${SHOTS}/app-settings.png` });
+});
+
+test('where Wilco cannot set shortcuts Settings says where to set one, and the switch stays', async () => {
+  const page = await openSettings('', { replies: { settings: { ...SETTINGS, shortcuts: false } } });
+  await tabShown(page);
+  assert.equal(await page.locator('.settings-page .shortcut').evaluateAll(es => es.filter(e => e.offsetParent).length), 0);
+  assert.equal(await page.locator('.no-keys').innerText(), "Set a shortcut to run wilco toggle in your desktop's keyboard settings.");
+  assert.equal(await page.locator('#autostart').isVisible(), true);
 });
 
 test('start with the computer flips through the backend and shows what the file says after', async () => {

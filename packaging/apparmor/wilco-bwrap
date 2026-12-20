@@ -4,3 +4,9 @@ profile wilco-bwrap /usr/bin/bwrap flags=(unconfined) {
   userns,
   include if exists <local/wilco-bwrap>
 }
+# pasta (internet for Workshop jobs) makes a user namespace of its own, which Ubuntu refuses too;
+# passt is the program, and pasta is a link to it on some systems
+profile wilco-pasta /usr/bin/{passt,pasta} flags=(unconfined) {
+  userns,
+  include if exists <local/wilco-pasta>
+}

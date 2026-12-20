@@ -32,6 +32,7 @@ run() { WILCO_ROOT=$M PATH=$M/bin /bin/sh "$@" 2>&1; }
 machine 1 1 1
 out=$(run "$POST" configure); rc=$?
 check "postinst loads the profile when Ubuntu restricts userns" "cmp -s $M/etc/apparmor.d/wilco-bwrap $PROFILE && grep -q '^-r .*wilco-bwrap' $LOG"
+check "the loaded profile also lets pasta make its user namespace" "grep -q 'profile wilco-pasta' $M/etc/apparmor.d/wilco-bwrap && grep -q userns $M/etc/apparmor.d/wilco-bwrap"
 check "postinst exits 0" "[ $rc = 0 ]"
 check "a working sandbox prints one line, the install note" "[ \$(echo \"$out\" | wc -l) = 1 ] && echo \"$out\" | grep -q 'local/wilco-bwrap'"
 

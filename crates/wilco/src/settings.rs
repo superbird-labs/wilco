@@ -21,6 +21,10 @@ pub fn settings() -> Result<serde_json::Value, String> {
     let old = crate::pictures::old_pictures_dir();
     Ok(serde_json::json!({
         "autostart": desktop::autostart(&root),
+        "shortcuts": wilco_core::platform::shortcuts(
+            wilco_core::platform::Target::HERE,
+            desktop::on_hyprland(),
+        ),
         "ask": desktop::shortcut(&root, "ask"),
         "talk": desktop::shortcut(&root, "talk"),
         "sleep_minutes": cfg.sleep_minutes,
@@ -72,6 +76,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 /// `which` is ask or talk; no keys takes the shortcut away.
 #[tauri::command]
 pub fn set_shortcut(which: String, keys: Option<String>) -> Result<(), String> {
+    desktop::shortcuts_allowed(desktop::on_hyprland())?;
     desktop::set_shortcut(
         &desktop::config_root(),
         &which,

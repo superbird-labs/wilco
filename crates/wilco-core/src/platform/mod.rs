@@ -129,6 +129,12 @@ pub fn can_on(t: Target) -> Can {
     }
 }
 
+/// Whether Wilco can set its own shortcuts here: only in Hyprland's config, so on Linux only
+/// inside a Hyprland session (`hypr`). Elsewhere the person sets them in the desktop's own settings.
+pub fn shortcuts(t: Target, hypr: bool) -> bool {
+    t.os == Os::Linux && hypr
+}
+
 /// What this computer can do.
 pub fn can() -> Can {
     can_on(Target::HERE)
@@ -177,6 +183,17 @@ mod tests {
                 stop_keys: "Super+Esc",
             }
         );
+    }
+
+    #[test]
+    fn shortcuts_are_on_only_for_linux_in_hyprland() {
+        for t in ALL {
+            assert!(!shortcuts(t, false));
+        }
+        assert!(shortcuts(ALL[0], true));
+        assert!(shortcuts(ALL[1], true));
+        assert!(!shortcuts(ALL[2], true));
+        assert!(!shortcuts(ALL[3], true));
     }
 
     #[test]

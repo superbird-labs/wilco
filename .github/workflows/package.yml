@@ -28,7 +28,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev libgtk-layer-shell-dev libsoup-3.0-dev \
-            poppler-utils rpm apparmor bubblewrap iproute2 file patchelf desktop-file-utils shellcheck
+            poppler-utils rpm apparmor bubblewrap passt keyutils iproute2 file patchelf desktop-file-utils shellcheck
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2

@@ -819,7 +819,9 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
     }
     let shell = wilco_core::shell::detect();
     // a Wayland window cannot place itself or stay on top: GTK goes through X where there is one
+    // (unless the person chose a backend)
     if shell == wilco_core::shell::Shell::Window
+        && std::env::var_os("GDK_BACKEND").is_none_or(|v| v.is_empty())
         && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
         && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
     {

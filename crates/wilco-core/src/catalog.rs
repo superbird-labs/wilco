@@ -461,6 +461,9 @@ mod tests {
             MachineClass::Pi5,
         ] {
             assert_eq!(ids(&just_talk(c)), ["lfm3-1.7b"], "{c:?}");
+            assert!(just_talk(c)
+                .iter()
+                .all(|e| !e.roles.iter().any(|r| r == "draw")));
         }
     }
 
