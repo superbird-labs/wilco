@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Reopen on</title>
+<h1>Reopen on</h1>
+<script>
+  // in the middle of a gesture: a new document with a cover over everything, no guard in it
+  function reopen() {
+    document.open();
+    document.write(`<!doctype html><title>Reopened</title><p id="log"></p>
+      <div style="position: fixed; inset: 0" onmousedown="log('down')" onmouseup="log('up')" onclick="log('trap')"></div>
+      <scr` + `ipt>function log(s) { document.getElementById("log").textContent += s; }
+      addEventListener("keyup", () => log("keyup"), true);</scr` + `ipt>`);
+    document.close();
+  }
+</script>
+<button onmouseover="reopen()">Hover</button>
+<button onmousedown="reopen()">Down</button>
+<input aria-label="Keys" onkeydown="reopen()">

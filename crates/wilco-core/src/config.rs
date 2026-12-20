@@ -6,6 +6,17 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+/// The person's own name, face and character line for one model.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Look {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_port")]
@@ -36,6 +47,12 @@ pub struct Config {
     /// Where pictures go; `~/Pictures/Wilco` when none.
     #[serde(default)]
     pub pictures_dir: Option<PathBuf>,
+    /// Browse's switch: Ask for everything until the person picks Ask for risky.
+    #[serde(default)]
+    pub browse_mode: crate::browse::risk::Mode,
+    /// The person's name, face and line per exact model id.
+    #[serde(default)]
+    pub looks: BTreeMap<String, Look>,
 }
 
 fn default_sleep() -> u32 {
@@ -86,6 +103,8 @@ pub fn load_or_create_at(path: &Path) -> Result<Config, String> {
                 sleep_minutes: default_sleep(),
                 models_at_once: default_at_once(),
                 pictures_dir: None,
+                browse_mode: Default::default(),
+                looks: BTreeMap::new(),
             };
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -188,9 +207,83 @@ pub fn set_engine(sleep_minutes: u32, models_at_once: u8) -> Result<(), String> 
     set_engine_at(&config_path(), sleep_minutes, models_at_once)
 }
 
+/// Browse's switch, from now on.
+pub fn set_browse_mode_at(path: &Path, mode: crate::browse::risk::Mode) -> Result<(), String> {
+    update_at(path, |c| c.browse_mode = mode)
+}
+
+pub fn set_browse_mode(mode: crate::browse::risk::Mode) -> Result<(), String> {
+    set_browse_mode_at(&config_path(), mode)
+}
+
 /// Pictures go to `dir` from now on.
 pub fn use_pictures_dir(dir: &Path) -> Result<(), String> {
     update_at(&config_path(), |c| c.pictures_dir = Some(dir.to_path_buf()))
+}
+
+/// Control characters (line breaks, tabs), bidi controls and line/paragraph separators.
+pub(crate) fn unsafe_text(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+    })
+}
+
+/// Trims a field; empty becomes `None`; `max` counts characters.
+fn clean(v: Option<String>, max: usize, err: &str) -> Result<Option<String>, String> {
+    let v = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    match v {
+        Some(s) if s.chars().count() > max => Err(err.to_string()),
+        v => Ok(v),
+    }
+}
+
+/// Keeps the person's look for model `id`; `None`, or a look with nothing
+/// in it, goes back to the original. Checked before anything is written.
+pub fn set_look_at(path: &Path, id: &str, look: Option<Look>) -> Result<(), String> {
+    if id.is_empty() {
+        return Err("A model needs a name to be given a look.".into());
+    }
+    if id.chars().count() > 512 {
+        return Err("A model name can be up to 512 characters.".into());
+    }
+    let look = match look {
+        None => None,
+        Some(l) => {
+            let name = clean(l.name, 40, "A name can be up to 40 characters.")?;
+            if name.as_deref().is_some_and(unsafe_text) {
+                return Err("A name cannot hold line breaks or tabs.".into());
+            }
+            let line = clean(l.line, 140, "A character line can be up to 140 characters.")?;
+            if line.as_deref().is_some_and(unsafe_text) {
+                return Err("A character line cannot hold line breaks or tabs.".into());
+            }
+            let face = clean(l.face, usize::MAX, "")?;
+            if let Some(f) = &face {
+                if f.len() > 40
+                    || !f
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                {
+                    return Err(format!("There is no face called \"{f}\"."));
+                }
+            }
+            let l = Look { name, face, line };
+            (l != Look::default()).then_some(l)
+        }
+    };
+    update_at(path, |c| match look {
+        Some(l) => {
+            c.looks.insert(id.to_string(), l);
+        }
+        None => {
+            c.looks.remove(id);
+        }
+    })
+}
+
+pub fn set_look(id: &str, look: Option<Look>) -> Result<(), String> {
+    set_look_at(&config_path(), id, look)
 }
 
 pub fn choose(role: &str, id: &str) -> Result<(), String> {
@@ -355,5 +448,145 @@ mod tests {
         let p = d.path().join("config.json");
         std::fs::write(&p, "{oops").unwrap();
         assert!(load_or_create_at(&p).unwrap_err().contains("config.json"));
+    }
+
+    #[test]
+    fn old_configs_load_without_browse_mode() {
+        use crate::browse::risk::Mode;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"key": "fox-old"}"#).unwrap();
+        assert_eq!(load_or_create_at(&p).unwrap().browse_mode, Mode::Everything);
+        set_browse_mode_at(&p, Mode::Risky).unwrap();
+        let c = load_or_create_at(&p).unwrap();
+        assert_eq!((c.browse_mode, c.key.as_str()), (Mode::Risky, "fox-old"));
+    }
+
+    #[test]
+    fn a_look_is_kept_per_model_and_removed_by_none() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(
+            &p,
+            r#"{"key": "fox-old", "aliases": {"talk": "a"}, "hidden": ["h"]}"#,
+        )
+        .unwrap();
+        assert!(load_or_create_at(&p).unwrap().looks.is_empty());
+        let look = Look {
+            name: Some("Dusty".into()),
+            face: Some("barber".into()),
+            line: Some("Rides at dawn.".into()),
+        };
+        set_look_at(&p, "m1", Some(look.clone())).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["looks"]["m1"]["name"], "Dusty");
+        assert_eq!(v["key"], "fox-old");
+        assert_eq!(load_or_create_at(&p).unwrap().looks["m1"], look);
+        let c = load_or_create_at(&p).unwrap();
+        assert_eq!(c.aliases.unwrap()["talk"], "a");
+        assert_eq!(c.hidden, vec!["h"]);
+        set_look_at(&p, "m1", None).unwrap();
+        let c = load_or_create_at(&p).unwrap();
+        assert!(c.looks.is_empty());
+        assert_eq!(c.aliases.unwrap()["talk"], "a");
+        assert_eq!(c.hidden, vec!["h"]);
+    }
+
+    #[test]
+    fn a_look_is_cleaned_and_checked() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        let look = |n: &str, f: &str, l: &str| Look {
+            name: Some(n.into()),
+            face: Some(f.into()),
+            line: Some(l.into()),
+        };
+        set_look_at(&p, "m1", Some(look("  Dusty  ", "", ""))).unwrap();
+        let c = load_or_create_at(&p).unwrap();
+        assert_eq!(
+            c.looks["m1"],
+            Look {
+                name: Some("Dusty".into()),
+                ..Look::default()
+            }
+        );
+        set_look_at(&p, "m1", Some(look("   ", "", ""))).unwrap();
+        assert!(load_or_create_at(&p).unwrap().looks.is_empty());
+        set_look_at(&p, "m2", Some(look("Ok", "", ""))).unwrap();
+        let before = std::fs::read(&p).unwrap();
+        let bad = [
+            (
+                look("a\nb", "", ""),
+                "A name cannot hold line breaks or tabs.",
+            ),
+            (
+                look("a\tb", "", ""),
+                "A name cannot hold line breaks or tabs.",
+            ),
+            (
+                look(&"x".repeat(41), "", ""),
+                "A name can be up to 40 characters.",
+            ),
+            (
+                look("", "", &"x".repeat(141)),
+                "A character line can be up to 140 characters.",
+            ),
+            (
+                look("a\u{7}b", "", ""),
+                "A name cannot hold line breaks or tabs.",
+            ),
+            (
+                look("a\u{202e}b", "", ""),
+                "A name cannot hold line breaks or tabs.",
+            ),
+            (
+                look("a\u{2066}b", "", ""),
+                "A name cannot hold line breaks or tabs.",
+            ),
+            (
+                look("a\u{2028}b", "", ""),
+                "A name cannot hold line breaks or tabs.",
+            ),
+            (
+                look("", "", "a\nb"),
+                "A character line cannot hold line breaks or tabs.",
+            ),
+            (
+                look("", "", "a\u{202a}b"),
+                "A character line cannot hold line breaks or tabs.",
+            ),
+            (
+                look("", "", "a\u{2029}b"),
+                "A character line cannot hold line breaks or tabs.",
+            ),
+            (look("", "../x", ""), "There is no face called \"../x\"."),
+        ];
+        for (l, msg) in bad {
+            assert_eq!(set_look_at(&p, "m1", Some(l)), Err(msg.to_string()));
+            assert_eq!(std::fs::read(&p).unwrap(), before);
+        }
+        set_look_at(&p, "m3", Some(look(&"é".repeat(40), "", &"x".repeat(140)))).unwrap();
+    }
+
+    #[test]
+    fn a_look_needs_a_sane_model_id() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        let l = || {
+            Some(Look {
+                name: Some("Ok".into()),
+                ..Look::default()
+            })
+        };
+        assert_eq!(
+            set_look_at(&p, "", l()),
+            Err("A model needs a name to be given a look.".to_string())
+        );
+        assert_eq!(
+            set_look_at(&p, &"x".repeat(513), l()),
+            Err("A model name can be up to 512 characters.".to_string())
+        );
+        set_look_at(&p, &"x".repeat(512), l()).unwrap();
     }
 }

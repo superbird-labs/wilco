@@ -5,9 +5,12 @@
 # deletes a sheet, and takes screenshots. Its own home, data and settings, so
 # the real ones are never touched: engines already downloaded are linked in
 # and only read, models and their llama.cpp settings are read where they are.
+# This real check is exempt from the network-free rule of the unit tests: it runs real
+# engines on real models, and the Add a model page searches Hugging Face (read only,
+# nothing is added or downloaded; offline, that page shows an error line).
 # usage: tools/check-app.sh <wilco binary> <screenshot dir> [model id for Ask]
 set -eu
-BIN=$(realpath "$1"); OUT=$(realpath -m "$2"); TALK=${3:-lfm3-1.7b}
+BIN=$(realpath "$1"); OUT=$(realpath -m "$2"); TALK=${3:-lfm3-1.7b}; export TALK
 REAL_DATA=${XDG_DATA_HOME:-$HOME/.local/share}/wilco; MODELS=$HOME/models
 [ -d "$REAL_DATA" ] || REAL_DATA=${XDG_DATA_HOME:-$HOME/.local/share}/super-power-horse # not moved yet
 # the models and their settings as the app finds them, read only
@@ -19,8 +22,8 @@ trap 'exit 1' INT TERM
 . "$(dirname "$0")/private-sound.sh"
 printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > "$T/sway.conf"
 mkdir -p "$T/config/wilco" "$T/data/wilco/engines" "$T/home" "$T/bin"
-printf '{"gateway_port": %d, "key": "wilco-check", "models_dir": "%s", "preset": %s, "aliases": {"talk": "%s"}}' \
-  $((20000 + $$ % 20000)) "$MODELS" "$PRESET" "$TALK" > "$T/config/wilco/config.json"
+printf '{"gateway_port": %d, "key": "wilco-check", "models_dir": "%s", "preset": %s, "aliases": {"talk": "%s"}, "looks": {"%s": {"name": "Marshal Dee"}}}' \
+  $((20000 + $$ % 20000)) "$MODELS" "$PRESET" "$TALK" "$TALK" > "$T/config/wilco/config.json"
 for e in "$REAL_DATA"/engines/*/; do [ -d "$e" ] && ln -s "$e" "$T/data/wilco/engines/$(basename "$e")"; done
 # words said out loud go into a stand-in player, never into the room
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/pw-play"; chmod +x "$T/bin/pw-play"
@@ -76,6 +79,17 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   ! grep -lq "\"kind\": \"draw\"" "$sheets"/*/sheet.json || fail "the deleted sheet is still there"
   key Tab Return; sleep 2
   grim "$2/app-live-computer.png"
+  # the Library and Add a model, read only: nothing is downloaded or added
+  "$1" open models; sleep 3
+  grim "$2/app-live-library.png"
+  # a blank Library must not pass: a card shows the name this check gave a model (read off the shot)
+  if command -v tesseract > /dev/null; then
+    tesseract "$2/app-live-library.png" - 2> /dev/null | grep -q "Marshal" || fail "the Library shows no card for the model named Marshal Dee"
+  else
+    "$1" models | grep -q "$TALK" || fail "the Library has no card for $TALK"
+  fi
+  "$1" open models/add; sleep 3
+  grim "$2/app-live-library-add.png"
   swaymsg -q "[app_id=wilco] kill"; sleep 2
   [ -n "$(mine wilco)" ] || fail "closing the full app stopped Wilco"
   "$1" quit; sleep 3

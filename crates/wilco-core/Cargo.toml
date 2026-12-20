@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
+[features]
+# the real-browser tests in tests/browse.rs reach into the page; tools/check-browse.sh turns it on
+real-browser-tests = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,13 +26,18 @@ tempfile = "3"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
-dom_smoothie = "0.20.0"
 url = "2"
-encoding_rs = "0.8"
 wayland-client = "0.31"
 atspi = { version = "0.30", features = ["zbus"] }
 
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 unicode-normalization = "0.1"
+# saved logins: sealed with a key kept in the desktop keyring (Secret Service over D-Bus)
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+zeroize = "1"
+# a deadline on the keyring's unlock dialog (both already under zbus)
+async-io = "2"
+futures-lite = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }

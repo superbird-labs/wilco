@@ -174,7 +174,16 @@ fn fetch_assets(
                 .strip_prefix("sha256:")
                 .unwrap_or(digest)
                 .to_lowercase();
-            crate::hub::fetch(url, *size, &sha, &file, &mut done, total, on_progress, stop)?;
+            crate::hub::fetch(
+                url,
+                *size,
+                Some(&sha),
+                &file,
+                &mut done,
+                total,
+                on_progress,
+                stop,
+            )?;
         }
         files.push(file);
     }

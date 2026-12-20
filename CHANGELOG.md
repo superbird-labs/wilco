@@ -2,6 +2,18 @@
 
 All notable changes to Wilco are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- Browse: `/browse` and a task, and the crew drives its own Chromium-family browser with a fresh profile, behind a network fence. It reads pages as text, asks before sending anything or going to a new site, and hands you the browser with Take over. Saved logins are sealed with your desktop keyring; you sign in yourself and Wilco never sees what you type. Downloads ask first and land in Downloads/Wilco; uploads take only files you pick. With no browser installed, it offers to get one, and asks first.
+- Other apps can drive Browse with `wilco browse <verb> --as <app>` or `wilco browse mcp`; every action they ask for gets its own card.
+- The Library: a portrait card per model with its own name, face and line ("Make it yours"), 119 faces to pick from, and Add a model from Hugging Face, ModelScope, a link or a file on this computer, with a fit check before anything is fetched.
+
+### Removed
+
+- `/web`: Browse reads the web now.
+
 ## [0.10.0] - Unreleased
 
 Super Power Horse is now Wilco, with a new look.
@@ -38,6 +50,19 @@ Super Power Horse is now Wilco, with a new look.
 - The package is `wilco` (it replaces `super-power-horse`), with `wilco.desktop`, the `wilco` icon and the AppImage `Wilco`. The Omarchy bar widget is `superbirdlabs.wilco`, installed in `/usr/share/wilco/omarchy`; `tools/migrate-desktop.sh` swaps the old widget and the autostart line, with backups.
 - `wilco connect` prints setups that name the provider `wilco`.
 - The field holds every tool: "+" and "/" open what can be added or done, Draw is a toggle (Tab), and the buttons are icons with a label on hover.
+- Jobs with tools survive the slips small models make: calls written as text, broken JSON, cut-off or empty replies, loops; a limit ends with a summary.
+- Long jobs stay lean and Go on picks up where a job stopped.
+- Each model is checked for how it uses tools best: native, constrained or simple dollar lines.
+
+The Workshop: the work model on a project folder of yours.
+
+- Open Workshop in the full app, pick a folder or make one, and give it a task. The model reads, searches, edits, runs commands and tests and uses git there, while the file tree, the code view and the terminal follow it. How much it asks is one choice per project: everything, only risky things (the default), or nothing inside the sandbox.
+- Every command runs in a bubblewrap sandbox in a systemd scope, with no internet unless you turn it on for the project. With it on, this computer's own addresses and local network stay refused.
+- Each job starts from a snapshot of the project, your unsaved and staged work included. At the end: Keep, Undo this job (your own edits kept or put back too), Commit with a drafted message, or Go on. An undone job can be redone from Sessions; Wilco keeps what it needs for the last 20 jobs.
+- `/code <task>` in the panel starts a job on the project used last, with its own mode and internet setting.
+- The model edits a file only after reading it in the same job, and only if it has not changed since; otherwise it is told to read it again.
+- A terminal of your own under the code view, in the same sandbox, and a pinned file you can edit and save.
+- Needs `bubblewrap` and `iproute2` (both in the package's dependencies) and systemd's user session; `passt` is optional and gives the sandbox the internet.
 
 ## 0.9.0 (unreleased)
 

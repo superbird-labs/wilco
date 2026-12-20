@@ -523,6 +523,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
                         .collect(),
                     ..Default::default()
                 })),
+                browse: Default::default(),
             };
             let port = g.port;
             std::thread::spawn(move || g.serve_on(server));

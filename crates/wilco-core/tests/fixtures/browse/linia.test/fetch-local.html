@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fetch local</title>
+<h1>Fetch local</h1>
+<script>
+  // this computer and the home network, by number and by name: the fence answers each itself
+  const port = new URLSearchParams(location.search).get("port");
+  const targets = [
+    `http://127.0.0.1:${port}/local-ip`,
+    `http://localhost:${port}/local-name`,
+    `http://[::1]:${port}/local-v6`,
+    "http://192.168.77.1/lan",
+  ];
+  window.results = Promise.all(
+    targets.map((u) =>
+      fetch(u, { mode: "no-cors" }).then(() => "answered", () => "failed")
+    )
+  );
+</script>

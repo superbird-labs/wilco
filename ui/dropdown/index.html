@@ -49,10 +49,12 @@
     <canvas id="trace" aria-hidden="true"></canvas>
     <div class="past"></div>
     <div class="turn">
+      <p class="ctx" hidden></p>
       <p class="me"></p>
       <div class="who" hidden></div>
       <button class="done" type="button" aria-expanded="false" hidden></button>
       <ol class="trail"></ol>
+      <button class="tog" type="button" hidden></button>
       <div class="answer"></div>
       <p class="by"></p>
       <figure class="drawing" hidden>
@@ -82,7 +84,6 @@
         <span class="sep" aria-hidden="true"></span>
         <button id="draw" class="tb" type="button" aria-pressed="false"></button>
         <button id="docs" class="tb" type="button" hidden></button>
-        <button id="web" class="tb" type="button" hidden></button>
         <button id="pc" class="tb" type="button" hidden></button>
         <span class="chip" hidden><span class="what"></span><button class="x" type="button"></button></span>
         <span class="tray-chip" hidden><span class="what"></span><button class="x" type="button"></button></span>
@@ -94,6 +95,7 @@
       </div>
     </div>
     <p class="heard"></p>
+    <p id="asking" class="hidden" aria-live="polite"></p>
   </form>
   <section class="shelf" aria-label="Models">
     <header class="shelf-head">

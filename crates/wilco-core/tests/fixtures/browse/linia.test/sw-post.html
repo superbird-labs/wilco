@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Next</title>
+<button type="button" id="go">Next</button>
+<script>
+  // controlled by a service worker of its own once it has claimed the page
+  window.ready = navigator.serviceWorker.register("/sw.js")
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => navigator.serviceWorker.controller
+      || new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", r)))
+    .then(() => !!navigator.serviceWorker.controller);
+  // a plain button whose script sends a form
+  document.getElementById("go").addEventListener("click", () => {
+    const f = document.createElement("form");
+    f.method = "post";
+    f.action = "/sent.html";
+    const i = document.createElement("input");
+    i.name = "note";
+    i.value = "hello";
+    f.append(i);
+    document.body.append(f);
+    f.submit();
+  });
+</script>

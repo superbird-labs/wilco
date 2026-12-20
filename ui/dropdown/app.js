@@ -11,23 +11,24 @@ import { setupLive } from './live.js';
 import { placeCard } from './place.js';
 import { trace, clear } from './trace.js';
 import { watchNow, short } from './now.js';
-import { crewOf } from './look/crew.js';
+import { crewOf, setLooks } from './look/crew.js';
 import { guess, aboutPicture } from './guess.js';
 import { makeTrail, speaker, setupSpeaker, onTrailClick } from './trail.js';
 import { setupTools } from './tools.js';
 import { runWork } from './work.js';
 import { closeTray, setChip } from './trays.js';
 import { setupDocuments, DOC } from './documents.js';
-import { setupWebpage } from './webpage.js';
 import { setupComputer } from './computer.js';
+import { setupBrowse } from './browse.js';
 import { setupCall, callCard } from './call.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
 const card = $('.card'), input = $('#q'), asked = $('.me'), answer = $('.answer');
+const ctxEl = $('.turn .ctx'), togEl = $('.turn .tog');
 const sheet = $('.sheet'), past = $('.past'), turn = $('.turn'), aloud = $('.turn .aloud'), copyBtn = $('.turn .copy'), trailEl = $('.turn .trail'), doneEl = $('.turn .done');
 const logEl = $('.turn .log'), whoEl = $('.turn .who'), by = $('.turn .by'), laterEl = $('.turn .later'), sendBtn = $('#send'), pickBtn = $('#pick');
-const drawBtn = $('#draw'), addBtn = $('#add'), docsBtn = $('#docs'), webBtn = $('#web'), pcBtn = $('#pc'), chipEl = $('.chip'), readyEl = $('.foot .ready');
+const drawBtn = $('#draw'), addBtn = $('#add'), docsBtn = $('#docs'), pcBtn = $('#pc'), chipEl = $('.chip'), readyEl = $('.foot .ready');
 const stateEl = $('.foot .state'), detailEl = $('.foot .detail');
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -56,7 +57,7 @@ $('.h').prepend(wing);
 for (const [id, icon, label, key, where] of [
   ['models', 'boxes', 'Models', '', 'under'], ['full', 'max', 'Open the full app', '', 'under end'],
   ['back', 'chev', 'Back', 'Esc', 'under'], ['shelf-full', 'max', 'Open in the full app', '', 'under end'],
-  ['add', 'plus', 'Add', '/'], ['draw', 'brush', 'Draw', 'Tab'], ['docs', 'doc', 'Documents', '/doc'], ['web', 'globe', 'Read a web page', '/web'], ['pc', 'monitor', 'Use this computer', '/pc'], ['mic', 'mic', 'Dictate', ''],
+  ['add', 'plus', 'Add', '/'], ['draw', 'brush', 'Draw', 'Tab'], ['docs', 'doc', 'Documents', '/doc'], ['pc', 'monitor', 'Use this computer', '/pc'], ['mic', 'mic', 'Dictate', ''],
   ['voice', 'wave', 'Talk out loud', 'Ctrl Space', 'end'], ['send', 'send', 'Send', 'Enter', 'end'], ['stop', 'stop', 'Stop', '', 'end'],
   ['open', 'ext', 'Open the picture', ''], ['sheets', 'history', 'History', ''], ['fresh', 'newc', 'New conversation', 'Ctrl N', 'end'],
 ]) {
@@ -151,6 +152,7 @@ function today() {
 today();
 
 /* the engine's state: looked at when it changes, never polled at rest */
+let goingOn = false;         // the trail's Go on: the next job continues the stopped one
 let retry = null;            // one look again after the answer, however often the engine changes meanwhile
 async function poll(st = status) {
   status = st;
@@ -265,6 +267,41 @@ async function poll(st = status) {
       });
     }).catch(e => step(`Failed ${e}`).then(() => step('quit')));
   }
+  // WILCO_SELFTEST=browse:<task>: Ask for risky in the Browse tray, then /browse the task (tools/check-browse-app.sh)
+  if (selftest?.startsWith('browse:')) {
+    const task = selftest.slice(7);
+    selftest = 'browse';
+    const step = t => invoke('selftest_step', { step: t });
+    invoke('selftest_private').then(async mine => {
+      if (!mine) return step('Failed not a private check').then(() => step('quit'));
+      pcPrivate = true;
+      // the switch as a person sets it: the tray's Ask for risky
+      browse.open();
+      await browse.refresh();
+      [...document.querySelectorAll('.tray .browse .mode button')].find(b => b.textContent === 'Ask for risky')?.click();
+      for (let i = 0; i < 100; i++) {
+        const on = document.querySelector('.tray .browse .mode button[aria-pressed="true"]');
+        if (on?.textContent === 'Ask for risky') { step('mode Ask for risky'); break; }
+        await new Promise(r => setTimeout(r, 50));
+      }
+      send(task, false, null, 'browse');
+    }).catch(e => step(`Failed ${e}`).then(() => step('quit')));
+  }
+  // WILCO_SELFTEST=code:<project>:<task>: open the project, Ask for risky, run /code there (tools/check-workshop.sh)
+  if (selftest?.startsWith('code:')) {
+    const rest = selftest.slice(5), cut = rest.lastIndexOf(':');
+    const [path, task] = [rest.slice(0, cut), rest.slice(cut + 1)];
+    selftest = 'code';
+    const step = t => invoke('selftest_step', { step: t });
+    invoke('selftest_private').then(async mine => {
+      if (!mine) return step('Failed not a private check').then(() => step('quit'));
+      pcPrivate = true;
+      await invoke('workshop_open', { path });
+      await invoke('workshop_mode', { mode: 'risky' });
+      step('workshop open');
+      send(task, false, null, 'code');
+    }).catch(e => step(`Failed ${e}`).then(() => step('quit')));
+  }
   if (waitingFile && status.kind === 'Ready') {
     hear(waitingFile);
   } else if (pending) {
@@ -276,19 +313,32 @@ async function poll(st = status) {
   }
 }
 
+/* a check's card approved with Enter, as a person would: the keys moved to it first. An
+   always-ask card never takes Enter: its own yes ("Send it") is clicked. A press the card's guard
+   did not take (it had just moved) is pressed again, as a person would, up to four times */
+function approveCard(me, p) {
+  invoke('selftest_step', { step: `approve ${p.what}${p.typed != null ? `: ${p.typed}` : ''}${p.note ? ` (${p.note})` : ''}` });
+  const press = n => {
+    const box = me.trail.asking();
+    if (!box || n > 4) return;
+    if (n > 1) invoke('selftest_step', { step: `pressed again (${n}) ${p.group || ''}` });
+    if (p.group === 'always') box.querySelector('.fix button')?.click();
+    // the card that asks then: a repaint meanwhile draws it anew (and gives it the focus back)
+    else me.trail.asking()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    setTimeout(() => { if (me.trail.asking() === box) press(n + 1); }, 1000);
+  };
+  setTimeout(() => {
+    if (p.group !== 'always') me.trail.asking()?.focus();
+    setTimeout(() => press(1), 700);
+  }, 100);
+}
+
 /* the computer check: every card is approved with Enter, as a person would; after the
    password field is refused, Stop; it reports each, and how the job ended */
 function pcCheck(me) {
   const step = t => invoke('selftest_step', { step: t });
   return p => {
-    if (p.kind === 'Approve') {
-      step(`approve ${p.what}${p.typed != null ? `: ${p.typed}` : ''}${p.note ? ` (${p.note})` : ''}`);
-      setTimeout(() => {
-        const box = me.trail.asking();
-        box?.focus();
-        setTimeout(() => box?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })), 700);
-      }, 100);
-    }
+    if (p.kind === 'Approve') approveCard(me, p);
     if (p.kind === 'StepFailed') {
       step(`failed ${p.text}`);
       if (p.text.includes('password')) setTimeout(() => { step('stop'); $('#stop').click(); }, 1500);
@@ -298,6 +348,69 @@ function pcCheck(me) {
       step(`ended ${p.kind} ${p.text || ''}`);
     }
   };
+}
+
+/* the Browse check: a card for other.test gets Not this; an always-ask card is first given Enter, which must
+   not answer it, then clicked; every other card is approved with Enter. After the card field is
+   refused, Stop. Each is reported, and how the job ended */
+function browseCheck(me, then) {
+  const step = t => invoke('selftest_step', { step: t });
+  return p => {
+    then(p);
+    if (p.kind === 'Approve') {
+      if (/other\.test/.test(`${p.what} ${p.note || ''}`)) return sayNo(me, p);
+      if (p.group === 'always') return enterThenClick(me, p);
+      approveCard(me, p);
+    }
+    if (p.kind === 'StepFailed') {
+      step(`failed ${p.text}`);
+      if (p.text.startsWith('Sign-in fields')) setTimeout(() => { step('stop'); $('#stop').click(); }, 1500);
+    }
+    if (p.kind === 'Done' || p.kind === 'Failed') step(`ended ${p.kind} ${p.text || ''}`);
+  };
+}
+// Enter on an always-ask card, focused and waited on as a person would: it must still ask after it
+function enterThenClick(me, p) {
+  const step = t => invoke('selftest_step', { step: t });
+  setTimeout(() => {
+    const box = me.trail.asking();
+    box?.focus();
+    setTimeout(() => {
+      box?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      setTimeout(() => {
+        if (box?.isConnected && me.trail.asking() === box) step(`Enter left the always card asking: ${p.what}`);
+        approveCard(me, p);
+      }, 1000);
+    }, 700);
+  }, 100);
+}
+// a check's Not this, after the card has been in sight a while
+function sayNo(me, p) {
+  invoke('selftest_step', { step: `no ${p.what}${p.note ? ` (${p.note})` : ''}` });
+  setTimeout(() => [...(me.trail.asking()?.querySelectorAll('.fix button') ?? [])].find(b => b.textContent.includes('Not this'))?.click(), 800);
+}
+
+/* the workshop check: every card approved; once the job ended, the check looks at the project and
+   the full app; the panel shown again after that (wilco toggle), the job is undone */
+function codeCheck(me) {
+  const step = t => invoke('selftest_step', { step: t });
+  return p => {
+    if (p.kind === 'Approve') approveCard(me, p);
+    if (p.kind === 'StepFailed') step(`failed ${p.text}`);
+    if (p.kind === 'Done' || p.kind === 'Failed') {
+      selftest = 'code-ended';
+      step(`workshop ended ${p.kind} ${p.text || ''}`);
+    }
+  };
+}
+async function codeUndo() {
+  const step = t => invoke('selftest_step', { step: t });
+  try {
+    const plan = await invoke('workshop_undo_plan');
+    const v = await invoke('workshop_view');
+    const r = await invoke('workshop_undo', { project: v?.id, keepMine: false, shell: plan.shell });
+    step(`undo ${r.files} files${r.kept_as_left.length || r.skipped.length ? `, left: ${[...r.kept_as_left, ...r.skipped].join(' ')}` : ''}`);
+  } catch (e) { step(`Failed undo ${e}`); }
 }
 
 /* the states check: after the answer, Running now; then Unload the model from there, see it go, quit */
@@ -334,6 +447,7 @@ function archive() {
   const old = turn.cloneNode(true);
   old.className = turn.classList.contains('said') ? 'turn was said' : 'turn was';
   old.querySelector('#again').remove();
+  old.querySelector('.tog').remove();
   old.querySelectorAll('.fix').forEach(f => f.remove());
   old.querySelector('.me').className = 'q';
   old.querySelector('.answer').className = 'a';
@@ -356,6 +470,8 @@ function archive() {
 
 function resetActs() {
   delete turn.dataset.call;
+  ctxEl.hidden = togEl.hidden = true;
+  ctxEl.replaceChildren();
   aloud.hidden = copyBtn.hidden = true;
   turn.querySelector('.acts .cites')?.remove();
   turn.classList.remove('said');
@@ -440,11 +556,13 @@ sheet.addEventListener('scroll', () => {
 });
 // a step's ticking clock is not new words: it never moves the sheet
 new MutationObserver(ms => { if (ms.some(m => m.target.nodeName !== 'TIME')) follow(); }).observe(sheet, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['src', 'hidden'] });
-$('#newest').addEventListener('click', () => { stick = true; follow(); });
+// a card that asks is always seen: the sheet goes to it, however far up the person was reading
+function toNewest() { stick = true; follow(); }
+$('#newest').addEventListener('click', toNewest);
 
 /* asking: a spoken question is answered aloud too, a typed one only in words */
 // `image`: a picture the person added (a path, or a pasted screenshot as a data: address);
-// `kind`: a job with tools (documents, web, computer) instead of a plain answer
+// `kind`: a job with tools (documents, computer, browse) instead of a plain answer
 function send(q, spoken = false, image = null, kind = null) {
   archive();
   anchor = 'end';
@@ -457,6 +575,8 @@ function send(q, spoken = false, image = null, kind = null) {
   answer.textContent = '';
   turn.classList.add('said');
   lastAsk = [q, spoken, image, kind];
+  const going = goingOn;
+  goingOn = false;
   show('asking');
   shelf.hide();
   busy('answer', true);
@@ -465,7 +585,6 @@ function send(q, spoken = false, image = null, kind = null) {
   const me = { stopped: false, words: '', model: '', spoken, picture, kind, t0: Date.now(), trail: makeTrail(trailEl, doneEl) };
   current = me;
   speaker(whoEl, picture ? roleIds.see : kind ? roleIds.work : roleIds.talk);
-  if (kind === 'web') web.tiles(me.trail);
   me.trail.step('read');
   // a call shows no words until hang up: no note to read there
   if (!call.open) pickPop.language(q, picture ? 'see' : spoken ? 'talk-spoken' : 'talk', asked);
@@ -480,14 +599,27 @@ function send(q, spoken = false, image = null, kind = null) {
   if (kind) {
     const live = f => (...a) => { if (me === current && !me.stopped && !me.done) f(...a); };
     if (kind === 'computer') pc.running(true);
+    if (kind === 'browse' && !browse.isOpen) browse.open();
+    if (kind === 'code') codeTurn(me);
     lastEsc = 0;
     runWork(kind, {
       invoke, Channel, trail: me.trail, messages: messages.map(([r, t]) => [r, t]),
-      onWords: live(words), onEnd: live(e => finish(me, e)), goOn: () => $('#again').click(),
-      onWait: live(on => { if (!!me.waiting !== on) { me.waiting = on; jobFoot(me); } }), onNote: live(text => foot('Not done', text)),
+      onWords: live(words),
+      onUnsay: live(n => { me.words = me.words.slice(0, me.words.length - n); answer.replaceChildren(render(me.words)); }),
+      onEnd: live(e => finish(me, e)), goingOn: going,
+      goOn: () => { goingOn = true; $('#again').click(); goingOn = false; },
+      onWait: live(on => { if (on) toNewest(); if (!!me.waiting !== on) { me.waiting = on; jobFoot(me); } }), onNote: live(text => foot('Not done', text)),
+      // a PDF the job saved goes to Documents with one tap, after the job too
+      onRead: path => docs.add([path]),
       // a desk job's pieces go to its tray; in the computer check, to the check instead
-      onPiece: kind !== 'computer' ? null : selftest === 'pc' && pcPrivate ? pcCheck(me) : live(pc.piece),
-    }).then(live(m => { me.model = m || ''; if (m) speaker(whoEl, m); if (!me.words) jobFoot(me); }));
+      onPiece: kind === 'code' && selftest === 'code' && pcPrivate ? codeCheck(me)
+        : kind === 'browse' && selftest === 'browse' && pcPrivate ? browseCheck(me, live(browse.onPiece))
+        : kind === 'browse' ? live(browse.onPiece)
+        : kind !== 'computer' ? null : selftest === 'pc' && pcPrivate ? pcCheck(me) : live(pc.piece),
+      // the job clock as the workshop counts it (it stops while a yes waits)
+      onShop: live(p => { if (p.kind === 'Turn') { me.secs = p.secs; if (own[1] === me.shown) jobFoot(me); } }),
+      crew: () => { const who = me.model || roleIds.work; return who ? nameOf(who) : 'Wilco'; },
+    }).then(live(m => { me.model = m || ''; if (m) speaker(whoEl, m); if (m && kind === 'code') shopLine(me); if (!me.words) jobFoot(me); }));
     return;
   }
   const on = new Channel();
@@ -560,7 +692,10 @@ function finish(me, error) {
   const failed = me.stopped ? null : error;
   if (me.stopped && me.kind) me.trail.stop();
   if (me.kind === 'computer') pc.running(false);
-  me.trail.end(failed, roomFix(failed, me.model || (me.picture ? roleIds.see : roleIds.talk)));
+  // the job ended (or was stopped): what the browser holds now
+  if (me.kind === 'browse') browse.refresh();
+  if (me.kind === 'code') { clearInterval(me.tick); input.placeholder = PLACEHOLDER[mode]; }
+  me.trail.end(failed, roomFix(failed, me.model || (me.picture ? roleIds.see : roleIds.talk)) ?? shopFix(failed));
   lastWords = !!me.words;
   // a question with no answer is dropped, so the conversation keeps alternating; an answer
   // cut into out loud keeps only what was said
@@ -572,7 +707,7 @@ function finish(me, error) {
   if (me.words) {
     aloud.dataset.words = me.words;
     aloud.hidden = copyBtn.hidden = false;
-    if (me.kind === 'documents' || me.kind === 'web') docs.cite(turn.querySelector('.acts'), me.words);
+    if (me.kind === 'documents') docs.cite(turn.querySelector('.acts'), me.words);
   }
   if (me.model && me.words) logEl.textContent = `${nameOf(me.model)}, ${end - me.t0 < 500 ? '<1' : Math.round((end - me.t0) / 1000)} s, over`;
   if (selftest === 'talking') invoke('selftest_step', { step: `answered by ${me.model || '?'}${me.picture ? ' with the picture' : ''}: ${me.words.replace(/\s+/g, ' ')}` });
@@ -645,20 +780,18 @@ function sendAdded(q) {
   waitingFile = null;
   send(q || 'What is in this picture?', false, a.path || a.data);
 }
-/* with documents or web pages attached, Enter asks about them */
+/* with documents attached, Enter asks about them */
 function sendDocs(q) {
   if (!q) return;
   if (docs.reading) return foot('Reading', 'Ask once the documents are read');
-  if (web.getting) return foot('Getting the page', 'Ask once it is read');
-  const what = !web.count ? 'the documents' : web.count + docs.count === 1 ? 'the page' : 'them';
-  if (drawing.active) return foot('Drawing', `Ask about ${what} once the picture is done`);
-  if (status.kind !== 'Ready') return foot('Getting ready', `Ask about ${what} once it is`);
+  if (drawing.active) return foot('Drawing', 'Ask about the documents once the picture is done');
+  if (status.kind !== 'Ready') return foot('Getting ready', 'Ask about the documents once it is');
   input.value = '';
   flip = null;
   waitingFile = null;
   closeTray();
   showField();
-  send(q, false, null, web.count ? 'web' : 'documents');
+  send(q, false, null, 'documents');
 }
 /* with the private desk's tray open, Enter gives the task to the one who looks; the tray stays */
 function sendComputer(q) {
@@ -669,6 +802,62 @@ function sendComputer(q) {
   waitingFile = null;
   showField();
   send(q, false, null, 'computer');
+}
+/* /browse <task>, or the task with the Browse tray open: the crew's browser on the private desk; the tray stays */
+async function sendBrowse(task) {
+  if (added || docs.count) return foot('Not done', "Attachments don't go to Browse.");
+  if (!toolsHere.browse) await readTools();
+  const t = toolsHere.browse;
+  if (!t) return foot('Not done', toolsFailed ? 'Could not check the tools. Try again.' : 'Browse is not offered here.');
+  if (!t.works) return foot('Not done', t.why || '');
+  if (!task.trim()) return foot('Not done', 'Write the task after /browse');
+  if (drawing.active) return foot('Drawing', 'Give the task once the picture is done');
+  if (status.kind !== 'Ready') return foot('Getting ready', 'Give the task once it is');
+  input.value = '';
+  flip = null;
+  waitingFile = null;
+  showField();
+  send(task.trim(), false, null, 'browse');
+}
+/* /code <task>: a workshop job on the project used last, followed here like any tool job (s16 F) */
+const SHOP_MODES = { everything: 'Ask for everything', risky: 'Ask for risky', free: 'Free in the sandbox' };
+const NO_PROJECT = 'Open a project in the workshop first.';
+const shopFix = e => (e === NO_PROJECT ? { label: 'Open the workshop', icon: 'max', act: () => openApp('workshop') } : null);
+const took = s => (s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`);
+function sendCode(task, q) {
+  const t = toolsHere.code;
+  if (!t.works) return foot('Not done', t.why || '');
+  if (!task.trim()) return foot('Not done', 'Write the task after /code');
+  if (drawing.active) return foot('Drawing', 'Give the task once the picture is done');
+  if (status.kind !== 'Ready') return foot('Getting ready', 'Give the task once it is');
+  input.value = '';
+  flip = null;
+  waitingFile = null;
+  showField();
+  send(task.trim(), false, null, 'code');
+  asked.textContent = q;
+}
+function codeTurn(me) {
+  input.placeholder = 'Steer the job';
+  me.secs = 0;
+  // the foot counts on, unless something else was said there since
+  me.tick = setInterval(() => { if (!me.waiting) me.secs++; if (own[1] === me.shown) jobFoot(me); }, 1000);
+}
+// the job started: where it works and how it asks, from the workshop's own view; the way there
+function shopLine(me) {
+  togEl.hidden = false;
+  invoke('workshop_view').then(v => {
+    if (!v || me !== current) return;
+    me.place = v.name;
+    ctxEl.replaceChildren(ic('term'), `Workshop, ${v.name}, ${SHOP_MODES[v.mode] ?? ''}`);
+    ctxEl.hidden = false;
+    if (own[1] === me.shown) jobFoot(me);
+  }).catch(() => {});
+}
+async function steer(text) {
+  try { await invoke('workshop_steer', { text }); } catch (e) { return foot('Not done', String(e)); }
+  if (input.value.trim() === text) input.value = '';
+  showField();
 }
 const drawing = setupDrawing({
   invoke, Channel, busy, show,
@@ -709,11 +898,23 @@ $('.ask').addEventListener('submit', e => {
   e.preventDefault();
   if (hearing?.talk) return hearing.finish(true);
   const q = input.value.trim();
-  if ((!q && !added) || card.dataset.state === 'asking') return;
+  // while a workshop job runs, the words steer it
+  if (card.dataset.state === 'asking') return q && current?.kind === 'code' && !current.done ? steer(q) : undefined;
+  if (!q && !added) return;
   heardEl.textContent = '';
+  const code = /^\/code(?:\s+([\s\S]*))?$/.exec(q);
+  if (code) {
+    // the words stay in the field, and what the tray holds stays there too
+    if (added || docs.count) return foot('Not done', "Attachments don't go to the workshop.");
+    if (!toolsHere.code) return codeLater(code[1] ?? '', q);
+    return sendCode(code[1] ?? '', q);
+  }
+  const browsing = /^\/browse(?:\s+([\s\S]*))?$/.exec(q);
+  if (browsing) return sendBrowse(browsing[1] ?? '');
   if (added) return sendAdded(q);
   if (pc.isOpen) return sendComputer(q);
-  if (docs.count || web.count) return sendDocs(q);
+  if (browse.isOpen) return sendBrowse(q);
+  if (docs.count) return sendDocs(q);
   if (drawing.active && isRecording(q)) return foot('Drawing', 'Give the recording once the picture is done');
   const g = flip ? { mode: flip.to, text: q } : guess(q, mode);
   if (g.mode === 'draw' && drawing.active) return foot('Drawing', 'One picture at a time. Ask again once this one is done');
@@ -781,20 +982,19 @@ function enterDoes() {
 }
 function showField() {
   // a "/" word that names a tool picks from the menu: it is not words to send
-  const typed = slashing ? '' : input.value.trim(), does = added ? 'ask' : pc.isOpen ? 'computer' : web.count ? 'web' : docs.count ? 'documents' : enterDoes();
+  const typed = slashing ? '' : input.value.trim(), does = added ? 'ask' : pc.isOpen ? 'computer' : browse.isOpen ? 'browse' : docs.count ? 'documents' : enterDoes();
   drawBtn.setAttribute('aria-pressed', String(does === 'draw'));
   // a chip takes the tools' place
-  drawBtn.hidden = !!added || does === 'documents' || does === 'web' || does === 'computer';
+  drawBtn.hidden = !!added || does === 'documents' || does === 'computer' || does === 'browse';
   docsBtn.hidden = drawBtn.hidden || !toolsHere.documents?.works;
-  webBtn.hidden = drawBtn.hidden || !toolsHere.web?.works;
   pcBtn.hidden = drawBtn.hidden || !toolsHere.computer?.works;
   sendBtn.disabled = !typed && !added;
   const named = id => (id ? nameOf(id) : '');
   const job = added?.kind || (!typed && adding) || does;
-  const reads = toolsHere.documents?.who, gets = toolsHere.web?.who, looks = toolsHere.computer?.who;
+  const reads = toolsHere.documents?.who, looks = toolsHere.computer?.who, browses = toolsHere.browse?.who;
   const [id, line, act] = {
     computer: [looks, `${named(looks) || 'Wilco'} looks at the private desk`, looks ? `Ask ${named(looks)}` : 'Ask'],
-    web: [gets, `${named(gets) || 'Wilco'} reads ${web.count + docs.count === 1 ? 'it' : 'them'}, slow and careful`, gets ? `Ask ${named(gets)}` : 'Ask'],
+    browse: [browses, `${named(browses) || 'Wilco'} browses on the private desk`, browses ? `Ask ${named(browses)}` : 'Ask'],
     documents: [reads, `${named(reads) || 'Wilco'} reads them, slow and careful`, reads ? `Ask ${named(reads)}` : 'Ask'],
     recording: [roleIds.listen, `${named(roleIds.listen) || 'Wilco'} writes it out`, 'Write it out'],
     photo: [roleIds.see, `${named(roleIds.see)} looks at it`, `Ask ${named(roleIds.see)}`],
@@ -826,9 +1026,15 @@ input.addEventListener('keydown', e => {
   if (tools.key(e)) return e.stopPropagation();
   if (e.key === 'Enter' && e.altKey) { e.preventDefault(); return flipHint(); }
   if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && input.value.trim()) { e.preventDefault(); return flipHint(); }
+  // from the empty field, Tab moves to the approval waiting, onto Do it
+  const waiting = !e.shiftKey && !e.ctrlKey && !e.altKey && current && !current.done && current.trail.asking()?.querySelector('button');
+  if (e.key === 'Tab' && waiting) { e.preventDefault(); return waiting.focus(); }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('.ask').requestSubmit(); }
 });
 /* who answers (roles(), the talk role) and who draws (models()); the header's picker names the one that answers */
+/* the person's own names, faces and lines; read at the start and whenever the panel is shown again.
+   shortcut: items already drawn keep their old face until redrawn; fine while a look changes rarely */
+const readLooks = () => invoke('looks').then(v => { setLooks(v); return whoDoesIt(); }).catch(() => {});
 async function whoDoesIt() {
   const [r, m] = await Promise.all([invoke('roles').catch(() => null), invoke('models').catch(() => null), readTools()]);
   roleIds = Object.fromEntries((r?.roles || []).map(x => [x.role, x.current]));
@@ -839,12 +1045,20 @@ async function whoDoesIt() {
   showPicker();
   showField();
 }
-/* the tools that work here; what the conversation holds changes it (no computer with a web page) */
-let toolsAsked = 0;
+/* the tools that work here */
+let toolsAsked = 0, toolsFailed = false;
 async function readTools() {
   const n = ++toolsAsked, t = await invoke('tools_available').catch(() => null);
   // an older answer that comes back late never overwrites a newer one
-  if (n === toolsAsked) toolsHere = Object.fromEntries((t || []).map(x => [x.id, x]));
+  if (n === toolsAsked) { toolsFailed = !t; toolsHere = Object.fromEntries((t || []).map(x => [x.id, x])); }
+}
+/* /code before the tool list is in: still coming says so; after a failed read, this /code reads again */
+async function codeLater(task, q) {
+  const retry = toolsFailed, read = readTools();
+  if (retry) await read;
+  if (toolsHere.code) return sendCode(task, q);
+  if (toolsFailed) return foot('Not done', 'Could not check the tools. Try again.');
+  foot('Getting ready', 'Give the task once it is');
 }
 /* the header's picker: who answers, or while a documents tray is open, who reads them (s12 frame C) */
 function showPicker() {
@@ -860,15 +1074,14 @@ function showPicker() {
 // so does what Enter does: with the desk's tray open, it gives the task
 new MutationObserver(() => { showPicker(); showField(); }).observe($('.tray'), { attributes: true, attributeFilter: ['hidden'], childList: true });
 const docs = setupDocuments({ invoke, Channel, tell: e => foot('Not done', e), onChange: () => held() });
-const web = setupWebpage({ invoke, tell: e => foot('Not done', e), onChange: () => { held(); readTools().then(showField); } });
 const pc = setupComputer({ invoke, tell: e => foot('Not done', e), onStop: () => $('#stop').click() });
+const browse = setupBrowse({ invoke, tell: e => foot('Not done', e), onStop: () => $('#stop').click(), Channel, onGot: () => readTools() });
 // `wilco desk stop` (the wing's menu) ended the desk
 window.__TAURI__.event?.listen('desk', () => pc.refresh());
 /* the field's chip: what the conversation holds, with one x for all of it */
 function held() {
   const n = (k, w) => (k ? `${k} ${w}${k === 1 ? '' : 's'}` : '');
-  const text = [n(docs.count, 'document'), n(web.count, 'page')].filter(Boolean).join(', ');
-  setChip(text || null, () => { docs.removeAll(); web.removeAll(); }, docs.count ? 'doc' : 'globe');
+  setChip(n(docs.count, 'document') || null, () => docs.removeAll(), 'doc');
   showField();
 }
 showField();
@@ -1331,7 +1544,6 @@ function putAwayConversation() {
   setAdded(null);
   messages = [];
   docs.clear();
-  web.clear();
   closeTray();
   later = [];
   showLater();
@@ -1372,7 +1584,6 @@ async function goOn(id) {
     past.append(t);
   }
   docs.reopened(s.attached || []);
-  web.reopened(s.attached || []);
   show('answered');
   foot('Going on', s.title);
   input.focus();
@@ -1418,7 +1629,8 @@ $('.jobs').addEventListener('click', e => {
 // a tool the backend says does not work here keeps its row, saying why, and opens nothing (Add a model, when that is the fix)
 const toolRow = (id, row) => {
   const t = toolsHere[id];
-  const fix = t?.fix === 'add_model' ? { label: 'Add a model', act: () => openApp('models/add') } : null;
+  const fix = t?.fix === 'add_model' ? { label: 'Add a model', act: () => openApp('models/add') }
+    : t?.fix === 'get_browser' ? { label: 'Get a browser', act: () => browse.getBrowser() } : null;
   return !t ? [] : t.works ? [row] : [{ ...row, who: t.why, off: true, fix }];
 };
 const tools = setupTools({
@@ -1428,8 +1640,9 @@ const tools = setupTools({
     ...toolRow('documents', { id: 'documents', group: 'Add', icon: 'doc', name: 'Document', who: 'PDF, text, notes', key: '/doc', word: 'doc' }),
     { id: 'recording', group: 'Add', icon: 'ear', name: 'Recording to write out', who: `${roleIds.listen ? nameOf(roleIds.listen) : 'Wilco'} writes every word`, key: '/rec', word: 'rec' },
     { id: 'draw', group: 'Do', icon: 'brush', name: 'Draw', who: `${drawsWith || 'Wilco'} paints what you describe`, key: 'Tab', word: 'draw' },
-    ...toolRow('web', { id: 'web', group: 'Do', icon: 'globe', name: 'Read a web page', who: 'Open a page and ask about it', key: '/web', word: 'web' }),
     ...toolRow('computer', { id: 'computer', group: 'Do', icon: 'monitor', name: 'Use this computer', who: 'Looks, asks before it acts', key: '/pc', word: 'pc' }),
+    ...toolRow('browse', { id: 'browse', group: 'Do', icon: 'compass', name: 'Browse', who: toolsHere.browse?.who ? nameOf(toolsHere.browse.who) : 'Wilco', key: '/browse', word: 'browse' }),
+    ...(toolsHere.code?.works ? [{ id: 'code', group: 'Do', icon: 'term', name: 'Code in a project', who: `${nameOf(toolsHere.code.who)} works in ${toolsHere.code.place ?? 'the project you open in the workshop'}`, key: '/code', word: 'code' }] : []),
     { id: 'talk', group: 'Do', icon: 'wave', name: 'Talk out loud', who: 'Say it, hear the answer', key: 'Ctrl Space', word: 'talk' },
   ],
   onToggle: on => {
@@ -1440,8 +1653,9 @@ const tools = setupTools({
   onPick: id => {
     if (id === 'talk') return startCall();
     if (id === 'documents') docs.open();
-    else if (id === 'web') return web.open();
     else if (id === 'computer') pc.open();
+    else if (id === 'browse') browse.open();
+    else if (id === 'code') { input.value = '/code '; showField(); }
     else if (id === 'draw') { if (enterDoes() !== 'draw') flipHint(); }
     else startAdding(id);
     input.focus();
@@ -1452,9 +1666,10 @@ addBtn.addEventListener('click', () => {
   input.focus();
 });
 docsBtn.addEventListener('click', () => { docs.open(); input.focus(); });
-webBtn.addEventListener('click', () => web.open());
 pcBtn.addEventListener('click', () => { pc.open(); input.focus(); });
 $('#full').addEventListener('click', () => openApp());
+togEl.append(ic('max'), 'Open the workshop');
+togEl.addEventListener('click', () => openApp('workshop'));
 const first = setupFirstRun({
   invoke, Channel, busy, foot,
   // the first-run check (WILCO_SELFTEST=first): say the sheet is up and what it offers
@@ -1507,6 +1722,57 @@ function pendingTalk() {
   invoke('take_talk').then(t => { if (t && !hearing) startCall(); }).catch(() => {});
 }
 window.__TAURI__.event?.listen('talk-now', pendingTalk);
+// an app on this computer drives the crew's browser (`wilco browse …`): its steps and cards in a
+// turn of its own beside whatever the panel shows, answered here; hiding the panel says no in the
+// app, Stop ends the session
+let outsider = null;
+window.__TAURI__.event?.listen('outside', e => {
+  const p = e.payload;
+  // the Browse tray shows the browser as the session leaves it, as it does for the crew's job
+  if (p.kind === 'Begin' || p.kind === 'End') browse.refresh();
+  else browse.onPiece(p);
+  if (p.kind === 'Begin') {
+    const el = document.createElement('div'), q = document.createElement('p'), pill = document.createElement('button'), ol = document.createElement('ol');
+    el.className = 'turn was outside';
+    el.dataset.live = '';
+    q.className = 'q';
+    q.textContent = `${p.caller} uses Browse`;
+    pill.className = 'done';
+    pill.type = 'button';
+    ol.className = 'trail';
+    el.append(q, pill, ol);
+    past.append(el);
+    outsider = { caller: p.caller, el, trail: makeTrail(ol, pill), using: `${p.caller} is using Browse. Stop ends it.` };
+    return foot('Working', outsider.using);
+  }
+  const me = outsider;
+  if (!me) return;
+  // New took the sheet's turns away meanwhile: the session's own comes back
+  if (!me.el.isConnected) past.append(me.el);
+  if (p.kind === 'Step') return me.trail.step(p.tool, { key: p.id, text: p.text, doneText: p.done_text });
+  if (p.kind === 'StepDone') return me.trail.close(p.id);
+  if (p.kind === 'StepFailed') return me.trail.fail(p.id, p.text);
+  if (p.kind === 'Answered') { foot('Working', me.using); return me.trail.answered(p.id); }
+  if (p.kind === 'Approve') {
+    foot('Waiting for you', me.using);
+    me.trail.approve(p.id, p, yes => invoke('approve', { id: p.id, yes }).catch(err => foot('Not done', String(err))), me.caller);
+    toNewest();
+    // the Browse check: an outside app's open is let go, its click is not
+    if (selftest === 'browse' && pcPrivate) {
+      const box = me.trail.asking();
+      invoke('selftest_step', { step: `outside card ${box?.getClientRects().length ? 'in sight' : 'out of sight'}` });
+      return /wants to click/.test(p.what) ? sayNo(me, p) : approveCard(me, p);
+    }
+    return;
+  }
+  if (p.kind === 'End') {
+    outsider = null;
+    delete me.el.dataset.live;
+    me.trail.end(null);
+    foot('Done', p.text);
+  }
+});
+$('#stop').addEventListener('click', () => { if (outsider) invoke('stop'); });
 // the wing's menu, `wilco call mute|unmute|hangup`: the call's own buttons, panel open or not
 window.__TAURI__.event?.listen('call', e => {
   if (e.payload === 'hangup') return hangUp();
@@ -1559,12 +1825,15 @@ addEventListener('mousedown', e => {
 });
 // put away by the hotkey or `wilco toggle`, if the page is told
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) readLooks();
   if (selftest === 'talking') invoke('selftest_step', { step: `page ${document.hidden ? 'hidden' : 'shown'}` });
+  if (selftest === 'code-ended' && document.hidden) selftest = 'code-away';
+  if (selftest === 'code-away' && !document.hidden) { selftest = 'code-undone'; codeUndo(); }
   if (document.hidden) putAway();
 });
-// an approval waiting takes the focus back, so Enter can answer it
-// (armed afresh); words in the field keep it there
-addEventListener('focus', () => { if (input.value || !current || current.done || !current.trail.focusAsk()) input.focus(); });
+readLooks();
+// the window coming back gives the keys to the field, never to an approval (a habitual Enter would answer it)
+addEventListener('focus', () => input.focus());
 
 /* while a job runs, Esc answers an approval no, and twice in a row stops the job (the panel stays) */
 const TWICE = 1500;
@@ -1580,7 +1849,7 @@ function escJob() {
 // a job's footer: waiting for the person, or working, with who does it
 function jobFoot(me) {
   const who = me.model || roleIds.work;
-  foot(me.waiting ? 'Waiting for you' : 'Working', who ? nameOf(who) : '');
+  foot(me.waiting ? 'Waiting for you' : 'Working', me.shown = me.place ? `in ${me.place}, ${took(me.secs)}` : who ? nameOf(who) : '');
 }
 
 /* the live strands: listening, or speaking; thinking and writing show in the trail */

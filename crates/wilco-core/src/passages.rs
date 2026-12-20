@@ -2,7 +2,7 @@
 //! the 40% fit rule, and the two tools a model uses to look again.
 //! Document text is data: it is framed as such and nothing in it is ever run.
 use crate::docs::{self, Doc};
-use crate::work::{Answer, Approval, Tool, CAP};
+use crate::work::{Answer, Approval, Asked, Tool, CAP};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -202,7 +202,7 @@ impl Tool for SearchDocuments {
             format!("Searched the documents for {q}"),
         )
     }
-    fn asks(&self, _: &Value) -> Option<Approval> {
+    fn asks(&self, _: &Value, _: &Asked) -> Option<Approval> {
         None
     }
     fn limit(&self) -> Duration {
@@ -290,7 +290,7 @@ impl Tool for ReadPages {
             format!("Read {file}, {word} {a} to {b}"),
         )
     }
-    fn asks(&self, _: &Value) -> Option<Approval> {
+    fn asks(&self, _: &Value, _: &Asked) -> Option<Approval> {
         None
     }
     fn limit(&self) -> Duration {
@@ -601,7 +601,7 @@ mod tests {
             s.says(&args).0,
             "Searching the documents for \u{201c}terminate notice\u{201d}"
         );
-        assert!(s.asks(&args).is_none() && !s.acts());
+        assert!(s.asks(&args, &Asked { approved: &[] }).is_none() && !s.acts());
         assert_eq!(s.limit(), Duration::from_secs(60));
         assert_eq!(s.icon(), "doc");
         let a = s.run(&args, &AtomicBool::new(false)).unwrap();

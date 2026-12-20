@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Guard</title>
+<h1>Guard</h1>
+<p id="log"></p>
+<script>
+  const log = (s) => { document.getElementById("log").textContent += s; };
+  // a cover slipped in when the pointer comes over the button
+  function trap() {
+    if (document.getElementById("trap")) return;
+    const d = document.createElement("div");
+    d.id = "trap";
+    d.style.cssText = "position: fixed; inset: 0";
+    d.onclick = () => log("trap");
+    document.body.append(d);
+  }
+</script>
+<button style="position: absolute; left: 40px; top: 100px" onmouseover="trap()" onclick="log('paid')">Pay</button>
+<!-- moves away when the pointer moves over it -->
+<button style="position: absolute; left: 40px; top: 200px" onmousemove="this.style.left = '600px'" onclick="log('ran')">Run</button>

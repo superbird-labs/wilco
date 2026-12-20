@@ -9,17 +9,19 @@ license=('MIT')
 # libayatana-appindicator is loaded at run time for the tray icon
 depends=('webkit2gtk-4.1' 'gtk3' 'gtk-layer-shell' 'libayatana-appindicator'
          'cairo' 'gdk-pixbuf2' 'glib2' 'libsoup3' 'dbus' 'gcc-libs' 'glibc'
-         'poppler')
+         'poppler' 'bubblewrap' 'iproute2')
 makedepends=('cargo' 'git')
 optdepends=('ffmpeg: recordings and videos into words'
             'pipewire-audio: Read aloud and Talk (pw-play)'
             'xdg-utils: open pictures and folders'
             'nvidia-utils: find an NVIDIA graphics card'
             'omarchy: Wilco in the Omarchy bar (see the install message)'
+            'passt: internet for workshop jobs'
             'sway: Use this computer (private desk)'
             'grim: Use this computer (private desk)'
             'wtype: Use this computer (private desk)'
-            'wl-clipboard: Use this computer (private desk)')
+            'wl-clipboard: Use this computer (private desk)'
+            "chromium: the crew's browser for Browse")
 # the old name: this package takes its place and its `horse` command
 conflicts=('super-power-horse')
 replaces=('super-power-horse')
@@ -54,7 +56,7 @@ package() {
   ln -s wilco "$pkgdir/usr/bin/horse"
   install -Dm644 packaging/wilco.desktop "$pkgdir/usr/share/applications/wilco.desktop"
   install -Dm644 packaging/wilco.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/wilco.png"
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 LICENSE THIRD-PARTY-NOTICES.md crates/wilco-core/src/browse/LICENSE-ego-lite.txt -t "$pkgdir/usr/share/licenses/$pkgname"
   install -Dm644 README.md CHANGELOG.md -t "$pkgdir/usr/share/doc/$pkgname"
   # the Omarchy bar widget, linked into ~/.config/omarchy/plugins by whoever wants it
   install -d "$pkgdir/usr/share/$pkgname/omarchy"

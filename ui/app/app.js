@@ -10,7 +10,12 @@ import { wing } from '../look/wing.js';
 import { crewOf } from '../look/crew.js';
 import { icl } from './icons.js';
 import { setupCrew, drawGauge, nameOf } from './crew.js';
+import { setupLookEdit } from './look-edit.js';
 import { setupSettings, sleepNote } from './settings.js';
+import { setupWorkshop, MODES } from './workshop.js';
+import { diffRows, codeRows } from './shop-code.js';
+import { ansi } from './shop-term.js';
+import { langOf } from './highlight.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -32,11 +37,11 @@ const IMAGE = /\.(png|jpe?g|webp|gif)$/i;
 /* the rail and the pages: each page is a hash */
 $('.rail .brand').prepend(wing());
 for (const a of $$('[data-ic]')) a.prepend(ic(a.dataset.ic));
-for (const s of $$('.search')) s.prepend(ic('search'));
+for (const s of $$('.search')) s.prepend(ic(s.closest('form.link') ? 'link' : 'search'));
 $('#copy').append(ic('copy'));
 $('#delete').append(ic('trash'));
 $('.vitals h3').prepend(icl('plug'));
-const PAGES = { today: 'today', sessions: 'sessions', pictures: 'pictures', computer: 'machine', models: 'crew', roles: 'roles', settings: 'settings' };
+const PAGES = { today: 'today', sessions: 'sessions', pictures: 'pictures', computer: 'machine', models: 'crew', roles: 'roles', settings: 'settings', workshop: 'workshop' };
 function route() {
   // models/<id> is a model's dossier, models/add is Add a model
   const [want, ...sub] = location.hash.slice(1).split('/');
@@ -57,6 +62,8 @@ function route() {
     if (routed && sheets.some(x => x.id === routed)) { show(routed, true); routed = null; } else if (routed && !loading) loading = load().finally(() => { loading = null; });
   }
   if (key === 'settings') settings.show(sub[0]);
+  // workshop/<id>: that project, opened first
+  if (key === 'workshop') { let p = ''; try { p = decodeURIComponent(sub.join('/')); } catch { p = ''; } shop.show(p); }
   if (id === 'add') { crew.refresh(); if (!looked) { looked = true; more.search(null); } } else if (key === 'models') { crew.show(id); if (!id) modelList(); else invoke('settings').then(st => { if (st) $('.acts3 .note').textContent = sleepNote(st.sleep_minutes); }).catch(() => {}); }
 }
 function go(key) {
@@ -100,9 +107,10 @@ async function picture(s, name = s.files?.[0]) {
 }
 
 /* what a session is: its tile in the list, and the page it opens as */
-const TILE = { call: 'phone', documents: 'file', page: 'globe', job: 'monitor', picture: 'brush', recording: 'wave', photo: 'img', typed: 'msg', said: 'vol' };
+const TILE = { workshop: 'term', call: 'phone', documents: 'file', page: 'globe', job: 'monitor', picture: 'brush', recording: 'wave', photo: 'img', typed: 'msg', said: 'vol' };
 function kindOf(s) {
   const att = s.attached ?? [];
+  if (s.kind === 'workshop') return 'workshop';
   if (s.calls?.length) return 'call';
   if (s.kind === 'listen') return 'recording';
   if (s.kind === 'speak') return 'said';
@@ -138,6 +146,7 @@ function used(s) {
 function row(s) {
   const k = kindOf(s), who = whoOf(s), name = who ? nameOf(who) : '';
   const what = {
+    workshop: ['workshop', s.workshop?.name, s.workshop?.ended?.state === 'undone' && 'undone'],
     call: [count(s.calls?.length ?? 0, 'call', 'calls'), callsMs(s) && dur(callsMs(s))],
     documents: [used(s)], page: [`read ${used(s)}`], job: [count(s.steps?.length ?? 0, 'a step', 'steps')],
     picture: ['picture', s.took_ms && `${secsOf(s.took_ms)} s`],
@@ -245,9 +254,13 @@ const withRole = id => [nameOf(id), role(id)].filter(Boolean).join(', ');
 const crewCard = (id, name = nameOf(id)) => el('div', { className: 'crewc' }, portrait(id, 'portrait'), el('div', {}, el('b', { textContent: name }), el('span', { textContent: crewOf(id).line })));
 const factList = rows => el('dl', { className: 'facts' }, ...rows.filter(r => r[1]).flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })]));
 const longWhen = s => `${new Date(s.created * 1000).toLocaleDateString('en-GB', { dateStyle: 'long' })}, ${hhmm(s.created)}`;
+// one press at a time: the button is off while its call runs
 function act(icon, label, run) {
   const b = el('button', { className: 'tog', type: 'button' }, icl(icon), label);
-  b.addEventListener('click', () => run().catch(e => { side.querySelector('.said')?.remove(); side.append(el('p', { className: 'said', textContent: String(e) })); }));
+  b.addEventListener('click', () => {
+    b.disabled = true;
+    run().catch(e => { side.querySelector('.said')?.remove(); side.append(el('p', { className: 'said', textContent: String(e) })); }).finally(() => { b.disabled = false; });
+  });
   return b;
 }
 const pickUp = (s, how) => () => invoke('pick_up', { id: s.id, how });
@@ -389,6 +402,14 @@ async function show(id, focus) {
     aside.push(el('div', { className: 'used' }, el('h4', { textContent: 'Used' }), ...(s.attached ?? []).map(a => el('div', { className: 'doc' },
       el('span', { className: 'tile' }, icl(a.kind === 'page' ? 'globe' : 'file')), el('div', {}, el('b', { textContent: a.name }), el('small', { textContent: a.kind === 'page' ? a.from : count(a.pages, 'a page', 'pages') }))))));
     if (s.model) aside.push(crewCard(s.model));
+  } else if (pg === 'workshop') {
+    const w = s.workshop ?? {}, steps = s.steps ?? [];
+    meta = `${nameOf(s.model)} worked in ${w.name}, ${modeLabel(w.mode)}. ${[when, s.took_ms && dur(s.took_ms), count(steps.length, 'a step', 'steps')].filter(Boolean).join(', ')}.`;
+    const trail = el('ol', { className: 'trail' }, ...steps.slice(0, STEPS).map(t => shopStep(s, t)));
+    if (steps.length > STEPS) trail.append(el('li', { className: 'st', textContent: `and ${steps.length - STEPS} more steps` }));
+    kids.push(trail);
+    aside.push(...shopAside(s, w, kids));
+    if (s.model) aside.push(crewCard(s.model));
   } else if (s.kind === 'speak') {
     meta = `Said out loud. ${when}.`;
     kids.push(el('p', { className: 'a', textContent: s.prompt }));
@@ -410,6 +431,105 @@ async function show(id, focus) {
   // a picture's Delete sits under its actions; the others keep it in the head
   if (pg === 'picture') side.append(el('div', { className: 'row2' }, del)); else $('.sheet-h').append(del);
   sheet.scrollTop = 0;
+}
+
+/* Redo works on the workshop's open project: it opens this one first, found by its id.
+   What that would end (another project's shell or unsaved edit, this one's shell) is
+   said first, and the person goes on only by Redo anyway. */
+async function redoJob(s, w) {
+  side.querySelector('.redo-ask')?.remove();
+  const r = (await invoke('workshop_projects'))?.projects?.find(x => x.id === w.project_id);
+  if (!r) throw GONE;
+  const now = await invoke('workshop_view').catch(() => null);
+  const other = now && now.id !== r.id;
+  const warn = [];
+  if (other) warn.push(`${now.name} is open in the workshop. Redo opens ${r.name} there instead.`);
+  if (other && now.shell) warn.push(`Your shell in ${now.name} stops, and whatever runs in it ends.`);
+  if (shop.unsaved()) warn.push('What you typed in the pinned file and did not save is lost.');
+  if (!other && now?.shell) warn.push(SHELL_STOPS);
+  const run = async () => {
+    await invoke('workshop_open', { path: r.path });
+    // only a shell the person was told about may be stopped; one started since makes the backend say so
+    await invoke('workshop_redo', { job: w.job, shell: !other && !!now?.shell });
+    await load(s.id);
+  };
+  if (!warn.length) return run();
+  const anyway = act('again', 'Redo anyway', async () => { box.remove(); await run(); });
+  anyway.className = 'b-btn b-secondary';
+  const cancel = el('button', { type: 'button', className: 'b-btn b-quiet' }, 'Cancel');
+  const box = el('div', { className: 'redo-ask' }, ...warn.map(t => el('p', { className: 'warn', textContent: t })), el('div', { className: 'row2' }, anyway, cancel));
+  cancel.addEventListener('click', () => box.remove());
+  side.querySelector('.col2')?.after(box);
+  anyway.focus();
+}
+
+/* a workshop job's page (s16 G): each step, an edit folding out to its diff in the code face */
+const STEPS = 300, LEFT = 5;
+const modeLabel = m => MODES[m]?.[1] ?? 'A mode this Wilco does not know';
+const GONE = 'This project is no longer in the workshop. Open its folder there, then Redo again.';
+const SHELL_STOPS = 'Your shell in the terminal stops first, and whatever runs in it ends.';
+function shopStep(s, t) {
+  const li = el('li', { className: `st${t.failed ? ' fail' : ''}` }, el('span', { className: 'tile' }, icl(t.failed ? 'x' : t.tool === 'ask' ? 'shield' : t.tool)));
+  const time = el('time', { textContent: t.failed || !t.ms ? '' : `${(t.ms / 1000).toFixed(1)} s` });
+  if (!t.file) li.append(el('span', { className: 't', textContent: t.text }), time);
+  else {
+    const fold = el('button', { type: 'button', className: 't fold' }, t.text, icl('chev'));
+    fold.setAttribute('aria-expanded', 'false');
+    let box = null;
+    fold.addEventListener('click', async () => {
+      const open = fold.getAttribute('aria-expanded') !== 'true';
+      fold.setAttribute('aria-expanded', String(open));
+      if (box) { box.hidden = !open; return; }
+      box = el('div', { className: 'dfx' });
+      li.append(box);
+      const b = await invoke('sheet_file', { id: s.id, name: t.file }).catch(() => null);
+      box.append(...diffBox(b));
+    });
+    li.append(fold, time);
+  }
+  if (t.note) li.append(el('p', { className: 'ok', textContent: t.note }));
+  return li;
+}
+function diffBox(b64) {
+  if (!b64) return [el('p', { className: 'said', textContent: 'This change could not be read.' })];
+  const text = new TextDecoder().decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
+  const path = (/^\+\+\+ b\/(.*)$/m.exec(text) ?? /^--- a\/(.*)$/m.exec(text))?.[1] ?? '';
+  const rows = diffRows(text), nos = rows.filter(r => !r.gap).map(r => r.no);
+  // a reduce, not a spread: a diff can have more lines than a call takes arguments
+  const lo = nos.reduce((a, n) => Math.min(a, n), Infinity), hi = nos.reduce((a, n) => Math.max(a, n), -Infinity);
+  const where = !nos.length ? '' : lo === hi ? `line ${lo}` : `lines ${lo} to ${hi}`;
+  return [el('div', { className: 'ph' }, icl('fcode'), el('b', { textContent: path }), el('span', { textContent: where })), el('div', { className: 'code' }, ...codeRows(rows, langOf(path)))];
+}
+// how it ended, the facts, and what can be done from here; `kids`: the steps, for the log to give way to
+function shopAside(s, w, kids) {
+  const e = w.ended, out = [];
+  const end = { committed: ['commit', `Committed ${e?.hash}`, e?.message], undone: ['undo', 'Undone'], kept: ['check', 'Kept'] }[e?.state];
+  if (end) out.push(el('div', { className: 'endst' }, el('span', { className: 'tile' }, icl(end[0])), el('div', {}, el('b', { textContent: end[1] }), ...(end[2] ? [el('span', { textContent: end[2] })] : []))));
+  const files = w.files ?? [], n = files.length + (w.more_files ?? 0), sum = k => files.reduce((a, f) => a + f[k], 0);
+  const asked = { 0: 'never asked', 1: 'asked once', 2: 'asked twice' }[w.asked] ?? `asked ${w.asked} times`;
+  const log = s.files?.includes('commands.log'), left = w.left_out ?? [];
+  out.push(factList([['Project', w.project], ['Mode', `${modeLabel(w.mode)}, ${asked}`], ['Files', n ? `${n} changed, +${sum('added')} −${sum('removed')}` : 'None changed'],
+    ['Commands', w.commands ? `${w.commands}${log ? ', the full log on disk' : ''}` : 'None'], ['Tests', w.tests],
+    ['Left out', [...left.slice(0, LEFT), left.length > LEFT && `and ${left.length - LEFT} more`].filter(Boolean).join(' ')]]));
+  const acts = [];
+  if (w.project_id) acts.push(act('max', 'Open in the workshop', async () => go(`workshop/${encodeURIComponent(w.project_id)}`)));
+  if (log) {
+    const b = act('term', 'Command log', async () => {
+      if (b.getAttribute('aria-pressed') === 'true') { body.replaceChildren(...kids); b.setAttribute('aria-pressed', 'false'); return; }
+      const text = await invoke('workshop_log', { id: s.id });
+      if (openId !== s.id) return;
+      side.querySelector('.said')?.remove();
+      body.replaceChildren(el('pre', { className: 'log' }, ansi(text).frag));
+      b.setAttribute('aria-pressed', 'true');
+    });
+    b.setAttribute('aria-pressed', 'false');
+    acts.push(b);
+  }
+  if (e?.state === 'undone') acts.push(act('again', 'Redo this job', () => redoJob(s, w)));
+  // the house buttons: the way back to the project first, the rest quiet
+  acts.forEach((b, i) => { b.className = `b-btn ${i || !w.project_id ? 'b-quiet' : 'b-secondary'}`; });
+  if (acts.length) out.push(el('div', { className: 'col2' }, ...acts));
+  return out;
 }
 
 $('#copy').addEventListener('click', () => {
@@ -531,6 +651,7 @@ async function computer() {
     pair('Processor', `${m.threads} threads`), pair('Processor temperature', cpu_c != null && `${cpu_c} °C`), pair('Graphics card temperature', gpu_c != null && `${gpu_c} °C`), pair('Power', power),
   ].filter(Boolean));
 }
+const shop = setupWorkshop({ root: $('.workshop-page'), invoke, Channel });
 const settings = setupSettings({ invoke, onVoice: () => voices() });
 /* Settings, Voice: the read-aloud voice's speakers; a row is a radio that picks it, the round button plays a sample */
 let voice = null, playing = null;  // the choice being listed, the speaker whose sample plays
@@ -619,12 +740,13 @@ async function listModel(id, listed, button) {
   crew.refresh();
   await modelList();
 }
-const crew = setupCrew({ root: $('.stage'), invoke, Channel, remove: (id, b) => listModel(id, false, b) });
+const crew = setupCrew({ root: $('.stage'), invoke, Channel, remove: (id, b) => listModel(id, false, b), look: (id, from) => lookEdit.open(id, from) });
+const lookEdit = setupLookEdit({ root: $('.stage'), invoke, onSaved: () => crew.refresh() });
 // the fit bars are drawn to the table's size, so once it shows
 $('.crew-page header [data-show="list"]').addEventListener('click', () => modelList());
 // a search result already on disk is aboard; a repo "Qwen3.6-4B-GGUF" names files "qwen3.6-4b-Q4_K_M…"
 const aboard = name => crew.models().some(m => m.id.toLowerCase().startsWith(name.toLowerCase()));
-const more = setupMore({ list: $('.more'), form: $('.add-page .find'), invoke, Channel, onAdded: () => crew.refresh(), aboard, fitLine: size => crew.fitLine(size) });
+const more = setupMore({ list: $('.more'), form: $('.add-page .find'), invoke, Channel, onAdded: () => crew.refresh(), aboard, fitLine: (size, word) => crew.fitLine(size, word) });
 // "/" goes to the page's search
 document.addEventListener('keydown', e => {
   if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea, [contenteditable]')) return;
@@ -712,6 +834,7 @@ loading ??= load(undefined, 'quiet').finally(() => { loading = null; });
 // the panel keeps making sheets while this window waits behind others;
 // one load at a time, and never under a question being asked
 window.addEventListener('focus', () => {
+  crew.looks();
   if (loading || !confirmBox.hidden) return;
   loading = load(openId).finally(() => { loading = null; });
 });

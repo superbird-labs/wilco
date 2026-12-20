@@ -4,7 +4,8 @@
 # a pointer click lands on a button, wtype types into a field, AT-SPI sees a
 # focused password field, grim takes the whole desk, Wilco's desk code looks at
 # it and starts a private desk, a nested sway comes up inside it and can be shot too,
-# and Wilco's own click, type and keys act there: a click lands, typing works, the
+# and Wilco's own click, type and keys act there: a click lands, a click by a control's
+# number lands, typing works, the
 # password field is refused, a stopped step acts no more, typing stops where a
 # character does not arrive, and a click or a key (but a paste) empties the clipboard first.
 # usage: tools/check-desk.sh
@@ -94,6 +95,9 @@ before=$(clicks)
 if desk_test click_lands && wait_for sh -c '[ "$(grep -cx clicked "$0")" -gt "$1" ]' "$T/app.out" "$before"; then ok "Wilco's click (after a look, with its approval picture) pressed Send"
 else no "Wilco's click did not press Send"; sed -n "/panicked/,/^note/p" "$T/click_lands.log"; fi
 before=$(clicks)
+if desk_test a_numbered_control_is_clicked && wait_for sh -c '[ "$(grep -cx clicked "$0")" -gt "$1" ]' "$T/app.out" "$before"; then ok "a look numbered the window's controls (the password field nameless) and a click by number pressed Send"
+else no "the click by number did not press Send"; sed -n "/panicked/,/^note/p" "$T/a_numbered_control_is_clicked.log"; fi
+before=$(clicks)
 if desk_test stop_mid_job_acts_no_more && sleep 1 && [ "$(clicks)" = "$before" ]; then ok "a stopped step acts no more"
 else no "a stopped step still acted"; sed -n "/panicked/,/^note/p" "$T/stop_mid_job_acts_no_more.log"; fi
 if desk_test typing_works && wait_for grep -qx "notes linia" "$T/app.out"; then ok "Wilco typed linia into Notes, AT-SPI saw a text field"
@@ -117,7 +121,7 @@ else no "a key left the clipboard full"; sed -n "/panicked/,/^note/p" "$T/keys_e
 
 # the private desk: a sway inside this one, with its own runtime folder
 N="$T/nested"; mkdir -m 700 "$N"
-( XDG_RUNTIME_DIR="$N" WAYLAND_DISPLAY="$T/wayland-1" WLR_BACKENDS=wayland SWAYSOCK= exec sway -c "$T/nested.conf" > "$T/nested.log" 2>&1 ) &
+( XDG_RUNTIME_DIR="$N" WAYLAND_DISPLAY="$T/wayland-1" WLR_BACKENDS=wayland exec env -u SWAYSOCK sway -c "$T/nested.conf" > "$T/nested.log" 2>&1 ) &
 if wait_for sh -c 'ls "$0"/wayland-* 2>/dev/null | grep -qv lock' "$N"; then
   inner=$(basename "$(ls "$N"/wayland-* | grep -v lock | head -1)"); sleep 1
   if XDG_RUNTIME_DIR="$N" WAYLAND_DISPLAY="$inner" grim "$T/nested.png" && file "$T/nested.png" | grep -q "PNG image data"; then

@@ -1,8 +1,9 @@
 //! Run by tools/check-tools.sh: the tool check, through a running `wilco serve`, for every
 //! installed model that writes answers (as `wilco models` finds them), one at a time.
-//! Prints `model | uses tools | seconds`.
+//! Prints `model | uses tools | seconds`, where uses tools is the mode found or `no`.
 //! Stops when the computer's free memory drops under 4 GB.
 //! usage: tool-check <gateway port> <key>
+use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use wilco_core::{config, models, roles, toolcheck};
@@ -46,15 +47,19 @@ fn main() {
                     std::thread::sleep(Duration::from_millis(500));
                 }
             });
-            let r = toolcheck::check_with(port, key, &m.id, &cut);
+            let r = toolcheck::check_deep(port, key, &m.id, &cut);
             cut.store(true, Ordering::SeqCst);
             r
         });
         let secs = started.elapsed().as_secs_f32();
         let word = match said {
             _ if low.load(Ordering::SeqCst) => "stopped: free memory under 4 GB".to_string(),
-            Ok(true) => "yes".into(),
-            Ok(false) => "no".into(),
+            Ok(c) => c.fit.map_or("no".into(), |f| {
+                let speed = c
+                    .per_second
+                    .map_or(String::new(), |s| format!(", {s:.1} tokens/s"));
+                format!("{}{speed}", json!(f.mode).as_str().unwrap_or("?"))
+            }),
             Err(e) => format!("error: {e}"),
         };
         println!("{} | {word} | {secs:.1}", m.id);

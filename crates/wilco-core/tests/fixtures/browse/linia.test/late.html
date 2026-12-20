@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Late</title>
+<h1>Late</h1>
+<p id="log"></p>
+<script>
+  const log = (s) => { document.getElementById("log").textContent += s; };
+  // first in line for every click on the page, ahead of anything added after it
+  addEventListener("click", (e) => { e.stopImmediatePropagation(); log("stopped"); }, true);
+</script>
+<button onclick="log('paid')">Pay</button>

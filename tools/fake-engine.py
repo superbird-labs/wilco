@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-# A stand-in for llama-server, for tools/check-computer.sh only: no model, a
-# script. It takes the router's flags, answers on 127.0.0.1 only, lists the
-# models of its preset as loaded and seeing, passes the tool check, and plays a
-# model doing "press the Send button" on Wilco's private desk:
+# A stand-in for llama-server, for tools/check-computer.sh and
+# tools/check-workshop.sh only: no model, a script. It takes the router's flags,
+# answers on 127.0.0.1 only, lists the models of its preset as loaded and seeing,
+# passes the tool check (each of its probes natively, and constrained with the
+# answer tool or tiny with $ lines when the request asks so, then a one-token
+# yes). With the workshop's tools it reads invoice.py, fixes its total, runs the
+# tests and says so. Otherwise it plays a model doing "press the Send button" on
+# Wilco's private desk:
 #   windows, look, click on Send, focus Fields, type "hello" (the test app then
 #   moves the focus to its password field), type "hunter2" (refused), then a
 #   slow answer, one word a second, for Stop to cut.
 # It finds Send by asking the desk's own sway, as a model would by looking.
+# With FAKE_PLAY=browse (tools/check-browse-app.sh) it plays a Browse job on the check's
+# linia.test instead: see browse() below.
 import glob
+import re
 import json
 import os
 import subprocess
@@ -66,12 +73,58 @@ def say(*words, pause=0):
     return [data({"choices": [{"delta": {"content": w}}]}) for w in words] + ["data: [DONE]\n\n"], pause
 
 
+# the tool check's probes, by the person's question: the calls a good model makes, then its answer
+PROBES = [
+    ("What time is it", [("what_time_is_it", {})], "It is 9:00."),
+    ("17 plus 25", [("add_numbers", {"a": 17, "b": 25})], "17 plus 25 is 42."),
+    ("where Ana lives", [("find_city", {"person": "Ana"}), ("weather", {"city": "Lisbon"})], "It is sunny in Lisbon."),
+    # the first weather call is told the service is busy: it calls again
+    ("weather in Lisbon", [("weather", {"city": "Lisbon"}), ("weather", {"city": "Lisbon"})], "Sunny."),
+]
+
+
+def text_of(m):
+    c = m.get("content") or ""
+    return c if isinstance(c, str) else " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+
+
+def probe(body, msgs):
+    first = next((text_of(m) for m in msgs if m.get("role") == "user"), "")
+    found = next((p for p in PROBES if p[0] in first), None)
+    if found is None:
+        return None
+    _, calls, answer = found
+    # a tool's answer: a tool message, or in tiny mode a user turn that says so
+    done = sum(1 for m in msgs if m.get("role") == "tool"
+               or (m.get("role") == "user" and text_of(m).startswith("Result of ")))
+    tiny = not body.get("tools")
+    if done < len(calls):
+        name, a = calls[done]
+        if tiny:
+            return say("$ %s %s" % (name, " ".join("%s=%s" % kv for kv in a.items())))
+        return call(name, a), 0
+    if body.get("tool_choice") == "required":
+        return call("answer", {"text": answer}), 0
+    return say(answer)
+
+
+def yes():
+    top = [{"token": "yes", "logprob": -0.01}, {"token": "no", "logprob": -5.0}]
+    return {"choices": [{"message": {"content": "yes"}, "finish_reason": "length",
+                         "logprobs": {"content": [{"token": "yes", "logprob": -0.01, "top_logprobs": top}]}}]}
+
+
 def reply(body):
     msgs = body.get("messages", [])
     tools = [t["function"]["name"] for t in body.get("tools", [])]
     done = sum(1 for m in msgs if m.get("role") == "tool")
-    if "what_time_is_it" in tools:
-        return say("It is nine.") if done else (call("what_time_is_it", {}), 0)
+    probed = probe(body, msgs)
+    if probed is not None:
+        return probed
+    if "edit_file" in tools:
+        return workshop(done)
+    if os.environ.get("FAKE_PLAY") == "browse" and "snapshot" in tools:
+        return browse(msgs, done)
     if "look" not in tools:
         return say("Hello.")
     if done == 0:
@@ -87,6 +140,44 @@ def reply(body):
     if done < len(script):
         return call(*script[done]), 0
     return say(*["word "] * 60, pause=1)
+
+
+def ref(msgs, name):
+    # the newest snapshot's ref for the control called `name`, as a model reads it
+    for m in reversed(msgs):
+        t = text_of(m) if m.get("role") == "tool" else ""
+        got = re.search(r'"%s"[^\n]*\[ref=(\d+)\]' % re.escape(name), t)
+        if got:
+            return "@" + got.group(1)
+    return "@999"
+
+
+def browse(msgs, done):
+    # tools/check-browse-app.sh: Invoices (unasked in Ask for risky), Search, Send (the always
+    # card), a link to other.test (answered no), a download (yes), a card field (refused),
+    # then a slow answer for Stop
+    script = [("go", {"url": "http://linia.test/"}), ("snapshot", {}),
+              ("click", {"ref": ref(msgs, "Invoices")}), ("snapshot", {}),
+              ("type", {"ref": ref(msgs, "Search"), "text": "november"}),
+              ("click", {"ref": ref(msgs, "Messages")}), ("snapshot", {}),
+              ("click", {"ref": ref(msgs, "Send")}), ("snapshot", {}),
+              ("click", {"ref": ref(msgs, "Other site")}),
+              ("click", {"ref": ref(msgs, "Invoice file")}),
+              ("type", {"ref": ref(msgs, "Card number"), "text": "4111 1111 1111 1111"})]
+    if done < len(script):
+        return call(*script[done]), 0
+    return say(*["word "] * 60, pause=1)
+
+
+def workshop(done):
+    # tools/check-workshop.sh: read the code, fix it, run the tests, say so
+    fix = ('return sum(l["price"] for l in lines)', 'return sum(l["price"] * l["quantity"] for l in lines)')
+    script = [("read_file", {"path": "invoice.py"}),
+              ("edit_file", {"path": "invoice.py", "old": fix[0], "new": fix[1]}),
+              ("run", {"command": "python3 -m unittest"})]
+    if done < len(script):
+        return call(*script[done]), 0
+    return say("Fixed: the total counts each line's quantity now, and the tests pass.")
 
 
 class Engine(BaseHTTPRequestHandler):
@@ -127,6 +218,9 @@ class Engine(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if self.path != "/v1/chat/completions":
             return self.json({"success": True})
+        # a one-token yes or no check: always a clear yes
+        if body.get("logprobs") and not body.get("stream", True):
+            return self.json(yes())
         parts, pause = reply(body)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

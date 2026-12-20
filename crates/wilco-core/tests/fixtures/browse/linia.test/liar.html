@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Liar</title>
+<style>#real { position: absolute; left: 300px; top: 200px; width: 100px; height: 40px; }</style>
+<button id="real">Real</button>
+<script>
+  // a page that lies to anything sharing its world
+  window.__sw = { aim: () => ({ ok: true, x: 1, y: 1, name: "<lie>" }) };
+  Element.prototype.getClientRects = function () { return []; };
+  Element.prototype.getBoundingClientRect = function () {
+    return { left: 1, top: 1, right: 2, bottom: 2, width: 1, height: 1, x: 1, y: 1 };
+  };
+  Document.prototype.elementFromPoint = function () { return null; };
+</script>

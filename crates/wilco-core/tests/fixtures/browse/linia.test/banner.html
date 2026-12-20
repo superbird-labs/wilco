@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Banner</title>
+<h1>News</h1>
+<div id="news"></div>
+<script>
+  const news = document.getElementById("news");
+  for (let n = 1; n <= 300; n++) {
+    const p = document.createElement("p");
+    p.textContent = `Story ${n} of the day, told at some length so the page runs long`;
+    news.append(p);
+  }
+</script>
+<div role="dialog" aria-label="Cookies">
+  <p>We use cookies.</p>
+  <button>Accept all</button>
+  <button>Reject all</button>
+</div>

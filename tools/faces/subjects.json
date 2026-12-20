@@ -1,0 +1,1549 @@
+[
+ {
+  "id": "barber",
+  "category": "Townsfolk",
+  "subject": "The barber",
+  "character_line": "The barber. Hears every rumor first.",
+  "scene": "A dapper frontier barber with a neatly waxed handlebar moustache and slicked hair, crisp shirt with sleeve garters and a striped apron, barber's scissors in one hand and a comb in the other, a knowing easy smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.3,
+   0.42
+  ]
+ },
+ {
+  "id": "dealer",
+  "category": "Townsfolk",
+  "subject": "The card dealer",
+  "character_line": "The card dealer. Counts what you forget.",
+  "scene": "A stylish woman card dealer in her thirties, a dealer's visor, silver rings, a sharp vest and a loose silk scarf, fanning a deck of blank-faced cards close to her chin, a sly half-smile.",
+  "ref": "person",
+  "crop": [
+   0.47,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "blacksmith",
+  "category": "Townsfolk",
+  "subject": "The blacksmith",
+  "character_line": "The blacksmith. Fixes anything, twice as strong.",
+  "scene": "A broad-shouldered blacksmith with rolled sleeves and a leather apron, a neat beard, holding up a glowing horseshoe in a pair of tongs, a calm proud grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "preacher",
+  "category": "Townsfolk",
+  "subject": "The preacher",
+  "character_line": "The preacher. Kind words, long sermons.",
+  "scene": "A lanky travelling preacher in a black frock coat and a flat-crowned hat, a plain closed book tucked under his arm, a warm patient smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "schoolteacher",
+  "category": "Townsfolk",
+  "subject": "The schoolteacher",
+  "character_line": "The schoolteacher. Patient, and always right.",
+  "scene": "A young schoolteacher with her hair pinned up and small round spectacles, a high-collared blouse, a stick of chalk in one hand and a rolled star chart under her arm, an amused raised eyebrow.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "piano-player",
+  "category": "Townsfolk",
+  "subject": "The piano player",
+  "character_line": "The piano player. Plays what the room needs.",
+  "scene": "A saloon piano player in a waistcoat and bowler hat, sleeve garters, a cigarette resting in his lips, looking back over his shoulder with a wink, his hands on the keys.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "shopkeeper",
+  "category": "Townsfolk",
+  "subject": "The shopkeeper",
+  "character_line": "The shopkeeper. Has it, or can get it by Tuesday.",
+  "scene": "A cheerful round-faced general store keeper with a pencil behind his ear, a striped shirt and a long apron, holding up a jar of hard candy, shelves of tins only hinted in the dark.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "doctor",
+  "category": "Townsfolk",
+  "subject": "The town doctor",
+  "character_line": "The town doctor. Steady hands, bad handwriting.",
+  "scene": "A calm middle-aged town doctor with round spectacles, a stethoscope around his neck and a black leather doctor's bag, sleeves rolled, a reassuring smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "photographer",
+  "category": "Townsfolk",
+  "subject": "The photographer",
+  "character_line": "The photographer. Waits for the right light.",
+  "scene": "A stylish photographer in a waistcoat and cap, one hand on an old wooden bellows camera on a tripod, the dark cloth over her shoulder, peering past it with a sly grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "tailor",
+  "category": "Townsfolk",
+  "subject": "The tailor",
+  "character_line": "The tailor. Measures twice, talks once.",
+  "scene": "A dapper tailor with a thin moustache, a tape measure around his neck, pins held in his lips, a pair of shears in hand, a sharp three-piece suit.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "diner-cook",
+  "category": "Townsfolk",
+  "subject": "The diner cook",
+  "character_line": "The diner cook. Eggs any way, any hour.",
+  "scene": "A big friendly diner cook in a paper cap and white T-shirt, a towel over his shoulder, flipping a pancake with a spatula, a wide grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "postmistress",
+  "category": "Townsfolk",
+  "subject": "The postmistress",
+  "character_line": "The postmistress. Every letter gets there.",
+  "scene": "A brisk postmistress with a neat bun and a uniform jacket, a leather mail bag on her shoulder, holding a bundle of sealed envelopes tied with string, the envelopes blank.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "innkeeper",
+  "category": "Townsfolk",
+  "subject": "The innkeeper",
+  "character_line": "The innkeeper. Always one room left.",
+  "scene": "A warm grey-haired innkeeper with a neat beard and a cardigan, holding up a big ring of old brass keys, a knowing smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "trumpet-player",
+  "category": "Townsfolk",
+  "subject": "The trumpet player",
+  "character_line": "The trumpet player. Loud when it counts.",
+  "scene": "A cool jazz trumpet player in a loose suit and a narrow-brimmed hat, eyes closed, a gleaming trumpet raised to his lips, a little haze of smoke around him.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "stargazer",
+  "category": "Townsfolk",
+  "subject": "The stargazer",
+  "character_line": "The stargazer. Knows every star by its first name.",
+  "scene": "An elderly stargazer with wild white hair and a long scarf, an old brass telescope over her shoulder, pointing up at the sky with a delighted smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "gardener",
+  "category": "Townsfolk",
+  "subject": "The gardener",
+  "character_line": "The gardener. Grows things on a dry planet.",
+  "scene": "A young gardener with a straw hat and dirt-free gloves, cupping a small seedling under a glass dome in both hands, a quiet proud smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "mayor",
+  "category": "Townsfolk",
+  "subject": "The mayor",
+  "character_line": "The mayor. Shakes every hand twice.",
+  "scene": "A cheerful portly mayor with mutton-chop whiskers, a tall top hat and a fine coat with a flower in the buttonhole, one hand out for a handshake, a big politician's smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "bandit-queen",
+  "category": "Drifters and bounty hunters",
+  "subject": "The bandit queen",
+  "character_line": "The bandit queen. Takes the diamond, leaves a thank-you note.",
+  "scene": "A charming bandit queen in her thirties with a long dark braid over one shoulder, a wide-brimmed hat tipped back, a long coat and a silk scarf, holding up a single stolen diamond to the light between two fingers, an amused confident smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "stranger",
+  "category": "Drifters and bounty hunters",
+  "subject": "The stranger",
+  "character_line": "The stranger. Says little, sees the whole room.",
+  "scene": "A tall lean stranger in a long dark coat and a wide flat-brimmed hat, round dark sunglasses, a loose scarf, a cigarette at the corner of a faint smile, relaxed and unhurried, cool as the night.",
+  "ref": "person",
+  "crop": [
+   0.52,
+   0.35,
+   0.44
+  ]
+ },
+ {
+  "id": "bounty-hunter",
+  "category": "Drifters and bounty hunters",
+  "subject": "The bounty hunter",
+  "character_line": "The bounty hunter. Always gets his man, usually by asking nicely.",
+  "scene": "A cool bounty hunter in a long coat and a loose scarf, sunglasses pushed up on his head, a pair of handcuffs twirling on one finger, a relaxed half-smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "bounty-hunter-w",
+  "category": "Drifters and bounty hunters",
+  "subject": "The bounty hunter",
+  "character_line": "The bounty hunter. Patient, polite, never late.",
+  "scene": "A stylish woman bounty hunter with short cropped hair, a leather jacket with the collar up, a toothpick in the corner of her mouth, arms folded, an unbothered confident look.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "gambler",
+  "category": "Drifters and bounty hunters",
+  "subject": "The gambler",
+  "character_line": "The gambler. Knows when to fold.",
+  "scene": "A smooth gambler in a brocade waistcoat and a flat-brimmed hat, a thin moustache, rolling a coin across his knuckles, a lazy confident grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "deputy",
+  "category": "Drifters and bounty hunters",
+  "subject": "The deputy",
+  "character_line": "The deputy. Young, eager, learning fast.",
+  "scene": "A young eager deputy with freckles and a hat a size too big, a plain star badge on his vest, a big hopeful grin, thumbs hooked in his belt.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "ranger",
+  "category": "Drifters and bounty hunters",
+  "subject": "The ranger",
+  "character_line": "The ranger. Rides the long patrol.",
+  "scene": "A lean ranger in a dust coat and wide hat, a pair of binoculars hanging at her chest, looking off to the side with calm sharp eyes, a faint smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "con-artist",
+  "category": "Drifters and bounty hunters",
+  "subject": "The con artist",
+  "character_line": "The con artist. Sells you the moon, and you thank him.",
+  "scene": "A dashing con artist in a striped suit, a silk cravat and a tall hat, leaning on a silver-topped cane, a theatrical wink and a grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "safecracker",
+  "category": "Drifters and bounty hunters",
+  "subject": "The safecracker",
+  "character_line": "The safecracker. Listens to locks.",
+  "scene": "A slim elegant safecracker in a dark turtleneck and flat cap, a doctor's stethoscope in her ears, the end pressed to a round brass dial in front of her, eyes closed in concentration, a tiny smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "getaway-driver",
+  "category": "Drifters and bounty hunters",
+  "subject": "The getaway driver",
+  "character_line": "The getaway driver. Engine running, always.",
+  "scene": "A cool getaway driver with driving goggles on his forehead and leather driving gloves, one hand on a round steering wheel, a scarf blowing back, a cocky grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "smuggler",
+  "category": "Drifters and bounty hunters",
+  "subject": "The smuggler",
+  "character_line": "The smuggler. Knows every back door in the sky.",
+  "scene": "A charming smuggler in a flight jacket and a loose scarf, sitting on a wooden crate, flipping its lid open just a crack to peek inside, a conspiratorial grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "informant",
+  "category": "Drifters and bounty hunters",
+  "subject": "The informant",
+  "character_line": "The informant. Hears it first, sells it second.",
+  "scene": "A wiry informant in a narrow-brimmed fedora and a turned-up collar, lighting a match with one hand cupped around it, the small flame lighting his knowing smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "fugitive",
+  "category": "Drifters and bounty hunters",
+  "subject": "The fugitive",
+  "character_line": "The fugitive. Always one town ahead.",
+  "scene": "A young woman on the run with a hooded travelling cloak thrown back, a small pack on her shoulder, glancing back over her shoulder with a mischievous grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "bounty-broker",
+  "category": "Drifters and bounty hunters",
+  "subject": "The bounty broker",
+  "character_line": "The bounty broker. Keeps the list, takes a cut.",
+  "scene": "A sly well-dressed bounty broker with a monocle and slicked hair, a thick closed leather ledger under one hand, a fountain pen in the other, a thin amused smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "harmonica-drifter",
+  "category": "Drifters and bounty hunters",
+  "subject": "The harmonica drifter",
+  "character_line": "The drifter. Plays one sad song, plays it well.",
+  "scene": "A quiet drifter in a worn but neat long coat and wide hat, cupping a harmonica to his lips with both hands, eyes half closed.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "rustler",
+  "category": "Drifters and bounty hunters",
+  "subject": "The cattle rustler",
+  "character_line": "The cattle rustler. Charming, sorry, does it again.",
+  "scene": "A charming young cattle rustler with a lopsided hat and a coiled lasso over his shoulder, a small calf nuzzling his side, an innocent shrug and an apologetic grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "rodeo-star",
+  "category": "Drifters and bounty hunters",
+  "subject": "The rodeo star",
+  "character_line": "The rodeo star. Eight seconds, every time.",
+  "scene": "A confident rodeo star woman with curly hair, a fringed jacket and a big hat raised high in one hand in triumph, a bright laugh.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "salvager",
+  "category": "Spacers",
+  "subject": "The salvager",
+  "character_line": "The salvager. Finds the good part in the wreck.",
+  "scene": "A cheerful spacer salvager in her twenties, a welding visor flipped up on her head over a bandana, a neat flight-suit with rolled sleeves and a tool harness, holding a small salvaged glowing engine part up to admire it, a pleased grin.",
+  "ref": "person",
+  "crop": [
+   0.47,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "radio-op",
+  "category": "Spacers",
+  "subject": "The radio operator",
+  "character_line": "The radio operator. Listens all night.",
+  "scene": "A young spacer radio operator with big padded headphones, one hand pressed to an ear cup, eyes half shut and a small smile as he catches a faint far-off signal, a flight jacket with a fur collar, a coiled cable over his shoulder.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.3,
+   0.42
+  ]
+ },
+ {
+  "id": "pilot",
+  "category": "Spacers",
+  "subject": "The pilot",
+  "character_line": "The pilot. Flies the red jet like it owes her money.",
+  "scene": "A cool woman pilot with a flight helmet tucked under one arm, aviator sunglasses, a white silk scarf and a flight jacket, a confident smirk.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "mechanic",
+  "category": "Spacers",
+  "subject": "The mechanic",
+  "character_line": "The mechanic. Fixes it with whatever is in reach.",
+  "scene": "A young mechanic in overalls tied at the waist, a big wrench resting on his shoulder, a smudge of oil on his cheek, a cheerful grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "navigator",
+  "category": "Spacers",
+  "subject": "The navigator",
+  "character_line": "The navigator. Never lost, just taking the scenic route.",
+  "scene": "A thoughtful navigator with neat braids and a high-collared coat, holding a brass sextant up to one eye, a small smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "captain",
+  "category": "Spacers",
+  "subject": "The captain",
+  "character_line": "The captain. Calm voice, big decisions.",
+  "scene": "A calm ship captain in a long coat with brass buttons and a peaked cap, a mug of coffee in one hand, steady eyes and a faint smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "ships-cook",
+  "category": "Spacers",
+  "subject": "The ship's cook",
+  "character_line": "The ship's cook. Feeds the crew, hears every complaint.",
+  "scene": "A jolly ship's cook with a bandana on his head and a big ladle in hand, an apron over a flight suit, tasting from the ladle with a satisfied look.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "spacewalker",
+  "category": "Spacers",
+  "subject": "The spacewalker",
+  "character_line": "The spacewalker. Steps outside and loves it.",
+  "scene": "A spacewalker in a retro space suit with a round glass bubble helmet, stars reflected on the glass, a delighted smile inside, a tether line curling behind.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "engineer",
+  "category": "Spacers",
+  "subject": "The engineer",
+  "character_line": "The engineer. Talks to the engine. The engine listens.",
+  "scene": "An older ship engineer with goggles on his head and a grey moustache, an ear pressed to a big brass pipe, an oil can in hand, listening with a knowing smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "dock-master",
+  "category": "Spacers",
+  "subject": "The dock master",
+  "character_line": "The dock master. Every ship, every berth.",
+  "scene": "A sharp dock master woman with a whistle on a cord, a peaked cap and a plain clipboard, pointing off to one side, a no-nonsense smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "cargo-hauler",
+  "category": "Spacers",
+  "subject": "The cargo hauler",
+  "character_line": "The cargo hauler. Lifts it, carries it, doesn't ask.",
+  "scene": "A huge gentle cargo hauler with a shaved head and a short beard, a big crate balanced on one shoulder, a sleeveless flight vest, an easy grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "medic",
+  "category": "Spacers",
+  "subject": "The ship's medic",
+  "character_line": "The ship's medic. Patches you up between jumps.",
+  "scene": "A cool ship's medic with a short bob and a field jacket, a small medical kit on her hip, rolling a bandage in her hands, a wry smile.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "fuel-jockey",
+  "category": "Spacers",
+  "subject": "The fuel jockey",
+  "character_line": "The fuel jockey. Fills the tanks, shares the gossip.",
+  "scene": "A chatty fuel jockey in a cap worn backwards and a jumpsuit, a big fuel nozzle with its hose over his shoulder, mid-laugh.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "rookie",
+  "category": "Spacers",
+  "subject": "The rookie",
+  "character_line": "The rookie. Wide-eyed, first trip out.",
+  "scene": "A wide-eyed young rookie spacer in a flight jacket too big for her, clutching a duffel bag strap, staring up at the stars in wonder.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "old-spacer",
+  "category": "Spacers",
+  "subject": "The old spacer",
+  "character_line": "The old spacer. Been everywhere twice.",
+  "scene": "An old spacer with a neat grey beard and a pipe, a flight jacket covered in plain round patches, leaning back relaxed, a twinkle in his eye.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "tinkerer",
+  "category": "Spacers",
+  "subject": "The tinkerer",
+  "character_line": "The tinkerer. Rewires anything with a hairpin.",
+  "scene": "A young tinkerer with a magnifying lens strapped over one eye and a hairpin in her mouth, holding a small glowing circuit board up close, focused and pleased.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "asteroid-miner",
+  "category": "Spacers",
+  "subject": "The asteroid miner",
+  "character_line": "The asteroid miner. Digs for shine out past the belt.",
+  "scene": "A sturdy asteroid miner with a helmet lamp on his hard hat, holding up a glittering crystal to admire it, a big satisfied grin.",
+  "ref": "person",
+  "crop": [
+   0.5,
+   0.32,
+   0.42
+  ]
+ },
+ {
+  "id": "ranch-bot",
+  "category": "Machines",
+  "subject": "The robot ranch hand",
+  "character_line": "The ranch hand. Never tires, never complains.",
+  "scene": "A tall dented robot ranch hand with a round dome head and two lamp eyes, wearing a battered cowboy hat and a neckerchief, a coiled lasso over one riveted shoulder.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.36,
+   0.5
+  ]
+ },
+ {
+  "id": "jukebox-bot",
+  "category": "Machines",
+  "subject": "The jukebox robot",
+  "character_line": "The jukebox robot. Knows a song for every mood.",
+  "scene": "A heavy old jukebox robot, its chest a rounded arched vintage jukebox cabinet with chrome trim and glowing tubes, a small round head on top with two warm lamp eyes and a speaker-grille mouth, strong stubby arms, one hand raised in a wave, friendly and solid.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.22,
+   0.4
+  ]
+ },
+ {
+  "id": "butler-bot",
+  "category": "Machines",
+  "subject": "The butler robot",
+  "character_line": "The butler robot. Polite to a fault.",
+  "scene": "A tall slender butler robot with a polished oval head, two round warm lamp eyes and no mouth, a painted-on bow tie, holding a silver tray with a single teacup, a slight polite bow, gentle and dignified.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.27,
+   0.42
+  ]
+ },
+ {
+  "id": "bartender-bot",
+  "category": "Machines",
+  "subject": "The bartender robot",
+  "character_line": "The bartender robot. Four arms, never spills.",
+  "scene": "A friendly four-armed bartender robot with a round head and a single wide visor eye, shaking a cocktail shaker in two hands and polishing a glass with the other two.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.3,
+   0.42
+  ]
+ },
+ {
+  "id": "mining-walker",
+  "category": "Machines",
+  "subject": "The mining walker",
+  "character_line": "The mining walker. Big, slow, gentle.",
+  "scene": "A big two-legged mining walker machine with a round cab like a head, two lamp eyes, heavy claw arms folded politely, a small flower stuck in one claw.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.35,
+   0.5
+  ]
+ },
+ {
+  "id": "repair-drone",
+  "category": "Machines",
+  "subject": "The repair drone",
+  "character_line": "The repair drone. Small, busy, everywhere.",
+  "scene": "A small round repair drone hovering on a little rotor, one big camera eye, three tiny tool arms holding a screwdriver, a wrench and a spark welder, a busy little machine.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.45,
+   0.6
+  ]
+ },
+ {
+  "id": "prospector-bot",
+  "category": "Machines",
+  "subject": "The prospector robot",
+  "character_line": "The prospector robot. Pans for gold, hums all day.",
+  "scene": "A squat old prospector robot with a barrel body and a battered miner's hat, holding a gold pan with a few glittering nuggets, its round eyes happy.",
+  "ref": "thing",
+  "crop": [
+   0.47,
+   0.3,
+   0.5
+  ]
+ },
+ {
+  "id": "robot-deputy",
+  "category": "Machines",
+  "subject": "The robot deputy",
+  "character_line": "The robot deputy. Reads the rules out loud.",
+  "scene": "A tall upright robot deputy with a tin star bolted to its chest, a boxy head with a visor eye and a small antenna, one hand raised as if quoting a rule, earnest and proper.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.3,
+   0.45
+  ]
+ },
+ {
+  "id": "banjo-bot",
+  "category": "Machines",
+  "subject": "The banjo robot",
+  "character_line": "The banjo robot. Knows three songs, plays them well.",
+  "scene": "A lanky robot sitting on a crate playing a banjo, long jointed fingers, a straw hat on its dome head, one foot tapping, round lamp eyes smiling.",
+  "ref": "thing",
+  "crop": [
+   0.47,
+   0.3,
+   0.42
+  ]
+ },
+ {
+  "id": "clockwork-cat",
+  "category": "Machines",
+  "subject": "The clockwork cat",
+  "character_line": "The clockwork cat. Purrs like a small engine.",
+  "scene": "A sleek clockwork cat made of brass plates and visible gears, sitting upright with its tail curled, round glass eyes, a winding key on its back.",
+  "ref": "thing",
+  "crop": [
+   0.47,
+   0.24,
+   0.36
+  ]
+ },
+ {
+  "id": "iron-horse",
+  "category": "Machines",
+  "subject": "The iron horse",
+  "character_line": "The iron horse. Never needs feeding.",
+  "scene": "A proud mechanical horse made of riveted steel plates, a headlamp in its forehead, pistons in its legs, a little steam from its nostrils, head turned three-quarters.",
+  "ref": "thing",
+  "crop": [
+   0.62,
+   0.38,
+   0.5
+  ]
+ },
+ {
+  "id": "vending-bot",
+  "category": "Machines",
+  "subject": "The vending robot",
+  "character_line": "The vending robot. Has a snack for everyone.",
+  "scene": "A cheerful vending robot, a tall rounded cabinet body with a glass front full of snacks and bottles, a small dome head with friendly eyes, one hand offering a bottle.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.2,
+   0.36
+  ]
+ },
+ {
+  "id": "beacon-bot",
+  "category": "Machines",
+  "subject": "The beacon robot",
+  "character_line": "The beacon robot. Keeps a lamp on for late ships.",
+  "scene": "A tall thin robot whose head is a glowing lantern lamp, holding one hand up shading the light, standing patiently, beams of light sweeping into the starry night.",
+  "ref": "thing",
+  "crop": [
+   0.48,
+   0.3,
+   0.45
+  ]
+ },
+ {
+  "id": "brass-owl",
+  "category": "Machines",
+  "subject": "The brass owl",
+  "character_line": "The brass owl. Up all night, misses nothing.",
+  "scene": "A handsome mechanical owl made of brass and riveted copper feathers, big round glowing lens eyes with aperture rings, perched on a branch, head tilted with curiosity.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.3,
+   0.5
+  ]
+ },
+ {
+  "id": "chuckwagon-bot",
+  "category": "Machines",
+  "subject": "The chuckwagon robot",
+  "character_line": "The chuckwagon robot. Beans, coffee and good advice.",
+  "scene": "A sturdy cook robot with a stove-pipe chimney on its head, stirring a big pot of beans with a ladle, a coffee pot hanging from its side, friendly lamp eyes.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.3,
+   0.42
+  ]
+ },
+ {
+  "id": "big-fella",
+  "category": "Machines",
+  "subject": "The big robot",
+  "character_line": "The big robot. Carries the heavy stuff, and the kids.",
+  "scene": "A giant gentle old robot with huge rounded shoulders and a small round head with two soft lamp eyes, looking down kindly at a little songbird perched on one of its enormous fingers.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.28,
+   0.42
+  ]
+ },
+ {
+  "id": "mail-bot",
+  "category": "Machines",
+  "subject": "The mail robot",
+  "character_line": "The mail robot. Neither rain nor sandstorm.",
+  "scene": "A small sturdy mail robot on a single wheel, a satchel of blank envelopes across its chest, a peaked cap on its round head, saluting cheerfully.",
+  "ref": "thing",
+  "crop": [
+   0.53,
+   0.32,
+   0.45
+  ]
+ },
+ {
+  "id": "visor-horse",
+  "category": "Animals",
+  "subject": "The horse with a visor",
+  "character_line": "The horse. Knows the way home in the dark.",
+  "scene": "A strong dark horse's head and neck, wearing a riveted metal flight visor strapped over its eyes like goggles, mane blowing, calm and proud, bridle with brass fittings.",
+  "ref": "thing",
+  "crop": [
+   0.58,
+   0.42,
+   0.6
+  ]
+ },
+ {
+  "id": "coyote",
+  "category": "Animals",
+  "subject": "The coyote",
+  "character_line": "The coyote. Clever, and a little too sure.",
+  "scene": "A lean desert coyote sitting on a rock, a worn bandana tied around its neck, ears up, a sly sideways grin, tail curled around its paws.",
+  "ref": "thing",
+  "crop": [
+   0.42,
+   0.22,
+   0.36
+  ]
+ },
+ {
+  "id": "crow",
+  "category": "Animals",
+  "subject": "The crow",
+  "character_line": "The crow. Collects shiny things and secrets.",
+  "scene": "A clever glossy crow perched on a fence post, a small shiny gear held in its beak, head cocked, a tiny pair of goggles pushed up on its head.",
+  "ref": "thing",
+  "crop": [
+   0.4,
+   0.25,
+   0.42
+  ]
+ },
+ {
+  "id": "lizard",
+  "category": "Animals",
+  "subject": "The lizard",
+  "character_line": "The lizard. Basks, waits, knows.",
+  "scene": "A big handsome desert lizard on a warm rock, scaly frill and patterned skin, a tiny bandana around its neck, one eye open, relaxed.",
+  "ref": "thing",
+  "crop": [
+   0.58,
+   0.28,
+   0.45
+  ]
+ },
+ {
+  "id": "mule",
+  "category": "Animals",
+  "subject": "The mule",
+  "character_line": "The mule. Carries everything, judges everyone.",
+  "scene": "A sturdy pack mule loaded with saddle packs, pots and a bedroll, long ears up, giving the viewer an unimpressed sideways look.",
+  "ref": "thing",
+  "crop": [
+   0.4,
+   0.35,
+   0.5
+  ]
+ },
+ {
+  "id": "armadillo",
+  "category": "Animals",
+  "subject": "The armadillo",
+  "character_line": "The armadillo. Rolls with it.",
+  "scene": "A charming armadillo sitting up on its hind legs, banded armour shell, little claws, a curious bright eye and a twitching nose.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.3,
+   0.45
+  ]
+ },
+ {
+  "id": "tortoise",
+  "category": "Animals",
+  "subject": "The tortoise",
+  "character_line": "The tortoise. Late, but never lost.",
+  "scene": "An old wise desert tortoise with a small brass lantern strapped to its domed shell, head stretched forward, calm and determined.",
+  "ref": "thing",
+  "crop": [
+   0.32,
+   0.38,
+   0.42
+  ]
+ },
+ {
+  "id": "bison",
+  "category": "Animals",
+  "subject": "The bison",
+  "character_line": "The bison. Big heart, bigger head.",
+  "scene": "A massive bison head and shoulders, shaggy mane, short curved horns, a gentle dark eye, breath steaming in the cold night air.",
+  "ref": "thing",
+  "crop": [
+   0.45,
+   0.4,
+   0.55
+  ]
+ },
+ {
+  "id": "longhorn",
+  "category": "Animals",
+  "subject": "The longhorn",
+  "character_line": "The longhorn. Stubborn, steady, proud.",
+  "scene": "A proud longhorn steer head-on, enormous sweeping horns, a brass bell on a leather collar, calm steady gaze.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.38,
+   0.55
+  ]
+ },
+ {
+  "id": "ships-cat",
+  "category": "Animals",
+  "subject": "The ship's cat",
+  "character_line": "The ship's cat. Owns the ship, lets you fly it.",
+  "scene": "A fluffy ship's cat sitting regally, small flight goggles around its neck and a tiny scarf, eyes half-closed, utterly in charge.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.22,
+   0.38
+  ]
+ },
+ {
+  "id": "hound",
+  "category": "Animals",
+  "subject": "The hound",
+  "character_line": "The hound. Loyal, slow, nose like a compass.",
+  "scene": "An old droopy-eared hound dog with a red bandana, sitting with its head tilted, kind sad eyes, nose up sniffing the air.",
+  "ref": "thing",
+  "crop": [
+   0.58,
+   0.28,
+   0.45
+  ]
+ },
+ {
+  "id": "roadrunner",
+  "category": "Animals",
+  "subject": "The roadrunner",
+  "character_line": "The roadrunner. Gone before you finish the sentence.",
+  "scene": "A sharp roadrunner bird mid-stride, crest up, long tail out, a cheeky look over its shoulder, a puff of dust at its feet.",
+  "ref": "thing",
+  "crop": [
+   0.42,
+   0.27,
+   0.4
+  ]
+ },
+ {
+  "id": "mountain-lion",
+  "category": "Animals",
+  "subject": "The mountain lion",
+  "character_line": "The mountain lion. Quiet, graceful, curious.",
+  "scene": "A graceful mountain lion lying on a rock ledge, head raised, calm curious amber eyes, relaxed and friendly, not snarling.",
+  "ref": "thing",
+  "crop": [
+   0.42,
+   0.3,
+   0.42
+  ]
+ },
+ {
+  "id": "goat",
+  "category": "Animals",
+  "subject": "The goat",
+  "character_line": "The goat. Climbs anything, eats the rest.",
+  "scene": "A shaggy mountain goat with curled horns and a little beard, chewing on a strap of leather, standing on a crate, mischievous eyes.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.22,
+   0.4
+  ]
+ },
+ {
+  "id": "hawk",
+  "category": "Animals",
+  "subject": "The hawk",
+  "character_line": "The hawk. Circles high, sees everything.",
+  "scene": "A noble red-tailed hawk perched on a gloved fist, a leather hood pushed back, sharp bright eyes, feathers finely inked.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.22,
+   0.4
+  ]
+ },
+ {
+  "id": "owl",
+  "category": "Animals",
+  "subject": "The owl",
+  "character_line": "The owl. Wise, or just quiet.",
+  "scene": "A round fluffy burrowing owl standing on a post, huge round eyes, feathers puffed, looking straight at the viewer with gentle surprise.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.3,
+   0.42
+  ]
+ },
+ {
+  "id": "rooster",
+  "category": "Animals",
+  "subject": "The rooster",
+  "character_line": "The rooster. Wakes the whole town, proud of it.",
+  "scene": "A proud strutting rooster on a barrel, chest puffed, tail feathers fanned, beak open mid-crow.",
+  "ref": "thing",
+  "crop": [
+   0.45,
+   0.22,
+   0.42
+  ]
+ },
+ {
+  "id": "cactus-spirit",
+  "category": "Creatures",
+  "subject": "The cactus spirit",
+  "character_line": "The cactus spirit. Old, patient, a bit prickly.",
+  "scene": "A small friendly barrel-cactus creature, its round body covered in neat rows of spines, two big round shiny animal eyes and a small contented mouth, two short stubby cactus arms, a desert flower on top like a hat, sitting in a cracked clay pot. Strange and cool, warm and charming, never eerie; a creature, not a human face on a plant.",
+  "ref": "thing",
+  "crop": [
+   0.47,
+   0.32,
+   0.45
+  ]
+ },
+ {
+  "id": "star-jelly",
+  "category": "Creatures",
+  "subject": "The star jellyfish",
+  "character_line": "The star jellyfish. Drifts in, glows, drifts on.",
+  "scene": "A friendly star jellyfish floating in the night sky, a round soft dome with a few tiny stars twinkling inside it, two dark round curious eyes, short curling ribbon tendrils drifting below, playful and charming, strange and cool, never ghostly or eerie.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.3,
+   0.45
+  ]
+ },
+ {
+  "id": "sand-worm",
+  "category": "Creatures",
+  "subject": "The sand worm",
+  "character_line": "The sand worm. Huge, shy, means well.",
+  "scene": "A huge gentle sand worm peeking up out of the sand, a round soft blunt head with two small shy eyes and no teeth, its segmented body curving away, a bashful look.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.25,
+   0.45
+  ]
+ },
+ {
+  "id": "tumbleweed",
+  "category": "Creatures",
+  "subject": "The tumbleweed",
+  "character_line": "The tumbleweed. Goes where the wind says.",
+  "scene": "A round fluffy tumbleweed creature rolling on the breeze, two big round dark friendly eyes with white highlights and a small happy smile peeking out from the soft tangle of twigs, carefree and cheerful, not glowing, not eerie.",
+  "ref": "thing",
+  "crop": [
+   0.52,
+   0.32,
+   0.5
+  ]
+ },
+ {
+  "id": "moon-moth",
+  "category": "Creatures",
+  "subject": "The moon moth",
+  "character_line": "The moon moth. Follows the nearest lamp.",
+  "scene": "A big fluffy moon moth with soft furry body, feathery antennae and wide wings patterned like constellations, hovering near a small hanging lantern, round dark gentle eyes.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.3,
+   0.5
+  ]
+ },
+ {
+  "id": "rock-pal",
+  "category": "Creatures",
+  "subject": "The rock pal",
+  "character_line": "The rock pal. Slow to talk, solid friend.",
+  "scene": "A small sturdy creature made of smooth stones, two glowing pebble eyes and a slight smile, a little desert flower growing from its shoulder, sitting cross-legged.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.25,
+   0.4
+  ]
+ },
+ {
+  "id": "sky-whale",
+  "category": "Creatures",
+  "subject": "The sky whale",
+  "character_line": "The sky whale. Sings across the dark.",
+  "scene": "A huge gentle whale swimming through the starry night sky, small kind eye, long fins, a few stars drifting along its back like barnacles.",
+  "ref": "thing",
+  "crop": [
+   0.38,
+   0.42,
+   0.6
+  ]
+ },
+ {
+  "id": "comet-fox",
+  "category": "Creatures",
+  "subject": "The comet fox",
+  "character_line": "The comet fox. Never still, never caught.",
+  "scene": "A small fox mid-leap whose long tail streams out into a trail of stars like a comet, bright clever eyes, grinning.",
+  "ref": "thing",
+  "crop": [
+   0.3,
+   0.33,
+   0.4
+  ]
+ },
+ {
+  "id": "crystal-beetle",
+  "category": "Creatures",
+  "subject": "The crystal beetle",
+  "character_line": "The crystal beetle. Shines when it is happy.",
+  "scene": "A large beetle with a shell of clear faceted crystal that sparkles, small antennae, sitting on a stone, endearing and strange.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.4,
+   0.6
+  ]
+ },
+ {
+  "id": "cloud-sheep",
+  "category": "Creatures",
+  "subject": "The cloud sheep",
+  "character_line": "The cloud sheep. Drifts along, grazing on starlight.",
+  "scene": "A fluffy sheep whose wool is a soft cloud, floating gently in the night sky, a calm sleepy face, little hooves dangling.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.35,
+   0.5
+  ]
+ },
+ {
+  "id": "two-headed-lizard",
+  "category": "Creatures",
+  "subject": "The two-headed lizard",
+  "character_line": "The two-headed lizard. Never agrees with itself.",
+  "scene": "A small two-headed desert lizard sitting on a rock, the two heads turned to each other mid-argument, one smug and one exasperated.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.25,
+   0.5
+  ]
+ },
+ {
+  "id": "pocket-dragon",
+  "category": "Creatures",
+  "subject": "The pocket dragon",
+  "character_line": "The pocket dragon. Small, smoky, proud.",
+  "scene": "A tiny dragon curled on the rim of a tin coffee mug, small wings folded, a curl of smoke from its nostrils, a proud little face.",
+  "ref": "thing",
+  "crop": [
+   0.62,
+   0.3,
+   0.45
+  ]
+ },
+ {
+  "id": "mushroom-walker",
+  "category": "Creatures",
+  "subject": "The mushroom walker",
+  "character_line": "The mushroom walker. Pops up after the rain.",
+  "scene": "A small mushroom creature walking on two stubby legs, a wide spotted cap like a hat, two dot eyes and a cheerful expression, carrying a tiny walking stick.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.42,
+   0.55
+  ]
+ },
+ {
+  "id": "star-turtle",
+  "category": "Creatures",
+  "subject": "The star turtle",
+  "character_line": "The star turtle. Carries a little sky on its back.",
+  "scene": "A big sea turtle swimming through the night sky, its shell a dome holding a tiny starry sky with a small moon, calm wise eyes.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.38,
+   0.6
+  ]
+ },
+ {
+  "id": "dune-yeti",
+  "category": "Creatures",
+  "subject": "The dune yeti",
+  "character_line": "The dune yeti. Big, fluffy, terrible at hiding.",
+  "scene": "A big fluffy shaggy creature trying to hide behind a small rock that hides almost none of it, round eyes peeking out, sheepish grin.",
+  "ref": "thing",
+  "crop": [
+   0.4,
+   0.4,
+   0.55
+  ]
+ },
+ {
+  "id": "lantern-fish",
+  "category": "Creatures",
+  "subject": "The lantern fish",
+  "character_line": "The lantern fish. Swims in the night air, lights the way.",
+  "scene": "A round little fish swimming through the night air with a glowing lantern bobbing on a stalk above its head, big round eyes, toothless smile, cute and strange.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.4,
+   0.55
+  ]
+ },
+ {
+  "id": "thunder-bird",
+  "category": "Creatures",
+  "subject": "The thunderbird",
+  "character_line": "The thunderbird. Brings the rain, means well.",
+  "scene": "A huge friendly storm bird with wide wings crackling with small sparks, feathers like rolling clouds, a kind bright eye, soaring.",
+  "ref": "thing",
+  "crop": [
+   0.38,
+   0.38,
+   0.45
+  ]
+ },
+ {
+  "id": "hover-bike",
+  "category": "Vehicles and things",
+  "subject": "The hover bike",
+  "character_line": "The hover bike. Fast and loud.",
+  "scene": "A battered frontier hover bike with no wheels at all, close up, filling the frame, seen head-on and slightly low, its single big round headlamp like one eye and a dented front cowl like a face, floating on a cushion of dust above the sand, saddlebags and a rolled bedroll on the back, plain dark starry sky behind.",
+  "ref": "thing",
+  "crop": [
+   0.35,
+   0.35,
+   0.5
+  ]
+ },
+ {
+  "id": "steam-radio",
+  "category": "Vehicles and things",
+  "subject": "The steam radio",
+  "character_line": "The steam radio. Picks up stations nobody else can.",
+  "scene": "An old steam-powered radio set on a saloon table, a brass horn speaker, glowing valves behind a grille, pressure gauge dials with no numbers, a little steam curling from a pipe.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.4,
+   0.6
+  ]
+ },
+ {
+  "id": "red-jet",
+  "category": "Vehicles and things",
+  "subject": "The red jet",
+  "character_line": "The red jet. Fast, loud, ours.",
+  "scene": "The one red jet: a sleek long-nosed jet with swept-back wings, a bubble canopy and twin engines, seen close up from the front three-quarter and slightly low, the rounded nose and canopy filling the frame like a face, landing lights glowing. Our own design, not from any film or show.",
+  "ref": "thing",
+  "crop": [
+   0.6,
+   0.35,
+   0.55
+  ]
+ },
+ {
+  "id": "lantern",
+  "category": "Vehicles and things",
+  "subject": "The lantern",
+  "character_line": "The lantern. Keeps a light on.",
+  "scene": "An old brass storm lantern with a warm glowing flame behind its glass, hanging from a hook, a small moth fluttering nearby.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.35,
+   0.5
+  ]
+ },
+ {
+  "id": "stagecoach",
+  "category": "Vehicles and things",
+  "subject": "The hover stagecoach",
+  "character_line": "The stagecoach. Slow, steady, always full.",
+  "scene": "A frontier stagecoach that floats on hover pads instead of wheels, seen head-on, two round lamps like eyes, luggage strapped on its roof.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.38,
+   0.55
+  ]
+ },
+ {
+  "id": "night-train",
+  "category": "Vehicles and things",
+  "subject": "The night train",
+  "character_line": "The night train. Runs on time, between the stars.",
+  "scene": "A big steam locomotive seen head-on, its round headlamp blazing like an eye, cow-catcher grille, steam billowing, rails running into the starry sky.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.35,
+   0.55
+  ]
+ },
+ {
+  "id": "rover",
+  "category": "Vehicles and things",
+  "subject": "The rover",
+  "character_line": "The rover. Six wheels, no complaints.",
+  "scene": "A sturdy six-wheeled desert rover with a rounded cab like a head, two headlamps, a radio mast and spare tyres, seen three-quarter from the front.",
+  "ref": "thing",
+  "crop": [
+   0.4,
+   0.4,
+   0.55
+  ]
+ },
+ {
+  "id": "coffee-pot",
+  "category": "Vehicles and things",
+  "subject": "The coffee pot",
+  "character_line": "The coffee pot. First up, last to go cold.",
+  "scene": "A dented enamel coffee pot steaming on a small campfire grate, a tin mug beside it, warm curls of steam.",
+  "ref": "thing",
+  "crop": [
+   0.42,
+   0.45,
+   0.55
+  ]
+ },
+ {
+  "id": "compass",
+  "category": "Vehicles and things",
+  "subject": "The compass",
+  "character_line": "The compass. Always points home.",
+  "scene": "An old brass pocket compass with its lid open, the dial plain with only a small star mark and no letters, the needle trembling, resting on a leather glove.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.55,
+   0.5
+  ]
+ },
+ {
+  "id": "saddle",
+  "category": "Vehicles and things",
+  "subject": "The saddle",
+  "character_line": "The saddle. Worn in just right.",
+  "scene": "A handsome tooled leather saddle with star patterns, a coiled rope on the horn, resting on a fence rail.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.4,
+   0.6
+  ]
+ },
+ {
+  "id": "boots",
+  "category": "Vehicles and things",
+  "subject": "The boots",
+  "character_line": "The boots. Been everywhere you have.",
+  "scene": "A pair of well-worn cowboy boots with star-shaped spurs, standing side by side, one slumped, full of character.",
+  "ref": "thing",
+  "crop": [
+   0.55,
+   0.4,
+   0.6
+  ]
+ },
+ {
+  "id": "helmet",
+  "category": "Vehicles and things",
+  "subject": "The old helmet",
+  "character_line": "The old helmet. Seen more stars than you.",
+  "scene": "A retro round space helmet with a glass visor and a small antenna, dented and polished, stars reflected in the visor, resting on a crate.",
+  "ref": "thing",
+  "crop": [
+   0.6,
+   0.35,
+   0.5
+  ]
+ },
+ {
+  "id": "hauler",
+  "category": "Vehicles and things",
+  "subject": "The hauler",
+  "character_line": "The hauler. Moves the big loads.",
+  "scene": "A big boxy hover truck seen head-on, a wide grille like a grin and two round headlamps, cargo stacked high behind the cab.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.5,
+   0.6
+  ]
+ },
+ {
+  "id": "sand-skiff",
+  "category": "Vehicles and things",
+  "subject": "The sand skiff",
+  "character_line": "The sand skiff. Sails the dunes on a good wind.",
+  "scene": "A small sand skiff, a wooden landship on runners with a tall patched triangular sail full of wind, gliding over sand, seen three-quarter.",
+  "ref": "thing",
+  "crop": [
+   0.45,
+   0.45,
+   0.6
+  ]
+ },
+ {
+  "id": "music-box",
+  "category": "Vehicles and things",
+  "subject": "The music box",
+  "character_line": "The music box. Plays one song, perfectly.",
+  "scene": "An open wooden music box with a tiny spaceship spinning slowly on top instead of a dancer, a brass comb and drum visible, a soft glow.",
+  "ref": "thing",
+  "crop": [
+   0.45,
+   0.5,
+   0.6
+  ]
+ },
+ {
+  "id": "guitar",
+  "category": "Vehicles and things",
+  "subject": "The guitar",
+  "character_line": "The guitar. Knows every campfire song.",
+  "scene": "An acoustic guitar with star inlays leaning against a saddlebag, a bandana tied around its neck, a few sparks from an unseen fire drifting past.",
+  "ref": "thing",
+  "crop": [
+   0.5,
+   0.55,
+   0.6
+  ]
+ },
+ {
+  "id": "rocket-sled",
+  "category": "Vehicles and things",
+  "subject": "The rocket sled",
+  "character_line": "The rocket sled. Built for one, built to go.",
+  "scene": "A small one-seat rocket sled on long runners, a fat round rocket engine at the back with a little flame, a round headlamp at the front, seen three-quarter.",
+  "ref": "thing",
+  "crop": [
+   0.45,
+   0.5,
+   0.55
+  ]
+ }
+]

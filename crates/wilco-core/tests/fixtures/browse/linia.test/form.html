@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Form</title>
+<h1>Message Ana</h1>
+<form id="message" method="post" action="sent.html">
+  <label>To <input name="to" value="Ana" autocomplete="name"></label>
+  <label>Message <textarea name="message">Friday at 10 works for me.</textarea></label>
+  <label>Password <input type="password" name="pw" value="hunter2"></label>
+  <label>Pin <input name="pin" value="1234" style="-webkit-text-security: disc"></label>
+  <label>Card <input name="card" autocomplete="cc-number" value="4111"></label>
+  <!-- no type: a submit -->
+  <button>Send</button>
+  <button type="button" title="See it first">Preview</button>
+</form>
+<form id="search" action="search.html">
+  <input name="q" aria-label="Search" value="October">
+  <!-- the form's only button -->
+  <button type="button">Go</button>
+</form>
+<a href="invoice.txt" download>Invoice</a>
+<label for="file">Attach</label>
+<input type="file" id="file">
+<!-- a styled label stands in for a hidden file input -->
+<label for="photo" role="button">Upload a photo</label>
+<input type="file" id="photo" style="display: none">
+<div contenteditable="true" role="textbox" aria-label="Notes" title="Your notes">Draft</div>
+<p id="out"></p>
+<input id="shout" aria-label="Shout" oninput="this.value = this.value.toUpperCase()">
+<iframe src="http://other.test/frame.html" title="Other" width="300" height="100"></iframe>

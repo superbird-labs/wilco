@@ -37,6 +37,7 @@ pub fn open(cfg: &config::Config) -> Result<(Gateway, tiny_http::Server), String
         port: cfg.gateway_port,
         key: cfg.key.clone(),
         routes: Default::default(),
+        browse: Default::default(),
     };
     let server = gateway.listen().map_err(|e| {
         format!(

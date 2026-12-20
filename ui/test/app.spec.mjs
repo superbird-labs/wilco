@@ -39,9 +39,9 @@ const SHEETS = [
 ];
 const COMPUTER = { cards: [{ name: 'NVIDIA RTX A1000 Laptop GPU', vram: 4 * 2 ** 30 }], ram: 31 * 2 ** 30, cpu: '12th Gen Intel(R) Core(TM) i7-12700H', threads: 20 };
 const MODELS = [
-  { id: 'LFM3-1.7B-Q8_0', size: 1.8 * 2 ** 30, roles: ['quick'], state: { kind: 'Unloaded' }, inputs: [], context: 32768 },
-  { id: 'MiniCPM5-15B-A2.5B-Q4_K_M', size: 9.1 * 2 ** 30, roles: ['talk'], state: { kind: 'Loaded' }, inputs: [], context: 32768 },
-  { id: 'Huge-400B', size: 200 * 2 ** 30, roles: [], state: { kind: 'Unloaded' }, inputs: [], context: 0 },
+  { id: 'LFM3-1.7B-Q8_0', size: 1.8 * 2 ** 30, roles: ['quick'], state: { kind: 'Unloaded' }, inputs: [], context: 32768, fit: 'Fast', can: { talk: true } },
+  { id: 'MiniCPM5-15B-A2.5B-Q4_K_M', size: 9.1 * 2 ** 30, roles: ['talk'], state: { kind: 'Loaded' }, inputs: [], context: 32768, fit: 'Slower', can: { talk: true } },
+  { id: 'Huge-400B', size: 200 * 2 ** 30, roles: [], state: { kind: 'Unloaded' }, inputs: [], context: 0, fit: 'TooBig', can: {} },
 ];
 
 const ROLES = {
@@ -70,12 +70,15 @@ async function open(over = {}) {
       if (cmd === 'roles') return window.__roles ?? s.roles;
       if (cmd === 'hear_voice') { window.__hear = args.on; return null; }
       if (cmd === 'list_sheets') return window.__more ? [...window.__more, ...sheets] : sheets;
-      if (cmd === 'sheet_file') return s.png;
+      if (cmd === 'sheet_file') return s.texts?.[args.name] ?? s.png;
       if (cmd === 'delete_sheet') { sheets = sheets.filter(x => x.id !== args.id); return null; }
       if (cmd === 'this_computer') return s.computer;
+      if (cmd === 'search' && window.__searchBy) { if (window.__slowFor?.[args.from]) await window.__slowFor[args.from]; return window.__searchBy[args.from]; }
       if (cmd === 'models') return s.models;
       if (cmd === 'watch_now') { window.__now = args.on; return null; }
       if (args && args.on) window.__ch = { ...window.__ch, [cmd]: args.on };
+      // a test holds a call open until it calls window.__release()
+      if (window.__hold === cmd) await new Promise(r => { window.__release = r; });
       // replies are plain data: { error } throws, and `plan` is looked up by repo
       let r = cmd in (window.__replies || {}) ? window.__replies[cmd] : (s.replies || {})[cmd];
       if (cmd === 'plan' && r) r = r[args.repo];
@@ -300,7 +303,7 @@ test('Add a model shows what is popular as soon as it opens, once', async () => 
   await page.waitForSelector('.more .row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"]');
   assert.ok(await page.locator('.add-page .banner.scene-addmodel').isVisible());
   assert.equal(await page.locator('.add-page h2.echo').innerText(), 'New recruit.');
-  assert.deepEqual((await calls(page, 'search')).map(c => c[1]), [{ query: null }]);
+  assert.deepEqual((await calls(page, 'search')).map(c => c[1]), [{ query: null, from: 'hf' }]);
   await page.click('.add-page a:text("Close")');
   await page.waitForFunction(() => location.hash === '#models');
   await page.click('.crew-page a:text("Add a model")');
@@ -461,6 +464,160 @@ test('get more finds models, says how each fits, and downloads with progress and
   assert.equal((await calls(page, 'stop_download')).length, 1);
   await page.evaluate(() => window.__ch.download.onmessage({ kind: 'Failed', text: 'Stopped.' }));
   assert.equal(await small.locator('.live').innerText(), 'Stopped.');
+});
+
+const LINK = { url: 'https://cdn.example/xet/9f8e7d?sig=1', name: 'm-Q4_K_M.gguf', size: 3.2 * GB, sha256: null, fit: 'Slower' };
+const TYPED = 'https://huggingface.co/u/m/resolve/main/m-Q4_K_M.gguf';
+const LOCAL = { path: '/home/u/Models/x-Q4.gguf', name: 'x-Q4.gguf', size: 2 * GB, fit: 'Fast' };
+
+test('ModelScope searches, plans and downloads with from', async () => {
+  const page = await open({ replies: MORE, hash: '#models/add' });
+  await page.waitForSelector('.more .row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
+  await page.click('.add-page .from button:text("ModelScope")');
+  assert.equal(await page.locator('#find').getAttribute('placeholder'), 'Find a model on ModelScope');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'search' && c[1].from === 'modelscope'));
+  assert.deepEqual((await calls(page, 'search')).at(-1)[1], { query: null, from: 'modelscope' });
+  await page.waitForSelector('.more .row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
+  assert.deepEqual((await calls(page, 'plan')).at(-1)[1].from, 'modelscope');
+  const small = found(page, 'ggml-org/gemma-4-E2B-it-GGUF');
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: `${SHOTS}/app-add-modelscope.png` });
+  assert.equal(await small.locator('.fit b').innerText(), 'Runs, split with memory');
+  assert.equal(await found(page, 'ggml-org/Qwen4-35B-A3B-GGUF').locator('.fit b').innerText(), 'Too big for this computer');
+  await small.locator('button:text("Download")').click();
+  const d = (await calls(page, 'download')).at(-1)[1];
+  assert.deepEqual([d.repo, d.from], ['ggml-org/gemma-4-E2B-it-GGUF', 'modelscope']);
+});
+
+test('a link shows its size, fit and checksum before the yes', async () => {
+  const page = await open({ replies: { ...MORE, probe_link: LINK }, hash: '#models/add' });
+  await page.fill('#link', TYPED);
+  await page.click('.add-page form.link button:text("Look")');
+  const row = found(page, 'link:m-Q4_K_M.gguf');
+  await row.waitFor();
+  assert.equal(await row.locator('.name').innerText(), 'm-Q4_K_M');
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: `${SHOTS}/app-add-link.png` });
+  assert.match(await row.locator('.meta').innerText(), /3\.2 GB/);
+  assert.equal(await row.locator('.fit b').innerText(), 'Runs, split with memory');
+  assert.equal(await row.locator('.warn').innerText(), 'The host publishes no checksum for this file, so Wilco cannot check it arrived whole.');
+  await row.locator('button:text("Download")').click();
+  const d = (await calls(page, 'download_link')).at(-1)[1];
+  assert.deepEqual([d.url, d.size], [TYPED, LINK.size], 'the typed link goes back, not the final address');
+});
+
+test('a link with a checksum has no warning; one too big has no Download; an error shows and Look comes back', async () => {
+  const page = await open({ replies: { ...MORE, probe_link: { ...LINK, sha256: 'a'.repeat(64) } }, hash: '#models/add' });
+  await page.fill('#link', LINK.url);
+  await page.click('.add-page form.link button:text("Look")');
+  await found(page, 'link:m-Q4_K_M.gguf').waitFor();
+  assert.equal(await page.locator('.more .warn').count(), 0);
+  await page.evaluate(t => { window.__replies = { probe_link: { ...t, fit: 'TooBig' } }; }, LINK);
+  await page.click('.add-page form.link button:text("Look")');
+  await page.waitForFunction(() => document.querySelector('.more .fit b')?.textContent === 'Too big for this computer');
+  assert.equal(await page.locator('.more button:text("Download")').count(), 0);
+  await page.evaluate(() => { window.__replies = { probe_link: { error: 'Only https:// links can be added.' } }; });
+  await page.click('.add-page form.link button:text("Look")');
+  await page.waitForSelector('.more .note:text("Only https:// links can be added.")');
+  assert.equal(await page.locator('.add-page form.link button:text("Look")').isEnabled(), true);
+});
+
+test('from this computer: copy or use where it is', async () => {
+  for (const [label, symlink] of [['Copy into models', false], ['Use where it is', true]]) {
+    const page = await open({ replies: { ...MORE, pick_model_file: LOCAL }, hash: '#models/add' });
+    await page.click('#from-computer');
+    const row = found(page, 'file:x-Q4.gguf');
+    await row.waitFor();
+    assert.equal(await row.locator('.name').innerText(), 'x-Q4');
+    await page.mouse.move(0, 0);
+    if (!symlink) await page.screenshot({ path: `${SHOTS}/app-add-computer.png` });
+    assert.equal(await row.locator('.fit b').innerText(), 'Runs on the graphics card');
+    assert.deepEqual(await row.locator('button').allInnerTexts(), ['Copy into models', 'Use where it is']);
+    await row.locator(`button:text("${label}")`).click();
+    assert.deepEqual((await calls(page, 'add_file')).map(c => [c[1].path, c[1].symlink]), [[LOCAL.path, symlink]]);
+  }
+  const none = await open({ replies: { pick_model_file: null }, hash: '#models/add' });
+  await none.waitForSelector('.more .note');
+  await none.click('#from-computer');
+  await none.waitForTimeout(200);
+  assert.equal(await none.locator('.more .row').count(), 0);
+  assert.equal(await none.locator('#from-computer').isEnabled(), true);
+});
+
+test('hostile names from ModelScope and links stay text', async () => {
+  const bad = '<img src=x onerror=window.__x=1>';
+  const repo = `x/${bad}-GGUF`;
+  const page = await open({ replies: { search: [{ repo, downloads: 1, vision: false }], plan: { [repo]: { repo, quant: 'Q4_K_M', files: [], size: GB, fit: 'Fast' } }, probe_link: { ...LINK, name: `${bad}.gguf`, sha256: 'b'.repeat(64) }, status: { kind: 'Ready' } }, hash: '#models/add' });
+  await page.click('.add-page .from button:text("ModelScope")');
+  await page.waitForSelector('.more .row .name');
+  assert.equal(await page.locator('.more .row .name').first().innerText(), bad);
+  await page.fill('#link', LINK.url);
+  await page.click('.add-page form.link button:text("Look")');
+  await page.waitForFunction(b => document.querySelector('.more .row .name')?.textContent === b, bad);
+  assert.equal(await page.locator('.more img[src="x"]').count(), 0);
+  assert.equal(await page.evaluate(() => window.__x), undefined);
+});
+
+test('a slow Hugging Face reply landing after switching to ModelScope leaves the ModelScope rows', async () => {
+  const page = await open({ replies: MORE, hash: '#models/add' });
+  await page.waitForSelector('.more .row');
+  await page.evaluate(() => {
+    const row = repo => ({ repo, downloads: 1, vision: false });
+    window.__searchBy = { hf: [row('hf/late-GGUF')], modelscope: [row('ms/first-GGUF')] };
+    window.__slowFor = { hf: new Promise(res => { window.__lateHf = res; }) };
+  });
+  await page.fill('#find', 'x');
+  await page.press('#find', 'Enter');
+  await page.evaluate(() => { window.__hold = 'plan'; });
+  await page.click('.add-page .from button:text("ModelScope")');
+  await page.waitForSelector('.more .row[data-repo="ms/first-GGUF"]');
+  await page.evaluate(() => window.__lateHf());
+  await page.waitForTimeout(300);
+  // a plan landing redraws the list from what was found
+  await page.waitForFunction(() => window.__release);
+  await page.evaluate(() => { window.__hold = null; window.__release(); });
+  await page.waitForTimeout(300);
+  assert.deepEqual(await page.locator('.more .row').evaluateAll(es => es.map(e => e.dataset.repo)), ['ms/first-GGUF']);
+});
+
+test('a disabled button says why in one line', async () => {
+  const gem = 'ggml-org/gemma-4-E2B-it-GGUF', qw = 'ggml-org/Qwen4-35B-A3B-GGUF';
+  const plan = { ...MORE.plan, [qw]: { ...MORE.plan[qw], size: 2 * GB, fit: 'Slower' } };
+  const page = await open({ replies: { ...MORE, plan }, hash: '#models/add' });
+  await found(page, qw).locator('button:text("Download")').waitFor();
+  await found(page, gem).locator('button:text("Download")').click();
+  await page.waitForFunction(() => window.__ch?.download);
+  await page.evaluate(() => window.__ch.download.onmessage({ kind: 'Progress', done: 1, total: 2 ** 31 }));
+  const other = found(page, qw);
+  assert.equal(await other.locator('button:text("Download")').isDisabled(), true);
+  assert.equal(await other.locator('.why').innerText(), 'A download is running. Wait for it, or stop it.');
+  const again = await open({ replies: MORE, hash: '#models/add' });
+  await again.waitForSelector('.more .row .meta:text("3.2 GB")');
+  await again.evaluate(() => { window.__hold = 'plan'; });
+  await again.click('.add-page .from button:text("ModelScope")');
+  await again.waitForSelector('.more .row .why');
+  assert.equal(await again.locator('.more .row .why').first().innerText(), 'Checking how it fits…');
+});
+
+test('the Add page bars follow the fit word, and a row with no usable version has no button', async () => {
+  const gem = 'ggml-org/gemma-4-E2B-it-GGUF', qw = 'ggml-org/Qwen4-35B-A3B-GGUF';
+  const page = await open({ replies: { ...MORE, plan: { [gem]: { error: 'This one has no version that runs here.' }, [qw]: MORE.plan[qw] } }, hash: '#models/add' });
+  await page.waitForFunction(() => window.__now);
+  await page.evaluate(n => window.__now.onmessage(n), AFULL);
+  await page.press('#find', 'Enter');
+  await found(page, qw).locator('.fit .tb').waitFor();
+  const w = await found(page, qw).locator('.fit .tb i').evaluateAll(es => es.map(e => e.style.getPropertyValue('--w')));
+  assert.deepEqual(w, ['100%', '100%'], 'too big fills both bars');
+  assert.equal(await found(page, gem).locator('.fit b').innerText(), 'This one has no version that runs here.');
+  assert.equal(await found(page, gem).locator('button').count(), 0, 'no greyed-out Download');
+});
+
+test('the link field has a link icon, not the magnifier', async () => {
+  const page = await open({ replies: MORE, hash: '#models/add' });
+  const d = await page.locator('.add-page form.link .search svg path').first().getAttribute('d');
+  assert.match(d, /^M10 13a5 5 0 0 0 7\.54/);
+  assert.equal(await page.locator('.add-page form.link .search svg').count(), 1);
+  assert.equal(await page.locator('.add-page form.find .search svg').count(), 1);
 });
 
 test('typing in get more searches', async () => {
@@ -676,8 +833,8 @@ const zeroTracks = page => page.locator('.sheet').evaluate(e => getComputedStyle
 test('every kind lays out without empty tracks, its headline never broken inside a word, wide and narrow', async () => {
   const long = { ...DRAWN, title: 'A scout sketching the canyon at dusk with his ship resting on the ledge' };
   for (const width of [1440, 1200]) {
-    const page = await open({ sheets: [long, CALL, JOB, HEARD, ...SHEETS], viewport: { width, height: 900 } });
-    for (const title of [long.title, CALL.title, JOB.title, HEARD.title, SHEETS[0].title]) {
+    const page = await open({ sheets: [long, CALL, JOB, HEARD, SHOP, ...SHEETS], viewport: { width, height: 900 } });
+    for (const title of [long.title, CALL.title, JOB.title, HEARD.title, SHOP.title, SHEETS[0].title]) {
       await openKind(page, title);
       await page.waitForFunction(t => document.querySelector('.sheet h3').textContent === t, title);
       const kind = await page.getAttribute('.sheet', 'data-page');
@@ -841,8 +998,8 @@ test('sessions group by day, each row with its kind, model, face and time', asyn
   assert.match(await first.locator('.fb .crew').evaluate(e => e.style.getPropertyValue('--c')), /face-minicpm5\.webp/);
   assert.equal(await first.locator('.fb .k svg.ic').count(), 1, 'the kind, as a tile on the face');
   const own = page.locator('.sessions .row').nth(1);
-  assert.equal(await own.locator('.crew').count(), 0);
-  assert.equal(await own.locator('.fb svg.wing').count(), 1, 'a model not in the crew gets the wing');
+  assert.match(await own.locator('.fb .crew').evaluate(e => e.style.getPropertyValue('--c')), /art\/set\/[a-z0-9-]+-face\.webp/, 'a model not in the crew gets a face from the set');
+  assert.equal(await own.locator('.fb svg.wing').count(), 0);
   assert.equal(await own.locator('small').innerText(), 'my-own, 2 questions');
   const drew = page.locator('.sessions .row').nth(2);
   assert.match(await drew.locator('.fb .crew').evaluate(e => e.style.getPropertyValue('--c')), /face-flux\.webp/, 'drawings get FLUX');
@@ -916,10 +1073,10 @@ test('the same day a year apart is two days, the older one with its year', async
 /* Models: the crew, the bay, the dossier */
 const CREW_MODELS = [
   ...MODELS,
-  { id: 'qwen3.6-35b-a3b-IQ4_XS', size: 17.9 * GB, roles: ['talk-careful', 'see'], state: { kind: 'Unloaded' }, inputs: ['image'], context: 32768,
+  { id: 'qwen3.6-35b-a3b-IQ4_XS', size: 17.9 * GB, roles: ['talk-careful', 'see'], state: { kind: 'Unloaded' }, inputs: ['image'], context: 32768, fit: 'Slower', can: { talk: true, see: true },
     facts: { maker: 'Qwen', languages: [], languages_said: null, tools: true, tools_from: 'model card', thinks: true, talks: true, sees: true, hears: false, speaks: false,
       context: 262144, params: '35B-A3B', quant: 'IQ4_XS', licence: 'Apache 2.0', good_at: 'Careful reasoning, code and agents; reads pictures', card: 'https://huggingface.co/Qwen/Qwen3.6-35B-A3B' } },
-  { id: 'kokoro-82m', size: 0.3 * GB, roles: ['voice'], state: { kind: 'Unloaded' }, inputs: [], context: 0 },
+  { id: 'kokoro-82m', size: 0.3 * GB, roles: ['voice'], state: { kind: 'Unloaded' }, inputs: [], context: 0, fit: 'Fast', can: { voice: true } },
 ];
 // two models aboard, 1 GB and 3 GB of a 4 GB card
 const AFULL = {
@@ -991,9 +1148,11 @@ test('bay without a card says so', async () => {
   assert.equal(await page.locator('.crew-page .bay .hold.mem .blk[data-id]').count(), 2);
 });
 
-test('the crew: a portrait card each, lit in memory, dimmed asleep, with its jobs, line and fit', async () => {
+test('the Library: a portrait card each, what it does, its size and its fit; live ones red', async () => {
   const page = await open({ hash: '#models', models: CREW_MODELS });
   await crew(page, AFULL);
+  assert.match(await page.locator('.rail [data-page="models"]').innerText(), /^Library\s*\d*$/);
+  assert.equal(await page.locator('#crew-h').innerText(), 'Library');
   const ids = await page.locator('.crew .member').evaluateAll(es => es.map(e => [e.dataset.id, e.dataset.state]));
   assert.deepEqual(ids, [['LFM3-1.7B-Q8_0', 'in-memory'], ['MiniCPM5-15B-A2.5B-Q4_K_M', 'in-memory'], ['Huge-400B', 'asleep'], ['qwen3.6-35b-a3b-IQ4_XS', 'asleep'], ['kokoro-82m', 'asleep']]);
   const q = page.locator('.member[data-id="qwen3.6-35b-a3b-IQ4_XS"]');
@@ -1004,24 +1163,207 @@ test('the crew: a portrait card each, lit in memory, dimmed asleep, with its job
   assert.equal(await q.locator('.who').innerText(), 'The old sheriff. Slow, careful, misses nothing.');
   assert.equal(await q.locator('.roles').innerText(), 'Careful, Reads pictures');
   assert.equal(await q.locator('.state').innerText(), 'Asleep');
-  assert.match(await q.locator('.fitrow').innerText(), /Split with memory/);
+  assert.equal(await q.locator('.does').innerText(), 'Talks, Sees');
+  assert.equal(await q.locator('.fitrow').innerText(), 'Runs, split with memory');
+  assert.equal(await q.locator('.state').evaluate(e => getComputedStyle(e).color) === 'rgb(224, 72, 61)', false, 'asleep is not red');
+  const lit = page.locator('.member[data-id="LFM3-1.7B-Q8_0"]');
+  assert.equal(await lit.locator('.state').evaluate(e => getComputedStyle(e).color), 'rgb(224, 72, 61)', 'in memory is red');
+  assert.equal(await lit.evaluate(e => getComputedStyle(e).borderTopColor), 'rgb(224, 72, 61)');
+  assert.notEqual(await q.evaluate(e => getComputedStyle(e).borderTopColor), 'rgb(224, 72, 61)');
+  assert.match(await page.locator('.member[data-id="Huge-400B"] .por i').evaluate(e => e.style.getPropertyValue('--pic')), /art\/set\/shopkeeper-portrait\.webp/);
   assert.match(await q.locator('.por i').evaluate(e => e.style.getPropertyValue('--pic')), /crew-qwen36\.webp/);
-  assert.equal(await page.locator('.member[data-id="LFM3-1.7B-Q8_0"] .fitrow').innerText(), 'On the card');
+  assert.equal(await lit.locator('.fitrow').innerText(), 'Runs on the graphics card');
+  assert.equal(await lit.locator('.does').innerText(), 'Talks');
   assert.equal(await page.locator('.member[data-id="Huge-400B"] .roles').innerText(), 'No job yet');
   assert.equal(await page.locator('.crew-page header .muted').innerText(), '5 on this computer, 229.1 GB on disk');
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: `${SHOTS}/app-library.png` });
   // Wake loads an asleep one; the ones aboard have no Wake
   assert.ok(await page.locator('.member[data-id="LFM3-1.7B-Q8_0"] button:text("Wake")').isHidden());
   await q.hover();
   await q.locator('button:text("Wake")').click();
   assert.deepEqual((await calls(page, 'load')).map(c => c[1]), [{ id: 'qwen3.6-35b-a3b-IQ4_XS' }]);
   // filters by job, and search by id
-  await page.click('.crew-page .tools .seg button:text("Pictures")');
+  assert.deepEqual(await page.locator('.crew-page .tools .seg button').allInnerTexts(), ['All', 'Talk', 'See', 'Hear', 'Speak', 'Draw']);
+  await page.click('.crew-page .tools .seg button:text("See")');
   assert.deepEqual(await page.locator('.crew .member').evaluateAll(es => es.map(e => e.dataset.id)), ['qwen3.6-35b-a3b-IQ4_XS']);
-  await page.click('.crew-page .tools .seg button:text("Voice")');
+  await page.click('.crew-page .tools .seg button:text("Speak")');
   assert.deepEqual(await page.locator('.crew .member').evaluateAll(es => es.map(e => e.dataset.id)), ['kokoro-82m']);
   await page.click('.crew-page .tools .seg button:text("All")');
   await page.fill('#crew-search', 'minicpm');
   assert.deepEqual(await page.locator('.crew .member').evaluateAll(es => es.map(e => e.dataset.id)), ['MiniCPM5-15B-A2.5B-Q4_K_M']);
+});
+
+test('Library review: looks kept when unreadable, size always shown, bars follow the fit word', async () => {
+  const tiny = { id: 'tiny-but-too-big', size: 1 * GB, roles: [], state: { kind: 'Unloaded' }, inputs: [], context: 0, fit: 'TooBig', can: {} };
+  const page = await open({ hash: '#models', models: [...CREW_MODELS, tiny], replies: { looks: { 'Huge-400B': { name: 'Big Iron' } } } });
+  await crew(page, AFULL);
+  assert.equal(await page.locator('.member[data-id="Huge-400B"] h3').innerText(), 'Big Iron');
+  await page.evaluate(() => { window.__replies = { looks: { error: 'boom' } }; window.dispatchEvent(new Event('focus')); });
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.member[data-id="Huge-400B"] h3').innerText(), 'Big Iron', 'an unreadable reply keeps the old looks');
+  const file = page.locator('.member[data-id="MiniCPM5-15B-A2.5B-Q4_K_M"] .file');
+  assert.match(await file.innerText(), /9\.1 GB$/);
+  assert.equal(await file.locator('.size').evaluate(e => e.getClientRects().length), 1, '9.1 GB never splits');
+  assert.equal(await file.evaluate(e => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1), true, 'the size is not cut');
+  const bars = await page.locator('.member[data-id="tiny-but-too-big"] .fitrow .tb i').evaluateAll(es => es.map(e => e.style.getPropertyValue('--w')));
+  assert.deepEqual(bars, ['100%', '100%'], 'the word says too big, so the bars are full');
+});
+
+test('clicking a portrait opens make it yours; save renames, refaces and rewrites the line', async () => {
+  const page = await open({ hash: '#models', models: CREW_MODELS });
+  await crew(page, AFULL);
+  await page.locator('.member[data-id="Huge-400B"] .por').click();
+  const sheet = page.locator('.look-edit');
+  assert.equal(await sheet.isVisible(), true);
+  assert.equal(await page.locator('#dossier-h').isVisible(), false, 'the card click does not open the dossier');
+  assert.equal(await sheet.locator('#look-h').innerText(), 'Make it yours');
+  assert.equal(await sheet.locator('.cats button').count(), 7);
+  assert.equal(await sheet.locator('.cats button').first().getAttribute('aria-pressed'), 'true');
+  assert.equal(await sheet.locator('.cats button').first().innerText(), 'Townsfolk');
+  assert.equal(await sheet.locator('.faces button[data-face]').count(), 17);
+  assert.equal(await sheet.locator('.back').isHidden(), true, 'no look yet: nothing to go back to');
+  await sheet.locator('.cats button:text("Animals")').click();
+  await sheet.locator('[data-face="crow"]').click();
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: `${SHOTS}/app-look-edit.png` });
+  assert.equal(await sheet.locator('[data-face="crow"]').getAttribute('aria-pressed'), 'true');
+  await page.fill('#look-name', 'Big Iron');
+  await page.fill('#look-line', 'Hauls the heavy freight.');
+  await page.evaluate(() => { window.__replies = { looks: { 'Huge-400B': { name: 'Big Iron', face: 'crow', line: 'Hauls the heavy freight.' } } }; });
+  await sheet.locator('.save').click();
+  assert.deepEqual((await calls(page, 'set_look')).map(c => c[1]), [{ id: 'Huge-400B', look: { name: 'Big Iron', face: 'crow', line: 'Hauls the heavy freight.' } }]);
+  await sheet.waitFor({ state: 'hidden' });
+  const card = page.locator('.member[data-id="Huge-400B"]');
+  await page.waitForFunction(() => document.querySelector('.member[data-id="Huge-400B"] h3').textContent === 'Big Iron');
+  assert.equal(await card.locator('.who').innerText(), 'Hauls the heavy freight.');
+  assert.match(await card.locator('.por i').evaluate(e => e.style.getPropertyValue('--pic')), /art\/set\/crow-portrait\.webp/);
+});
+
+test('an untouched field keeps following the default', async () => {
+  const page = await open({ hash: '#models', models: CREW_MODELS });
+  await crew(page, AFULL);
+  await page.locator('.member[data-id="Huge-400B"] .por').click();
+  await page.fill('#look-name', 'Big Iron');
+  await page.locator('.look-edit .save').click();
+  assert.deepEqual((await calls(page, 'set_look')).map(c => c[1]), [{ id: 'Huge-400B', look: { name: 'Big Iron' } }]);
+  await page.locator('.member[data-id="Huge-400B"] .por').click();
+  await page.fill('#look-name', '');
+  await page.locator('.look-edit .save').click();
+  assert.deepEqual((await calls(page, 'set_look')).at(-1)[1], { id: 'Huge-400B', look: null });
+});
+
+test('back to the original shows only for an own look and clears it', async () => {
+  const page = await open({ hash: '#models', models: CREW_MODELS, replies: { looks: { 'Huge-400B': { name: 'Big Iron' } } } });
+  await crew(page, AFULL);
+  await page.locator('.member[data-id="LFM3-1.7B-Q8_0"] .por').click();
+  assert.equal(await page.locator('.look-edit .back').isHidden(), true);
+  await page.keyboard.press('Escape');
+  await page.locator('.member[data-id="Huge-400B"] .por').click();
+  assert.equal(await page.locator('.look-edit .back').isVisible(), true);
+  assert.equal(await page.locator('#look-name').inputValue(), 'Big Iron');
+  await page.evaluate(() => { window.__replies = { looks: {} }; });
+  await page.locator('.look-edit .back').click();
+  assert.deepEqual((await calls(page, 'set_look')).map(c => c[1]), [{ id: 'Huge-400B', look: null }]);
+  await page.waitForFunction(() => document.querySelector('.member[data-id="Huge-400B"] h3').textContent === 'Huge-400B');
+  assert.match(await page.locator('.member[data-id="Huge-400B"] .por i').evaluate(e => e.style.getPropertyValue('--pic')), /shopkeeper-portrait\.webp/);
+});
+
+test('a refused save says why and keeps the sheet', async () => {
+  const page = await open({ hash: '#models', models: CREW_MODELS, replies: { set_look: { error: 'A name can be up to 40 characters.' } } });
+  await crew(page, AFULL);
+  await page.locator('.member[data-id="Huge-400B"] .por').click();
+  await page.fill('#look-name', 'Big Iron');
+  await page.locator('.look-edit .save').click();
+  await page.waitForFunction(() => document.querySelector('.look-edit .said').textContent.includes('up to 40'));
+  assert.equal(await page.locator('.look-edit').isVisible(), true);
+});
+
+test('a hostile saved name stays text', async () => {
+  const bad = '<img src=x onerror=window.__x=1>';
+  const page = await open({ hash: '#models', models: CREW_MODELS, replies: { looks: { 'Huge-400B': { name: bad } } } });
+  await crew(page, AFULL);
+  assert.equal(await page.locator('.member[data-id="Huge-400B"] h3').innerText(), bad);
+  assert.equal(await page.locator('.member[data-id="Huge-400B"] h3 img').count(), 0);
+  assert.equal(await page.evaluate(() => window.__x), undefined);
+  await page.locator('.member[data-id="Huge-400B"] .por').click();
+  assert.equal(await page.locator('#look-name').inputValue(), bad);
+  assert.equal(await page.locator('.look-edit img[src="x"]').count(), 0);
+});
+
+test('Esc closes make it yours and focus returns to the portrait; the dossier portrait opens it too', async () => {
+  const page = await open({ hash: '#models', models: CREW_MODELS });
+  await crew(page, AFULL);
+  const por = page.locator('.member[data-id="Huge-400B"] .por');
+  await por.click();
+  await page.locator('.look-edit').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.look-edit').waitFor({ state: 'hidden' });
+  assert.equal(await por.evaluate(e => e === document.activeElement), true);
+  await page.locator('.look-edit .close').isHidden();
+  await page.goto(url + '#models/Huge-400B');
+  await page.waitForSelector('.dossier-page .big:not(.none)');
+  await page.locator('.dossier-page .big').click();
+  assert.equal(await page.locator('.look-edit').isVisible(), true);
+  await page.locator('.look-edit .close').click();
+  assert.equal(await page.locator('.look-edit').isHidden(), true);
+});
+
+test('make it yours: focus lands on the redrawn portrait after a save, Tab stays inside, Enter saves', async () => {
+  const page = await open({ hash: '#models', models: CREW_MODELS });
+  await crew(page, AFULL);
+  await page.locator('.member[data-id="Huge-400B"] .por').click();
+  const sheet = page.locator('.look-edit');
+  assert.equal(await sheet.getAttribute('aria-modal'), 'true');
+  assert.equal(await page.locator('.look-scrim').isVisible(), true);
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press(i % 2 ? 'Tab' : 'Shift+Tab');
+    assert.equal(await page.evaluate(() => !!document.activeElement.closest('.look-edit')), true, `Tab ${i} stays inside`);
+  }
+  await page.fill('#look-name', 'Big Iron');
+  await page.evaluate(() => { window.__replies = { looks: { 'Huge-400B': { name: 'Big Iron' } } }; });
+  await page.press('#look-name', 'Enter');
+  await sheet.waitFor({ state: 'hidden' });
+  assert.deepEqual((await calls(page, 'set_look')).map(c => c[1]), [{ id: 'Huge-400B', look: { name: 'Big Iron' } }]);
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('.member[data-id="Huge-400B"] .por')), true, 'focus is on the new portrait');
+  assert.equal(await page.locator('.look-scrim').isHidden(), true);
+  await page.locator('.member[data-id="Huge-400B"] .por').click();
+  await page.fill('#look-line', 'One line.');
+  await page.press('#look-line', 'Enter');
+  await sheet.waitFor({ state: 'hidden' });
+  assert.deepEqual((await calls(page, 'set_look')).at(-1)[1], { id: 'Huge-400B', look: { name: 'Big Iron', line: 'One line.' } });
+});
+
+test('a known crew model can get its own crew face back', async () => {
+  const q = 'qwen3.6-35b-a3b-IQ4_XS';
+  const page = await open({ hash: '#models', models: CREW_MODELS, replies: { looks: { [q]: { face: 'crow' } } } });
+  await crew(page, AFULL);
+  await page.locator(`.member[data-id="${q}"] .por`).click();
+  const first = page.locator('.look-edit .faces button').first();
+  assert.equal(await first.getAttribute('data-crew'), '');
+  assert.equal(await first.locator('img').getAttribute('alt'), 'Qwen3.6');
+  assert.match(await first.locator('img').getAttribute('src'), /face-qwen36\.webp$/);
+  assert.equal(await first.getAttribute('aria-pressed'), 'false');
+  await first.click();
+  assert.equal(await first.getAttribute('aria-pressed'), 'true');
+  await page.evaluate(() => { window.__replies = { looks: {} }; });
+  await page.locator('.look-edit .save').click();
+  assert.deepEqual((await calls(page, 'set_look')).map(c => c[1]), [{ id: q, look: null }]);
+  await page.waitForFunction(id => document.querySelector(`.member[data-id="${id}"] .por i`).style.getPropertyValue('--pic').includes('crew-qwen36'), q);
+});
+
+test('looks are read at start', async () => {
+  const page = await open({ hash: '#models', models: CREW_MODELS, replies: { looks: { 'Huge-400B': { name: 'Big Iron' } } } });
+  await page.waitForSelector('.member[data-id="Huge-400B"]');
+  assert.equal(await page.locator('.member[data-id="Huge-400B"] h3').innerText(), 'Big Iron');
+});
+
+test('a hostile name stays text', async () => {
+  const bad = '<img src=x onerror=alert(1)>';
+  const page = await open({ hash: '#models', models: CREW_MODELS, replies: { looks: { 'Huge-400B': { name: bad, line: bad } } } });
+  await page.waitForSelector('.member[data-id="Huge-400B"]');
+  assert.equal(await page.locator('.member[data-id="Huge-400B"] h3').innerText(), bad);
+  assert.equal(await page.locator('.member[data-id="Huge-400B"] img').count(), 0);
 });
 
 test('loading member scans, others don\'t', async () => {
@@ -1047,19 +1389,20 @@ test('reduced motion: no scan animation', async () => {
   assert.equal(await page.locator('.member[data-state="loading"] .state').innerText(), 'Loading 42%', 'the word still says it');
 });
 
-test('unknown model shows the wing', async () => {
+test('unknown model shows a face from the set', async () => {
   const page = await open({ hash: '#models', models: CREW_MODELS });
   await crew(page, { ...AFULL, running: [...AFULL.running, { kind: 'model', id: 'Huge-400B', name: 'Huge', state: 'Ready', progress: null, text: 'Ready', gpu: 0, ram: 2 * GB, act: null }] });
   const m = page.locator('.member[data-id="Huge-400B"]');
-  assert.equal(await m.locator('.por svg.wing').count(), 1);
-  assert.equal(await m.locator('img, .por i').count(), 0);
+  assert.equal(await m.locator('.por svg.wing').count(), 0);
+  assert.match(await m.locator('.por i').evaluate(e => e.style.getPropertyValue('--pic')), /art\/set\/shopkeeper-portrait\.webp/);
   assert.equal(await m.locator('h3').innerText(), 'Huge-400B');
-  assert.equal(await page.locator('.crew-page .bay .blk[data-id="Huge-400B"] svg.wing').count(), 1);
-  assert.equal(await page.locator('.crew-page .bay .blk[data-id="Huge-400B"] img').count(), 0);
+  assert.equal(await page.locator('.crew-page .bay .blk[data-id="Huge-400B"] svg.wing').count(), 0);
+  assert.match(await page.locator('.crew-page .bay .blk[data-id="Huge-400B"] img').getAttribute('src'), /art\/set\/shopkeeper-face\.webp$/);
   await page.goto(url + '#models/Huge-400B');
-  await page.waitForSelector('.dossier-page .big svg.wing');
-  assert.equal(await page.locator('.dossier-page .big img, .dossier-page .mini .blk[data-id="Huge-400B"] img').count(), 0);
-  assert.equal(await page.locator('.dossier-page .mini .blk[data-id="Huge-400B"] svg.wing').count(), 1);
+  await page.waitForSelector('.dossier-page .big:not(.none)');
+  assert.match(await page.locator('.dossier-page .big').evaluate(e => e.style.getPropertyValue('--pic')), /shopkeeper-portrait\.webp/);
+  assert.equal(await page.locator('.dossier-page .mini .blk[data-id="Huge-400B"] svg.wing').count(), 0);
+  assert.match(await page.locator('.dossier-page .mini .blk[data-id="Huge-400B"] img').getAttribute('src'), /art\/set\/shopkeeper-face\.webp$/);
 });
 
 test('test flight streams and shows measured speed', async () => {
@@ -1147,6 +1490,27 @@ test('dossier_shows_uses_tools_after_flight', async () => {
   await d.locator('button:text("Test flight")').click();
   await page.evaluate(() => window.__ch.test_flight.onmessage({ kind: 'Done', tokens: 6, per_second: 20 }));
   await page.waitForSelector('.flight .uses:text("Could not check tools: Wait for the answer to end.")');
+});
+
+test('the tool check after a flight can be stopped', async () => {
+  const page = await open({ hash: '#models/qwen3.6-35b-a3b-IQ4_XS', models: CREW_MODELS });
+  await page.waitForFunction(() => window.__now);
+  await page.evaluate(n => window.__now.onmessage(n), AFULL);
+  // the check runs until Stop ends it, as the app's does
+  await page.evaluate(() => { window.__replies = { tool_check: new Promise((_, no) => { window.__endCheck = () => no('Stopped.'); }) }; });
+  const d = page.locator('.dossier-page');
+  await d.locator('button:text("Test flight")').click();
+  await page.waitForFunction(() => window.__ch?.test_flight);
+  await page.evaluate(() => window.__ch.test_flight.onmessage({ kind: 'Done', tokens: 6, per_second: 20 }));
+  await page.waitForSelector('.flight .uses:text("Checking tools…")');
+  assert.equal(await d.locator('#fly').innerText(), 'Stop', 'Stop while the check runs');
+  assert.ok(await d.locator('#fly svg.ic').count(), 'with its icon');
+  await d.locator('#fly').click();
+  assert.equal((await calls(page, 'stop')).length, 1);
+  assert.equal((await calls(page, 'test_flight')).length, 1, 'Stop does not fly again');
+  await page.evaluate(() => window.__endCheck());
+  await page.waitForSelector('.flight .uses:text("Tool check stopped.")');
+  assert.equal(await d.locator('#fly').innerText(), 'Test flight');
 });
 
 test('a dossier says what it can of a model it has no facts for, and the tool check wins over the card', async () => {
@@ -1320,10 +1684,10 @@ const tabShown = page => page.waitForFunction(() => document.querySelector('.set
 test('settings opens on General: start with the computer, the two shortcuts, sleep, models at once, Quit', async () => {
   const page = await openSettings();
   await tabShown(page);
-  assert.deepEqual(await page.locator('.settings-page .tabs a').allInnerTexts(), ['General', 'Voice', 'Memory', 'Pictures', 'Privacy', 'About']);
+  assert.deepEqual(await page.locator('.settings-page .tabs a').allInnerTexts(), ['General', 'Voice', 'Memory', 'Pictures', 'Browse', 'Logins', 'Privacy', 'About']);
   assert.equal(await page.locator('.settings-page .tabs [aria-current]').innerText(), 'General');
   assert.equal(await page.locator('.settings-page h2.echo').innerText(), 'Settings.');
-  assert.equal(await page.locator('.settings-page .tabs svg').count(), 6, 'an icon per section');
+  assert.equal(await page.locator('.settings-page .tabs svg').count(), 8, 'an icon per section');
   assert.equal(await page.locator('#autostart').getAttribute('aria-checked'), 'true');
   assert.equal(await page.locator('#autostart').getAttribute('role'), 'switch');
   assert.deepEqual(await page.locator('.keys[data-which="ask"] kbd').allInnerTexts(), ['Super', 'A']);
@@ -1491,4 +1855,314 @@ test('a_reopened_session_shows_its_trail', async () => {
   // a sheet without steps has no trail
   await page.locator('.sessions .row', { hasText: SHEETS[0].title }).click();
   assert.equal(await page.locator('.sheet .body .trail').count(), 0);
+});
+
+/* Task 19: a workshop job in Sessions (s16 G) */
+const b64 = t => Buffer.from(t, 'utf8').toString('base64');
+const PARSE_DIFF = 'diff --git a/src/parse.rs b/src/parse.rs\n--- a/src/parse.rs\n+++ b/src/parse.rs\n@@ -50,4 +50,8 @@ pub fn total(lines: &[Line]) -> u64 {\n     let mut sum = 0;\n-    for l in lines { sum += l.n; }\n+    for l in lines {\n+        // quantity times price\n+        sum += l.q * l.n;\n+    }\n     sum\n';
+const SHOP = { id: 'shop', kind: 'workshop', title: 'Fix the totals and add the date', created: now - 20, prompt: 'Fix the totals and add the date', seed: 2, model: 'qwen3.6-35b-a3b-IQ4_XS', took_ms: 460000, text: '',
+  files: ['step-3.diff', 'commands.log'],
+  turns: [['user', 'Fix the totals and add the date'], ['assistant', 'Totals count the quantity now, and the issued date shows.']],
+  steps: [
+    { tool: 'fcode', text: 'Read src/parse.rs and 3 more files', ms: 400, failed: false },
+    { tool: 'pen', text: 'Wrote tests/totals.rs, 3 tests', ms: 21000, failed: false },
+    { tool: 'term', text: 'Ran cargo test, 2 of 3 failed', ms: 2900, failed: false },
+    { tool: 'pen', text: 'Edited src/parse.rs, +5 −1', ms: 14000, failed: false, file: 'step-3.diff' },
+    { tool: 'term', text: 'Ran cargo test, 3 passed', ms: 1700, failed: false },
+    { tool: 'ask', text: 'Asked to run cargo add chrono', ms: 8000, failed: false, note: 'Installs a package. You said yes, internet for that command only' },
+    { tool: 'pen', text: 'Edited src/parse.rs and src/render.rs', ms: 48000, failed: false },
+    { tool: 'term', text: 'Ran cargo test, 8 passed', ms: 3400, failed: false },
+    { tool: 'check', text: 'You committed 3f2a91c, 4 files', ms: 0, failed: false },
+  ],
+  workshop: { project: '~/code/linia-invoices', name: 'linia-invoices', mode: 'risky', job: '20261218-140200-a1b2', project_id: 'linia-invoices-3f2a91c0d1e2',
+    ended: { state: 'committed', hash: '3f2a91c', message: 'Count quantity in invoice totals, show the issued date' },
+    files: [{ path: 'src/parse.rs', added: 30, removed: 1, binary: false, job: true, you: false }, { path: 'src/render.rs', added: 12, removed: 1, binary: false, job: true, you: true },
+      { path: 'tests/totals.rs', added: 24, removed: 0, binary: false, job: true, you: false }, { path: 'Cargo.toml', added: 0, removed: 0, binary: false, job: true, you: false }],
+    more_files: 1, commands: 6, tests: '8 passed', asked: 1, left_out: ['src/render.rs kept as you left it: your edit and the job\'s touch the same lines.'] } };
+const UNDONE = { ...SHOP, id: 'undone', title: 'Move the floor plan to a canvas', created: now - 86400, steps: SHOP.steps.slice(0, 3), files: ['commands.log'],
+  workshop: { ...SHOP.workshop, project: '~/code/barn-planner', name: 'barn-planner', mode: 'free', job: '20261217-201500-c3d4', project_id: 'barn-planner-0a1b2c3d4e5f', ended: { state: 'undone' }, asked: 0, tests: null, left_out: [] } };
+const LOG = '$ cargo test\n\x1b[32mtest totals::sum ... ok\x1b[0m\n<img src=x onerror="window.pwned=1">\n';
+const shopPage = (over = {}) => open({ sheets: [SHOP, UNDONE, ...SHEETS], viewport: { width: 1440, height: 900 }, texts: { 'step-3.diff': b64(PARSE_DIFF) }, ...over });
+
+test('workshop_sheet_is_its_own_kind_in_the_list', async () => {
+  const page = await shopPage();
+  assert.deepEqual(await page.locator('.sessions .row:has(.k[data-kind="workshop"]) small').allInnerTexts(), ['Qwen3.6, workshop, linia-invoices', 'Qwen3.6, workshop, barn-planner, undone']);
+  assert.equal(await page.locator('.sessions .row .fb .k').first().locator('svg path').count() > 0, true, 'the terminal tile');
+  assert.equal(await page.getAttribute('.sheet', 'data-page'), 'workshop');
+  assert.match(await page.locator('.sheet .meta').innerText(), /^Qwen3\.6 worked in linia-invoices, Ask for risky\. Today \d{2}:\d{2}, 7 min 40 s, 9 steps\.$/);
+  assert.deepEqual(await page.locator('.sheet .trail .st > .t').allInnerTexts(), SHOP.steps.map(t => t.text));
+  assert.equal(await page.locator('.sheet .trail .st time').nth(8).innerText(), '', 'an end step has no length');
+  assert.equal(await page.locator('.sheet .a').count(), 0, 'the trail is the page');
+});
+
+test('edit_steps_open_their_diff_inline', async () => {
+  const page = await shopPage();
+  // only the step with a diff folds out: no dead buttons
+  assert.equal(await page.locator('.sheet .trail button[aria-expanded]').count(), 1);
+  const fold = page.locator('.sheet .trail .st:nth-child(4) button[aria-expanded]');
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+  await fold.click();
+  const dfx = page.locator('.sheet .trail .st:nth-child(4) .dfx');
+  await dfx.locator('.cl').first().waitFor();
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true');
+  const diffs = async () => (await calls(page, 'sheet_file')).map(c => c[1]).filter(a => a.id === 'shop');
+  assert.deepEqual(await diffs(), [{ id: 'shop', name: 'step-3.diff' }]);
+  assert.equal(await dfx.locator('.ph b').innerText(), 'src/parse.rs');
+  assert.equal(await dfx.locator('.ph span').last().innerText(), 'lines 50 to 55');
+  assert.equal(await dfx.locator('.cl.add').count(), 4);
+  assert.equal(await dfx.locator('.cl.del').count(), 1);
+  assert.equal(await dfx.locator('.cl.del .tx').innerText(), '    for l in lines { sum += l.n; }');
+  assert.ok(await dfx.locator('.cl .tx .k').count() > 0, 'coloured like the workshop');
+  assert.match(await dfx.locator('.code').evaluate(e => getComputedStyle(e).fontFamily), /mono/i);
+  await page.screenshot({ path: `${SHOTS}/app-session-workshop.png` });
+  await fold.click();
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+  assert.ok(await dfx.isHidden());
+  await fold.click();
+  assert.equal((await diffs()).length, 1, 'read once');
+});
+
+test('asked_step_shows_the_answer', async () => {
+  const page = await shopPage();
+  const st = page.locator('.sheet .trail .st:nth-child(6)');
+  assert.equal(await st.locator('.t').innerText(), 'Asked to run cargo add chrono');
+  assert.equal(await st.locator('.ok').innerText(), 'Installs a package. You said yes, internet for that command only');
+  assert.equal(await st.locator('.ok').evaluate(e => getComputedStyle(e).fontStyle), 'normal');
+  assert.ok(await st.locator('.tile svg').count() === 1);
+});
+
+test('aside_has_end_state_and_facts', async () => {
+  const page = await shopPage();
+  assert.equal(await page.locator('.side .endst b').innerText(), 'Committed 3f2a91c');
+  assert.equal(await page.locator('.side .endst div span').innerText(), 'Count quantity in invoice totals, show the issued date');
+  const facts = await page.locator('.side .facts').innerText();
+  for (const re of [/Project\s*~\/code\/linia-invoices/, /Mode\s*Ask for risky, asked once/, /Files\s*5 changed, \+66 −2/, /Commands\s*6, the full log on disk/, /Tests\s*8 passed/, /Left out\s*src\/render\.rs kept as you left it/])
+    assert.match(facts, re);
+  assert.equal(await page.locator('.side .crewc b').innerText(), 'Qwen3.6');
+  assert.equal(await page.locator('.side button:text("Redo this job")').count(), 0, 'not for a committed job');
+  await openKind(page, UNDONE.title);
+  await page.waitForFunction(t => document.querySelector('.sheet h3').textContent === t, UNDONE.title);
+  assert.equal(await page.locator('.side .endst b').innerText(), 'Undone');
+  const f2 = await page.locator('.side .facts').innerText();
+  assert.match(f2, /Mode\s*Free in the sandbox, never asked/);
+  assert.doesNotMatch(f2, /Tests|Left out/);
+  // kept, and untrusted words stay text
+  const evil = '<img src=x onerror="window.pwned=1">';
+  const p2 = await open({ sheets: [{ ...SHOP, steps: [{ ...SHOP.steps[5], text: evil, note: evil }], workshop: { ...SHOP.workshop, name: evil, ended: { state: 'committed', hash: 'abc1234', message: evil }, left_out: [evil], files: [{ ...SHOP.workshop.files[0], path: evil }] } },
+    { ...SHOP, id: 'kept', title: 'Kept one', created: now - 100, workshop: { ...SHOP.workshop, ended: { state: 'kept' } } }] });
+  assert.equal(await p2.locator('.side .endst div span').innerText(), evil);
+  assert.equal(await p2.locator('.sessions .row small').first().innerText(), `Qwen3.6, workshop, ${evil}`);
+  assert.equal(await p2.locator('.app img[src="x"]').count(), 0);
+  await openKind(p2, 'Kept one');
+  await p2.waitForFunction(() => document.querySelector('.sheet h3').textContent === 'Kept one');
+  assert.equal(await p2.locator('.side .endst b').innerText(), 'Kept');
+  assert.equal(await p2.evaluate(() => window.pwned), undefined);
+});
+
+test('command_log_opens_as_text', async () => {
+  const page = await shopPage({ replies: { workshop_log: LOG } });
+  const btn = page.locator('.side button:text("Command log")');
+  await btn.click();
+  await page.locator('.sheet .body .log').waitFor();
+  assert.deepEqual((await calls(page, 'workshop_log')).map(c => c[1]), [{ id: 'shop' }]);
+  assert.equal(await page.locator('.sheet .body .log').innerText(), '$ cargo test\ntest totals::sum ... ok\n<img src=x onerror="window.pwned=1">\n');
+  assert.equal(await page.locator('.app img[src="x"]').count(), 0);
+  assert.equal(await btn.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('.sheet .body .trail').count(), 0);
+  assert.match(await page.locator('.sheet .body .log').evaluate(e => getComputedStyle(e).fontFamily), /mono/i);
+  // again: back to the steps
+  await btn.click();
+  assert.equal(await page.locator('.sheet .body .trail').count(), 1);
+  assert.equal(await btn.getAttribute('aria-pressed'), 'false');
+  // a log that cannot be read says why
+  await page.evaluate(() => { window.__replies = { workshop_log: { error: 'No command log was kept for this job.' } }; });
+  await btn.click();
+  await page.waitForFunction(() => document.querySelector('.side .said')?.textContent === 'No command log was kept for this job.');
+  assert.equal(await page.locator('.sheet .body .trail').count(), 1);
+  // no log kept: no button
+  const p2 = await open({ sheets: [{ ...SHOP, files: ['step-3.diff'] }] });
+  assert.equal(await p2.locator('.side button:text("Command log")').count(), 0);
+});
+
+const BARN = { id: 'barn-planner-0a1b2c3d4e5f', name: 'barn-planner', path: '~/code/barn-planner' };
+const redoPage = replies => shopPage({ replies: { workshop_projects: { projects: [BARN], sandbox_why: null }, workshop_open: { ...BARN, shell: false }, workshop_redo: { lines: [] }, ...replies } });
+const toUndone = async page => { await openKind(page, UNDONE.title); await page.waitForFunction(t => document.querySelector('.sheet h3').textContent === t, UNDONE.title); };
+
+test('undone_job_offers_redo', async () => {
+  const page = await redoPage({ workshop_view: { ...BARN, shell: false } });
+  await toUndone(page);
+  const before = (await calls(page, 'list_sheets')).length;
+  // a double click redoes once: the button is off while the call runs
+  await page.evaluate(() => { window.__hold = 'workshop_redo'; });
+  await page.dblclick('.side button:text("Redo this job")');
+  await page.waitForFunction(() => window.__release);
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('.side button:text("Redo this job")').isDisabled(), true);
+  await page.evaluate(() => { window.__hold = null; window.__release(); });
+  await page.waitForFunction(n => window.__calls.filter(c => c[0] === 'list_sheets').length > n, before);
+  assert.deepEqual((await calls(page, 'workshop_open')).map(c => c[1]), [{ path: '~/code/barn-planner' }], 'found by its id, opened by the listed path');
+  assert.deepEqual((await calls(page, 'workshop_redo')).map(c => c[1]), [{ job: '20261217-201500-c3d4', shell: false }]);
+  assert.equal(await page.locator('.sheet h3').innerText(), UNDONE.title, 'the same session stays open');
+  // a refusal says why, in the aside
+  await page.evaluate(() => { window.__replies = { workshop_redo: { error: 'You changed the project since the Undo; Redo would put those changes away.' } }; });
+  await page.click('.side button:text("Redo this job")');
+  await page.waitForFunction(() => document.querySelector('.side .said')?.textContent === 'You changed the project since the Undo; Redo would put those changes away.');
+  assert.equal(await page.locator('.side button:text("Redo this job")').isDisabled(), false, 'on again once the call ends');
+});
+
+test('redo_refuses_when_the_project_is_gone', async () => {
+  const page = await redoPage({ workshop_projects: { projects: [], sandbox_why: null } });
+  await toUndone(page);
+  await page.click('.side button:text("Redo this job")');
+  await page.waitForFunction(() => document.querySelector('.side .said')?.textContent === 'This project is no longer in the workshop. Open its folder there, then Redo again.');
+  assert.equal((await calls(page, 'workshop_open')).length + (await calls(page, 'workshop_redo')).length, 0);
+});
+
+test('redo_warns_before_switching_away_or_stopping_a_shell', async () => {
+  // another project is open with its shell running: said first, nothing opened until Redo anyway
+  const page = await redoPage({ workshop_view: { id: 'linia-invoices-3f2a91c0d1e2', name: 'linia-invoices', path: '~/code/linia-invoices', shell: true } });
+  await toUndone(page);
+  await page.click('.side button:text("Redo this job")');
+  await page.locator('.redo-ask').waitFor();
+  assert.deepEqual(await page.locator('.redo-ask .warn').allInnerTexts(), ['linia-invoices is open in the workshop. Redo opens barn-planner there instead.', 'Your shell in linia-invoices stops, and whatever runs in it ends.']);
+  assert.equal((await calls(page, 'workshop_open')).length, 0);
+  await page.click('.redo-ask button:text("Cancel")');
+  assert.equal(await page.locator('.redo-ask').count(), 0);
+  assert.equal((await calls(page, 'workshop_open')).length, 0, 'Cancel opens nothing');
+  await page.click('.side button:text("Redo this job")');
+  await page.click('.redo-ask button:text("Redo anyway")');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_redo'));
+  assert.deepEqual((await calls(page, 'workshop_redo')).map(c => c[1]), [{ job: '20261217-201500-c3d4', shell: false }], 'the new project has no shell to stop');
+  // this project open with its shell: the shell stops only after Redo anyway
+  const p2 = await redoPage({ workshop_view: { ...BARN, shell: true } });
+  await toUndone(p2);
+  await p2.click('.side button:text("Redo this job")');
+  assert.deepEqual(await p2.locator('.redo-ask .warn').allInnerTexts(), ['Your shell in the terminal stops first, and whatever runs in it ends.']);
+  await p2.click('.redo-ask button:text("Redo anyway")');
+  await p2.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_redo'));
+  assert.deepEqual((await calls(p2, 'workshop_redo')).map(c => c[1]), [{ job: '20261217-201500-c3d4', shell: true }]);
+});
+
+test('an unknown mode still reads as words', async () => {
+  const page = await open({ sheets: [{ ...SHOP, workshop: { ...SHOP.workshop, mode: 'later' } }] });
+  assert.doesNotMatch(await page.locator('.sheet .meta').innerText(), /undefined/);
+  assert.doesNotMatch(await page.locator('.side .facts').innerText(), /undefined/);
+});
+
+test('open_in_the_workshop_goes_to_the_project', async () => {
+  const page = await shopPage();
+  await page.click('.side button:text("Open in the workshop")');
+  await page.waitForFunction(() => location.hash === '#workshop/linia-invoices-3f2a91c0d1e2');
+  assert.equal(await page.evaluate(() => document.body.dataset.view), 'workshop');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_projects'));
+  // a session from before project ids: no button
+  const p2 = await open({ sheets: [{ ...SHOP, workshop: { ...SHOP.workshop, project_id: '' } }] });
+  assert.equal(await p2.locator('.side button:text("Open in the workshop")').count(), 0);
+});
+
+/* Browse Task 18: Settings, Browse and Logins */
+const LOGINS = [
+  { id: 'l1', name: 'Linia (Ana)', home: 'linia.test', domains: ['auth.linia.test', 'linia.test'], last_used: 1797000000, crew: true, outside: false, broken: null },
+  { id: 'l2', name: 'Other (Ion)', home: 'other.test', domains: ['other.test'], last_used: null, crew: false, outside: true, broken: "Can't be opened any more. Sign in again." },
+];
+const NO_KEYRING = 'Saved logins need a desktop keyring, such as GNOME Keyring. Browse still works signed out.';
+const ABOUT = { mode: 'everything', browser: 'Chromium 159.0.7413.0', found: true };
+const openBrowse = (tab, replies = {}) => open({ hash: `#settings/${tab}`, replies: { settings: SETTINGS, logins: LOGINS, browse_about: ABOUT, ...replies } });
+const rows = page => page.locator('.settings-page .logins-list .login-row');
+
+test('settings_browse_names_the_browser_and_the_switch', async () => {
+  const page = await openBrowse('browse');
+  await page.waitForFunction(() => document.querySelector('.settings-page .uses')?.textContent);
+  assert.equal(await page.locator('.settings-page .tabs [aria-current]').innerText(), 'Browse');
+  assert.equal(await page.locator('.settings-page .uses').innerText(), 'Uses Chromium 159.0.7413.0');
+  const modes = page.locator('.settings-page .browse-mode button');
+  assert.deepEqual(await modes.allInnerTexts(), ['Ask for everything', 'Ask for risky']);
+  assert.equal(await page.locator('.settings-page .browse-mode [aria-pressed="true"]').innerText(), 'Ask for everything');
+  await page.evaluate(a => { window.__replies = { browse_about: { ...a, mode: 'risky' } }; }, ABOUT);
+  await modes.nth(1).click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'browse_mode' && c[1].mode === 'risky'));
+  await page.waitForFunction(() => document.querySelector('.settings-page .browse-mode [aria-pressed="true"]')?.textContent === 'Ask for risky');
+  // no browser: one line says what to do, and no switch to press
+  await page.evaluate(a => { window.__replies = { browse_about: { ...a, browser: null, found: false } }; }, ABOUT);
+  await page.click('.settings-page .tabs [data-tab="general"]');
+  await page.click('.settings-page .tabs [data-tab="browse"]');
+  await page.waitForFunction(() => /^Needs a browser/.test(document.querySelector('.settings-page .uses').textContent));
+  assert.equal(await page.locator('.settings-page .uses').innerText(), 'Needs a browser. Install Chromium, Chrome, Brave or Vivaldi, then open this page again.');
+  // the switch is remembered for when there is one
+  assert.ok(await page.locator('.settings-page .browse-mode').isVisible());
+});
+
+test('settings_logins_rows_switches_remove_confirm', async () => {
+  const page = await openBrowse('logins', { login_save: 'Saving cookies for linia.test, auth.linia.test' });
+  await rows(page).first().waitFor();
+  assert.equal(await rows(page).count(), 2);
+  const r = rows(page).first();
+  assert.equal(await r.locator('.name').innerText(), 'Linia (Ana)');
+  assert.equal(await r.locator('.site').innerText(), 'linia.test');
+  assert.equal(await r.locator('.domains').innerText(), 'Cookies for auth.linia.test, linia.test');
+  assert.match(await r.locator('.used').innerText(), /^Last used \d{1,2} [A-Z][a-z]+ \d{4}$/);
+  assert.equal(await rows(page).nth(1).locator('.used').innerText(), 'Never used');
+  assert.equal(await rows(page).nth(1).locator('.broken').innerText(), "Can't be opened any more. Sign in again.");
+  // the two switches, each named
+  const sw = r.locator('button.sw[role="switch"]');
+  assert.equal(await sw.count(), 2);
+  assert.deepEqual(await r.locator('.sw-l').allInnerTexts(), ['The crew may use it', 'Outside apps may use it']);
+  assert.equal(await sw.nth(0).getAttribute('aria-checked'), 'true');
+  assert.equal(await sw.nth(1).getAttribute('aria-checked'), 'false');
+  await page.screenshot({ path: `${SHOTS}/app-settings-logins.png` });
+  await sw.nth(0).click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'login_set'));
+  assert.deepEqual((await calls(page, 'login_set'))[0][1], { id: 'l1', crew: false, outside: null });
+  await sw.nth(1).click();
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'login_set').length === 2);
+  assert.deepEqual((await calls(page, 'login_set'))[1][1], { id: 'l1', crew: null, outside: true });
+  // Sign in again: the same site and name, replacing this login once saved
+  await r.locator('button.again').click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'login_add'));
+  assert.deepEqual((await calls(page, 'login_add'))[0][1], { site: 'linia.test', name: 'Linia (Ana)', again: 'l1' });
+  const signing = page.locator('.settings-page .logins-tab .signing');
+  await signing.waitFor();
+  assert.equal(await signing.locator('.say').innerText(), 'Sign in to linia.test in the desk window. Wilco does not see what you type. Press Save this login when you are in.');
+  await signing.locator('button', { hasText: 'Save this login' }).click();
+  await page.waitForFunction(() => document.querySelector('.settings-page .said').textContent === 'Saving cookies for linia.test, auth.linia.test');
+  assert.ok(await signing.isHidden());
+  // Remove asks first, in words that say what stays; it is a plain button, not red: nothing is live
+  assert.equal(await r.locator('button.remove').getAttribute('class'), 'b-btn b-secondary remove');
+  await r.locator('button.remove').click();
+  const box = page.locator('.settings-page .remove-confirm');
+  assert.equal(await box.locator('p').innerText(), 'Remove the Linia (Ana) login? Wilco forgets it. The site still has you signed in until you sign out there.');
+  await box.locator('button', { hasText: 'Keep it' }).click();
+  assert.ok(await box.isHidden());
+  assert.equal((await calls(page, 'login_remove')).length, 0);
+  await r.locator('button.remove').click();
+  await box.locator('button', { hasText: 'Remove it' }).click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'login_remove'));
+  assert.deepEqual((await calls(page, 'login_remove'))[0][1], { id: 'l1' });
+  // Add a login, from here too
+  await page.click('.settings-page .logins-tab button.add-login');
+  await page.fill('.settings-page .logins-tab form.add input.site', 'other.test');
+  await page.fill('.settings-page .logins-tab form.add input.name', 'Other (Ion)');
+  await page.click('.settings-page .logins-tab form.add button[type="submit"]');
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'login_add').length === 2);
+  assert.deepEqual((await calls(page, 'login_add'))[1][1], { site: 'other.test', name: 'Other (Ion)', again: null });
+  await signing.locator('button', { hasText: 'Cancel' }).click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'login_cancel'));
+});
+
+test('no_keyring_says_why_and_offers_nothing', async () => {
+  const page = await openBrowse('logins', { logins: { error: NO_KEYRING } });
+  await page.waitForFunction(t => document.querySelector('.settings-page .logins-tab .why')?.textContent === t, NO_KEYRING);
+  assert.equal(await rows(page).count(), 0);
+  assert.ok(await page.locator('.settings-page .logins-tab button.add-login').isHidden());
+});
+
+test('settings_login_names_are_text_only', async () => {
+  const BAD = '<img src=x onerror="window.__pwned=1">';
+  const page = await openBrowse('logins', { logins: [{ ...LOGINS[0], name: BAD, home: BAD, domains: [BAD] }] });
+  await rows(page).first().waitFor();
+  assert.equal(await rows(page).first().locator('.name').textContent(), BAD);
+  assert.equal(await page.locator('.settings-page .logins-list img').count(), 0);
+  await rows(page).first().locator('button.remove').click();
+  assert.match(await page.locator('.settings-page .remove-confirm p').textContent(), /^Remove the <img/);
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
 });

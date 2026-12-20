@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Account · Linia</title>
+<h1>Account</h1>
+<p id="who">Signed out</p>
+<script>
+// signed in only with both halves: the cookie and the token in storage
+if (document.cookie.split('; ').includes('sid=ana-7') && localStorage.getItem('token') === 'tok-ana-7') {
+  document.getElementById('who').textContent = 'Signed in as Ana';
+}
+</script>

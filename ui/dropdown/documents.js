@@ -3,7 +3,6 @@
 import { ic, tip } from './look/icons.js';
 import { el } from './now.js';
 import { openTray, refit } from './trays.js';
-import { fromWeb } from './webpage.js';
 
 /** What the reader takes: the kinds the file picker offers. */
 export const DOC = /\.(txt|md|pdf|docx)$/i;
@@ -129,7 +128,8 @@ export function setupDocuments({ invoke, Channel, tell, onChange }) {
   /** A reopened conversation's documents, already read. */
   function reopened(attached) {
     clear();
-    for (const a of attached.filter(x => x.kind === 'document' && !fromWeb(x))) {
+    // a web page an older Wilco read does not come back (nor a PDF from the web)
+    for (const a of attached.filter(x => x.kind === 'document' && !/^https?:\/\//.test(x.from))) {
       const d = { name: a.name, state: 'read', say: readSay(a) };
       docs.push(d);
       row(d);

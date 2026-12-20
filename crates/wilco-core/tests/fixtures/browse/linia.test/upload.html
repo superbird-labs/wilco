@@ -1,0 +1,6 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Upload</title>
+<h1>Upload</h1>
+<label>Attach <input type="file" id="file" onchange="document.getElementById('log').textContent = [...this.files].map((f) => f.name).join(',')"></label>
+<p id="log"></p>

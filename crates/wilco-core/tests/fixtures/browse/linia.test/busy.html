@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Busy</title>
+<p id="out">loading</p>
+<script>
+  // many requests at once, each one a Network event the browser tells Wilco about
+  window.done = Promise.all(Array.from({ length: 400 }, (_, i) =>
+    fetch("/invoice.txt?i=" + i).then((r) => r.text()).then(() => 1, () => 0)))
+    .then((a) => a.reduce((x, y) => x + y, 0));
+  window.done.then((c) => { document.getElementById("out").textContent = "fetched " + c; });
+</script>

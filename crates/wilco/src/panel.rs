@@ -47,7 +47,9 @@ pub fn set_open(open: bool) {
         PAGE.with(|p| {
             if let Some(page) = p.borrow().as_ref() {
                 use tauri::Manager;
-                crate::working::say_no(&page.state::<crate::app::Shared>().working);
+                let shared = page.state::<crate::app::Shared>();
+                crate::working::say_no(&shared.working);
+                crate::browse::say_no(&shared);
             }
         });
     }

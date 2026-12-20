@@ -1,5 +1,5 @@
 // The dropdown page, driven in a real browser with the app's commands stubbed.
-import { test, before, after } from 'node:test';
+import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -25,11 +25,15 @@ before(async () => {
   fs.mkdirSync(SHOTS, { recursive: true });
 });
 after(async () => { await browser?.close(); server?.close(); });
+// each test's pages close with it: hundreds left open (each ticking, some reading the app) wore the browser down
+const opened = [];
+afterEach(async () => { await Promise.all(opened.splice(0).map(p => p.close().catch(() => {}))); });
 
 /** A page with the app's commands stubbed. `script.status` is the status list
  * returned in order (last one repeats); `script.pieces` is what `ask` plays. */
 async function open(script) {
   const page = await browser.newPage({ viewport: script.viewport ?? { width: 1280, height: 800 } });
+  opened.push(page);
   await page.emulateMedia({ reducedMotion: script.reduce ? 'reduce' : 'no-preference' });
   await page.addInitScript(s => {
     // frames asked for, so a test can see that nothing runs at rest
@@ -70,7 +74,6 @@ async function open(script) {
       let r = cmd in (window.__replies || {}) ? window.__replies[cmd] : (s.replies || {})[cmd];
       if (cmd === 'plan' && r) r = r[args.repo];
       if (cmd === 'read_document' && r) r = r[args.path];
-      if (cmd === 'fetch_page' && r) r = r[args.url];
       if (r && r.error) throw r.error;
       return r ?? null;
     } } };
@@ -2291,14 +2294,14 @@ test('again after a failed answer keeps the earlier good pair in the conversatio
   assert.deepEqual(third.messages, [['user', 'Capital of France?'], ['assistant', 'One.'], ['user', 'two']]);
 });
 
-test('a model that is not in the crew shows the wing, not a broken image', async () => {
+test('a model that is not in the crew shows a face from the set, not a broken image', async () => {
   const page = await open({ ...READY, model: 'my-own-model', pieces: [...words('Hi.'), { kind: 'Done' }] });
   await page.fill('#q', 'one');
   await page.press('#q', 'Enter');
   await page.waitForSelector('.card[data-state="answered"]');
-  assert.equal(await page.locator('.turn:not(.was) .who .face').isHidden(), true);
-  assert.equal(await page.locator('.turn:not(.was) .who .wing').isVisible(), true);
-  assert.deepEqual(await page.locator('.turn:not(.was) .who .disc').evaluate(e => [e.offsetWidth, e.offsetHeight]), [28, 28]);
+  assert.equal(await page.locator('.turn:not(.was) .who .face').isVisible(), true);
+  assert.match(await page.locator('.turn:not(.was) .who .face').getAttribute('src'), /art\/set\/crow-face\.webp$/);
+  assert.equal(await page.locator('.turn:not(.was) .who .disc').isHidden(), true);
   assert.equal(await page.locator('.turn:not(.was) .who .name').innerText(), 'my-own', 'the short id');
 });
 
@@ -2518,14 +2521,14 @@ test('no other model lists the language: the note says so, with nothing to press
   assert.equal(await page.locator('.turn:not(.was) .lang button').count(), 0);
 });
 
-test('unknown model gets the wing, not a broken image', async () => {
+test('unknown model gets a face from the set, not a broken image', async () => {
   const mine = choice('my-own-model', GB, 'Fits on the graphics card, fast');
   const roles = structuredClone(ROLES);
   roles.roles[0].choices = [mine, MINI];
   const page = await openPick({ roles });
   const opt = page.locator('.pick-pop .opt[data-id="my-own-model"]');
-  assert.equal(await opt.locator('img').count(), 0);
-  assert.equal(await opt.locator('svg.wing').count(), 1);
+  assert.match(await opt.locator('img').getAttribute('src'), /art\/set\/crow-face\.webp$/);
+  assert.equal(await opt.locator('svg.wing').count(), 0);
 });
 
 test('Load, Unload and Stop call the engine for that model, and the button waits for the call', async () => {
@@ -2769,7 +2772,8 @@ test('many models aboard stay readable: a full row and face each, the popover sc
   const boxes = await rows.evaluateAll(r => r.map(x => { const b = x.getBoundingClientRect(), f = x.firstElementChild.getBoundingClientRect(); return [b.top, b.bottom, b.height, f.width]; }));
   for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i][0] >= boxes[i - 1][1] - 0.5, 'rows do not overlap');
   for (const b of boxes) { assert.ok(b[2] >= 28, 'a full row'); assert.ok(b[3] >= 24, 'a full face'); }
-  assert.equal(await page.locator('.machine-pop .cargo[data-hold="ram"] .cr[data-id] svg.wing').count(), 1, 'one not in the crew: the wing');
+  assert.equal(await page.locator('.machine-pop .cargo[data-hold="ram"] .cr[data-id] svg.wing').count(), 0, 'one not in the crew: a face from the set, not the wing');
+  assert.match(await page.locator(`.machine-pop .cr[data-id="${ids[6]}"] img`).getAttribute('src'), /art\/set\/[a-z0-9-]+-face\.webp$/, 'the one not in the crew has a set face');
   const name = page.locator(`.machine-pop .cr[data-id="${ids[6]}"] .top b`);
   assert.equal(await name.evaluate(e => getComputedStyle(e).textOverflow), 'ellipsis');
   const pop = await page.locator('.machine-pop').boundingBox();
@@ -2930,7 +2934,7 @@ test('"+" opens the same menu; only working tools are listed', async () => {
   await page.click('#add');
   await page.click('.h .mark');
   assert.ok(await page.locator('#tools').isHidden(), 'a click elsewhere closes it');
-  for (const gone of ['Document', 'Read a web page', 'Use this computer']) assert.equal(await page.locator(`#tools :text("${gone}")`).count(), 0);
+  for (const gone of ['Document', 'Use this computer']) assert.equal(await page.locator(`#tools :text("${gone}")`).count(), 0);
 });
 
 test('Draw is a toggle: lit when on; the guess lights it, Tab and Alt+Enter flip it', async () => {
@@ -3070,6 +3074,21 @@ test('the microphone types what is said into the field', async () => {
   assert.ok(await page.locator('#send').isVisible());
 });
 
+test("the panel uses the person's look", async () => {
+  const page = await open({ ...READY, replies: { ...SHELF, looks: { [MINI.id]: { name: 'Marshal Dee' } } } });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => document.querySelector('.foot .ready')?.innerText === 'Marshal Dee ready');
+  assert.equal(await page.locator('#pick').innerText(), 'Marshal Dee');
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: `${SHOTS}/panel-looks.png` });
+  await page.evaluate(() => { window.__replies = { looks: { 'minicpm5-15b-a2.5b': { name: 'Captain Ro' } } }; });
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForFunction(() => document.querySelector('.foot .ready')?.innerText === 'Captain Ro ready');
+});
+
 test('footer: who is ready with their face; History and New conversation icons; Ctrl N', async () => {
   const page = await tooled();
   const ready = page.locator('.foot .ready');
@@ -3171,6 +3190,29 @@ test('job_steps_are_tiles_with_their_icons', async () => {
   await page.screenshot({ path: `${SHOTS}/dropdown-job-steps.png` });
 });
 
+test('a_retry_drops_what_that_model_turn_showed', async () => {
+  const page = await open(WORK);
+  await startJob(page);
+  const thought = jobTrail(page).locator('.st[data-kind="think"] .thought');
+  // an empty reply that only thought: its thinking goes, the job goes on
+  await piece(page, { kind: 'Thinking', text: 'first <b>try</b>' });
+  await page.waitForFunction(() => document.querySelector('.turn:not(.was) .trail .thought')?.textContent === 'first <b>try</b>');
+  await piece(page, { kind: 'Retry' });
+  assert.equal(await thought.textContent(), '');
+  assert.equal(await page.getAttribute('.card', 'data-state'), 'asking', 'a retry is not the end');
+  // words before a step stay; a cut-off reply's words after it go
+  await piece(page, { kind: 'Words', text: 'Let me look. ' },
+    { kind: 'Step', id: 'step1', tool: 'doc', text: 'Reading a.pdf', done_text: 'Read a.pdf' },
+    { kind: 'StepDone', id: 'step1' },
+    { kind: 'Words', text: 'Writing a very long' },
+    // a workshop piece mid-turn leaves the turn's words counted
+    { kind: 'Turn', n: 2, of: 60, secs: 3, of_secs: 1800, used: 5 },
+    { kind: 'Words', text: ' answer' }, { kind: 'Retry' },
+    { kind: 'Words', text: 'You owe two months.' }, { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.locator('.answer').innerText(), 'Let me look. You owe two months.');
+});
+
 test('a_failed_step_is_red_and_the_turn_goes_on', async () => {
   const page = await open(WORK);
   await startJob(page);
@@ -3206,6 +3248,55 @@ test('go_on_sends_the_job_again', async () => {
   const [[, a], [, b]] = await calls(page, 'work');
   assert.equal(b.kind, 'computer');
   assert.deepEqual(b.messages, a.messages, 'the same job, once more');
+  assert.equal(b.goOn, true, 'Go on continues the job');
+  assert.ok(!a.goOn, 'the first run is a new job');
+});
+
+test('a_card_brings_the_sheet_to_it_and_newest_never_covers_one', async () => {
+  const page = await open(WORK);
+  await startJob(page, 'computer', 'Send it');
+  const steps = Array.from({ length: 30 }, (_, i) => [
+    { kind: 'Step', id: `s${i}`, tool: 'monitor', text: `Looking ${i}`, done_text: `Looked ${i}` }, { kind: 'StepDone', id: `s${i}` }]).flat();
+  await piece(page, ...steps);
+  const up = async () => {
+    await page.locator('.sheet').hover();
+    await page.mouse.wheel(0, -4000);
+    await page.waitForFunction(() => document.querySelector('.sheet').scrollTop === 0);
+    await page.locator('#newest').waitFor();
+    // the sheet keeps room for the pill: the last card scrolls clear of it
+    const room = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.sheet')).paddingBottom));
+    const pill = (await page.locator('#newest').boundingBox()).height;
+    assert.ok(room >= pill, `${room} < ${pill}`);
+  };
+  // the crew's card
+  await up();
+  await piece(page, { kind: 'Step', id: 'step1', tool: 'monitor', text: 'Clicking Send', done_text: 'Clicked Send' },
+    { kind: 'Approve', id: 'step1', what: 'Click Send in Firefox' });
+  await page.waitForFunction(() => { const s = document.querySelector('.sheet'); return s.scrollHeight - s.scrollTop - s.clientHeight < 4; });
+  assert.ok(!(await page.locator('#newest').isVisible()));
+  // an outside app's card
+  await up();
+  await page.evaluate(ps => ps.forEach(p => window.__events.outside({ payload: p })), [{ kind: 'Begin', caller: 'Claude Code' },
+    { kind: 'Approve', id: 'outside1', what: 'Claude Code wants to open linia.test', group: 'always', yes: 'Go there', tool: 'go' }]);
+  await page.waitForFunction(() => { const s = document.querySelector('.sheet'); return s.scrollHeight - s.scrollTop - s.clientHeight < 4; });
+  assert.ok(!(await page.locator('#newest').isVisible()));
+});
+
+test('again_after_go_on_is_a_new_job', async () => {
+  const page = await open(WORK);
+  await startJob(page, 'documents', 'Sum up the lease');
+  await piece(page, { kind: 'StepFailed', id: 'limit', text: 'Stopped after 12 steps', fix: 'go_on' }, { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  await jobTrail(page).locator('.st.fail .fix button.btn').click();
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'work').length === 2);
+  await piece(page, { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  await page.click('#again');
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'work').length === 3);
+  const [, [, b], [, c]] = await calls(page, 'work');
+  assert.equal(b.goOn, true);
+  assert.equal(c.goOn, false, 'Again asks from the start');
+  assert.deepEqual(c.messages, b.messages);
 });
 
 test('approval_do_it_and_enter_say_yes', async () => {
@@ -3220,29 +3311,54 @@ test('approval_do_it_and_enter_say_yes', async () => {
   assert.equal(await ask.locator('img').getAttribute('src'), PIC);
   assert.deepEqual(await ask.locator('button').allInnerTexts(), ['Do it\nEnter', 'Not this\nEsc']);
   assert.equal(await ask.locator('button svg.ic').count(), 2, 'icons with labels');
-  assert.equal(await page.evaluate(() => document.activeElement.classList.contains('approve')), true, 'the approval has the focus');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'q', 'the keys stay in the field');
+  assert.equal(await page.locator('#asking').textContent(), 'Qwen3.6 asks: Click Send in Firefox. Do it or Not this is in the panel.');
   await page.screenshot({ path: `${SHOTS}/dropdown-job-approval.png` });
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(1500);   // well past ARM (500 ms), even on a loaded machine
   await ask.locator('button', { hasText: 'Do it' }).click();
   assert.deepEqual((await calls(page, 'approve')).map(c => c[1]), [{ id: 'step1', yes: true }]);
   assert.equal(await ask.locator('button').count(), 0, 'answered once, then the buttons go');
-  // the next one by Enter, on the focused approval only
+  assert.equal(await page.locator('#asking').textContent(), '', 'nothing waits to be heard');
+  // the next one by Enter, once the person moved to it: Tab from the empty field reaches Do it
   await piece(page, { kind: 'StepDone', id: 'step1' }, { kind: 'Step', id: 'step2', tool: 'monitor', text: 'Typing', done_text: 'Typed' },
     { kind: 'Approve', id: 'step2', what: 'Type in the message box' });
-  await page.waitForFunction(() => document.activeElement.closest?.('.st[data-kind="monitor"]:last-child .approve'));
-  await page.waitForTimeout(700);
+  await jobTrail(page).locator('.st[data-kind="monitor"]:last-child .approve button').first().waitFor();
+  await page.waitForTimeout(1500);
+  await page.focus('#q');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.closest?.('.approve') && document.activeElement.textContent), 'Do itEnter');
   await page.keyboard.press('Enter');
   await page.keyboard.press('Enter');
   assert.deepEqual((await calls(page, 'approve')).map(c => c[1]), [{ id: 'step1', yes: true }, { id: 'step2', yes: true }], 'Enter twice still says yes once');
-  // a newer approval makes the older one inert
+  // a newer approval makes the older one inert; a click on it gives it the keys, a fresh Enter a moment later says yes
   await piece(page, { kind: 'StepDone', id: 'step2' }, { kind: 'Step', id: 'step3', tool: 'monitor', text: 'Clicking A', done_text: 'Clicked A' },
     { kind: 'Approve', id: 'step3', what: 'Click A' }, { kind: 'Approve', id: 'step4', what: 'Click B' });
   await page.waitForFunction(() => document.querySelectorAll('.turn:not(.was) .trail .approve').length === 4);
   assert.equal(await jobTrail(page).locator('.approve button').count(), 2, 'only the newest asks');
-  await page.waitForTimeout(700);
+  await page.evaluate(() => {
+    const box = document.querySelector('.turn:not(.was) .trail .approve:has(button)');
+    box.focus();
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  assert.equal((await calls(page, 'approve')).length, 2, 'not as it gets the keys');
+  await page.waitForTimeout(1500);
   await page.keyboard.press('Enter');
   assert.deepEqual((await calls(page, 'approve')).map(c => c[1]).at(-1), { id: 'step4', yes: true });
   assert.equal((await calls(page, 'approve')).length, 3);
+});
+
+test('an approval answered in the full app stops waiting in the panel', async () => {
+  const page = await open(WORK);
+  await startJob(page, 'computer', 'Send it');
+  await piece(page, { kind: 'Step', id: 'step1', tool: 'monitor', text: 'Clicking Send', done_text: 'Clicked Send' },
+    { kind: 'Approve', id: 'step1', what: 'Click Send in Firefox' });
+  const ask = jobTrail(page).locator('.st .approve');
+  await ask.locator('button').first().waitFor();
+  await piece(page, { kind: 'Answered', id: 'step1' });
+  assert.equal(await ask.locator('button').count(), 0, 'no live Do it left');
+  assert.equal(await page.locator('#asking').textContent(), '');
+  assert.equal(await jobTrail(page).locator('.st.now').count(), 1, 'the step still runs: the job did not end');
+  assert.equal((await calls(page, 'approve')).length, 0);
 });
 
 test('a long address on an approval wraps inside the panel', async () => {
@@ -3273,6 +3389,126 @@ test('enter in the field never approves', async () => {
   await page.keyboard.press('Enter');
   await page.waitForTimeout(100);
   assert.equal((await calls(page, 'approve')).length, 0);
+});
+
+test('shop_pieces_never_end_a_panel_job', async () => {
+  const page = await open(WORK);
+  await startJob(page, 'computer', 'Fix the totals');
+  await piece(page, { kind: 'Turn', n: 1, of: 60, secs: 0, of_secs: 1800, used: 3 },
+    { kind: 'CallDraft', name: 'write_file', args: '{"path":"src/ma' },
+    { kind: 'Shop', e: { type: 'out', who: 'model', text: 'ok\n' } });
+  await page.waitForTimeout(100);
+  assert.equal(await page.getAttribute('.card', 'data-state'), 'asking', 'the job goes on');
+  await piece(page, { kind: 'Words', text: 'The totals add up now.' }, { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.locator('.answer').innerText(), 'The totals add up now.');
+  assert.equal(await page.locator('.answer').count(), 1, 'one answer');
+});
+
+test('approval_shows_the_rule_line', async () => {
+  const page = await open(WORK);
+  await startJob(page, 'computer', 'Clean up');
+  const rule = 'Asked because deletes are on the risky list.';
+  await piece(page, { kind: 'Step', id: 'step1', tool: 'monitor', text: 'Deleting build', done_text: 'Deleted build' },
+    { kind: 'Approve', id: 'step1', what: 'Delete build/', note: 'rm -rf build', rule, group: 'deletes' });
+  const ask = jobTrail(page).locator('.st .approve');
+  await ask.waitFor();
+  assert.deepEqual(await ask.locator('p').evaluateAll(l => l.map(e => e.className)), ['what', 'note', 'rule']);
+  assert.equal(await ask.locator('.rule').innerText(), rule);
+  assert.equal(await ask.locator('.rule').evaluate(e => getComputedStyle(e).color),
+    await page.evaluate(() => { const d = document.createElement('i'); d.style.color = 'var(--t50)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }));
+  // without a rule, no line
+  await piece(page, { kind: 'StepDone', id: 'step1' }, { kind: 'Step', id: 'step2', tool: 'monitor', text: 'Clicking', done_text: 'Clicked' },
+    { kind: 'Approve', id: 'step2', what: 'Click A' });
+  await page.waitForFunction(() => document.querySelectorAll('.turn:not(.was) .trail .approve').length === 2);
+  assert.equal(await jobTrail(page).locator('.st:last-child .approve .rule').count(), 0);
+});
+
+test('always_card_is_red_and_enter_does_not_confirm', async () => {
+  const page = await open(WORK);
+  await startJob(page, 'computer', 'Open the invoices');
+  // a card in the middle of step1: it sits on that step, which still runs
+  await piece(page, { kind: 'Step', id: 'step1', tool: 'monitor', text: 'Clicking Invoices', done_text: 'Clicked Invoices' });
+  await jobTrail(page).locator('.st.now[data-kind="monitor"]').waitFor();
+  const steps = await jobTrail(page).locator('.st').count();
+  await piece(page, { kind: 'Approve', id: 'step1.1', what: "The page wants to go to other.test, which is not on this job's list.", group: 'always', yes: 'Go there', tool: 'browse' });
+  const ask = jobTrail(page).locator('.st .approve');
+  await ask.locator('button').first().waitFor();
+  assert.equal(await jobTrail(page).locator('.st').count(), steps, 'no new step for the card');
+  assert.equal(await jobTrail(page).locator('.st.now .approve').count(), 1, 'on the step, which still runs');
+  assert.ok(await ask.evaluate(e => e.classList.contains('always')));
+  assert.equal(await ask.evaluate(e => getComputedStyle(e).outlineColor), 'rgb(224, 72, 61)', 'red while it waits');
+  await page.screenshot({ path: `${SHOTS}/dropdown-job-always.png` });
+  // the keys moved to it, a while ago: Enter still does not say yes
+  await ask.locator('.what').click();
+  await page.waitForTimeout(700);
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  assert.equal((await calls(page, 'approve')).length, 0, 'Enter does not confirm it');
+  // Tab onto the button, then Enter, does
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Go there');
+  await page.keyboard.press('Enter');
+  assert.deepEqual((await calls(page, 'approve')).map(c => c[1]), [{ id: 'step1.1', yes: true }]);
+  assert.equal(await ask.evaluate(e => e.classList.contains('always')), false, 'red only while it waits');
+  await piece(page, { kind: 'Answered', id: 'step1.1' }, { kind: 'StepDone', id: 'step1' });
+  await page.waitForFunction(() => !document.querySelector('.turn:not(.was) .trail .st.now'));
+});
+
+test('an_answered_card_stays_when_a_mid_step_card_comes', async () => {
+  const page = await open(WORK);
+  await startJob(page, 'computer', 'Open the invoices');
+  await piece(page, { kind: 'Step', id: 'step1', tool: 'monitor', text: 'Clicking Invoices', done_text: 'Clicked Invoices' },
+    { kind: 'Approve', id: 'step1', what: 'Click "Invoices" on linia.test', group: 'everything' },
+    { kind: 'Answered', id: 'step1' },
+    { kind: 'Approve', id: 'step1.1', what: "The page wants to go to other.test, which is not on this job's list.", group: 'always', yes: 'Go there' });
+  const asks = jobTrail(page).locator('.st.now .approve');
+  await asks.nth(1).locator('button').first().waitFor();
+  // what the person said yes to stays in view, above the card that waits now
+  assert.deepEqual(await asks.locator('.what').allInnerTexts(),
+    ['Click "Invoices" on linia.test', "The page wants to go to other.test, which is not on this job's list."]);
+  assert.equal(await asks.nth(0).locator('button').count(), 0, 'the answered card has no buttons');
+  assert.equal(await jobTrail(page).locator('.approve[tabindex]').count(), 1, 'only the new card can be answered');
+});
+
+test('always_card_uses_its_yes_label', async () => {
+  const page = await open(WORK);
+  await startJob(page, 'computer', 'Send it');
+  await piece(page, { kind: 'Step', id: 'step1', tool: 'monitor', text: 'Clicking Send', done_text: 'Clicked Send' },
+    { kind: 'Approve', id: 'step1', what: 'Click "Send" on linia.test/messages/ana', note: 'What goes: To: Ana', group: 'always', yes: 'Send it' });
+  const ask = jobTrail(page).locator('.st .approve');
+  await ask.locator('button').first().waitFor();
+  assert.deepEqual(await ask.locator('button').allInnerTexts(), ['Send it', 'Not this\nEsc'], 'no Enter key on it');
+  assert.equal(await ask.locator('button svg.ic').count(), 2);
+  assert.equal(await page.locator('#asking').textContent(), 'Qwen3.6 asks: Click "Send" on linia.test/messages/ana. Send it or Not this is in the panel.');
+  // from the empty field Tab reaches it, and Esc still says no
+  await page.waitForTimeout(600);
+  await page.keyboard.press('Escape');
+  assert.deepEqual((await calls(page, 'approve')).map(c => c[1]), [{ id: 'step1', yes: false }]);
+  // a yes label from the page's side is text, never markup
+  await piece(page, { kind: 'StepFailed', id: 'step1', text: 'Not done: you said no' }, { kind: 'Step', id: 'step2', tool: 'monitor', text: 'Saving', done_text: 'Saved' },
+    { kind: 'Approve', id: 'step2', what: 'Save a.pdf', group: 'always', yes: '<img src=x onerror="window.__owned=1">Save it' });
+  const b = jobTrail(page).locator('.st:last-child .approve button').first();
+  await b.waitFor();
+  assert.equal(await b.innerText(), '<img src=x onerror="window.__owned=1">Save it');
+  assert.equal(await page.evaluate(() => window.__owned), undefined);
+});
+
+test('other_cards_still_take_enter', async () => {
+  const page = await open(WORK);
+  await startJob(page, 'computer', 'Clean up');
+  await piece(page, { kind: 'Step', id: 'step1', tool: 'monitor', text: 'Deleting build', done_text: 'Deleted build' },
+    { kind: 'Approve', id: 'step1', what: 'Delete build/', rule: 'Asked because deletes are on the risky list.', group: 'deletes', yes: 'Delete it' });
+  const ask = jobTrail(page).locator('.st .approve');
+  await ask.locator('button').first().waitFor();
+  assert.equal(await ask.evaluate(e => e.classList.contains('always')), false);
+  assert.notEqual(await ask.evaluate(e => getComputedStyle(e).outlineColor), 'rgb(224, 72, 61)');
+  assert.deepEqual(await ask.locator('button').allInnerTexts(), ['Delete it\nEnter', 'Not this\nEsc']);
+  await ask.locator('.what').click();
+  await page.waitForTimeout(700);
+  await page.keyboard.press('Enter');
+  assert.deepEqual((await calls(page, 'approve')).map(c => c[1]), [{ id: 'step1', yes: true }]);
 });
 
 test('esc_on_approval_says_no', async () => {
@@ -3354,15 +3590,17 @@ test('typing the next question never approves, nor does the first Enter after th
   await page.waitForTimeout(100);
   assert.equal((await calls(page, 'approve')).length, 0);
   assert.equal(await page.inputValue('#q'), 'next question', 'the words stay in the field');
-  // an empty field: the window coming back gives the approval the focus, armed afresh
+  // an empty field: the window coming back gives the keys to the field, never to the approval
   await page.fill('#q', '');
-  await page.waitForTimeout(700);
+  await jobTrail(page).locator('.approve .what').click();
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  assert.equal(await page.evaluate(() => document.activeElement.classList.contains('approve')), true);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'q');
+  await page.waitForTimeout(700);
   await page.keyboard.press('Enter');
   await page.waitForTimeout(100);
   assert.equal((await calls(page, 'approve')).length, 0, 'the first Enter after coming back does not approve');
-  // another key in the box arms it again
+  // the person moves to it; another key in the box arms it again
+  await jobTrail(page).locator('.approve .what').click();
   await page.waitForTimeout(700);
   await page.keyboard.press('Shift');
   await page.keyboard.press('Enter');
@@ -3799,279 +4037,23 @@ async function calling(script = { ...TOOLED, pieces: [...words('Paris.'), { kind
   return page;
 }
 
-/* Task 10: read a web page: the consent tray, one page at a time, links only with a yes */
-const ARTICLE = 'https://linia.ro/article', MOVED = 'https://linia.ro/old', NEWS = 'https://news.linia.ro/article';
-const WEBPDF = 'https://linia.ro/lease-2026.pdf';
-const pageOf = (url, title, words) => ({ name: title, kind: 'page', from: url, pages: 1, paged: false, words, text_file: '' });
-const CONSENT = "Wilco will go to the internet once to get this page. The site sees this computer's address. Nothing you wrote here is sent.";
-const WEBTOOLS = { ...TOOLED, replies: { ...TOOLED.replies, work: 'qwen3.6-35b-a3b-fast',
-  tools_available: [{ id: 'documents', works: true, who: 'qwen3.6-35b-a3b-fast', why: null }, { id: 'web', works: true, who: 'qwen3.6-35b-a3b-fast', why: null }],
-  read_document: DOCS.read_document,
-  fetch_page: { [ARTICLE]: pageOf(ARTICLE, 'Rent in Cluj <b>2026</b>', 2300), [NEWS]: pageOf(NEWS, 'News', 120), [MOVED]: { error: { asks: NEWS, text: 'The page moved to another site.' } } } } };
-async function webPage(script = WEBTOOLS) {
-  const page = await tooled(script);
-  await page.waitForSelector('#web:not([hidden])');
-  return page;
-}
-const pageRows = page => page.locator('.tray .page');
-const getThis = page => page.locator('.tray button', { hasText: 'Get this page' }).click();
-async function got(page, url, n) {
-  await page.fill('.tray input.address', url);
-  await getThis(page);
-  await page.waitForFunction(n => [...document.querySelectorAll('.tray .page .say')].filter(s => / read$/.test(s.textContent)).length === n, n);
-}
-
-test('nothing_is_fetched_before_get_this_page', async () => {
-  const page = await webPage();
-  const b = page.locator('#web');
-  assert.equal(await b.getAttribute('aria-label'), 'Read a web page');
-  await b.hover();
-  assert.equal(await b.locator('.tip').innerText(), 'Read a web page/web');
-  await b.click();
-  const tray = page.locator('.tray');
-  assert.equal(await tray.locator('.th').innerText(), 'Read a web page');
-  assert.equal(await page.evaluate(() => document.activeElement.className), 'address', 'the address field has the focus');
-  await page.fill('.tray input.address', ARTICLE);
-  await page.press('.tray input.address', 'Enter');
-  await page.waitForTimeout(300);
-  assert.equal((await calls(page, 'fetch_page')).length, 0, 'typing and Enter fetch nothing');
-  assert.equal(await page.evaluate(() => document.activeElement.innerText), 'Get this page', 'Enter goes to the button');
-  await page.screenshot({ path: `${SHOTS}/dropdown-web-tray.png` });
-  // Cancel: nothing is fetched and the tray closes
-  await tray.locator('button', { hasText: 'Cancel' }).click();
-  assert.ok(await tray.isHidden());
-  // the "/" list has the row, in the Do group after Draw; /web opens the tray
-  await page.fill('#q', '/');
-  assert.deepEqual(await menuRows(page), ['Photo or screenshot', 'Document', 'Recording to write out', 'Draw', 'Read a web page', 'Talk out loud']);
-  assert.equal(await page.locator('#tools .mi', { hasText: 'Read a web page' }).locator('.n span').innerText(), 'Open a page and ask about it');
-  await page.fill('#q', '/web');
-  assert.deepEqual(await menuRows(page), ['Read a web page']);
-  await page.press('#q', 'Enter');
-  assert.ok(await tray.isVisible());
-  assert.equal(await tray.locator('input.address').inputValue(), '', 'Cancel let the address go');
-  assert.equal((await calls(page, 'fetch_page')).length, 0);
-  await got(page, ARTICLE, 1);
-  assert.deepEqual((await calls(page, 'fetch_page')).map(c => c[1]), [{ url: ARTICLE }]);
-  const row = pageRows(page).first();
-  assert.equal(await row.locator('b').textContent(), 'Rent in Cluj <b>2026</b>', 'a page title stays text');
-  assert.equal(await row.locator('b b').count(), 0);
-  assert.equal(await row.locator('.site').innerText(), 'linia.ro');
-  assert.equal(await row.locator('.say').innerText(), '2,300 words, read');
-  assert.equal(await page.locator('.tray-chip .what').innerText(), '1 page');
-  assert.equal(await page.locator('.foot .ready').innerText(), 'Qwen3.6 reads it, slow and careful');
-  await page.screenshot({ path: `${SHOTS}/dropdown-web-page.png` });
-});
-
-test('consent_words_are_exact', async () => {
-  const page = await webPage();
-  await page.click('#web');
-  const tray = page.locator('.tray');
-  assert.equal(await tray.locator('.consent').textContent(), CONSENT);
-  assert.deepEqual(await tray.locator('.ask-web button').allInnerTexts(), ['Get this page', 'Cancel']);
-  for (const t of ['Get this page', 'Cancel']) assert.equal(await tray.locator('button', { hasText: t }).locator('svg.ic').count(), 1, `${t} has its icon`);
-  // an empty address asks nothing of the backend
-  await getThis(page);
-  await page.waitForTimeout(200);
-  assert.equal((await calls(page, 'fetch_page')).length, 0);
-});
-
-test('each_page_asks_again', async () => {
-  const page = await webPage();
-  await page.click('#web');
-  await got(page, ARTICLE, 1);
-  const tray = page.locator('.tray');
-  // the next page: the address is empty again, and the same words and button stand before it
-  assert.equal(await tray.locator('input.address').inputValue(), '');
-  assert.equal(await tray.locator('.consent').textContent(), CONSENT);
-  await page.fill('.tray input.address', NEWS);
-  await page.press('.tray input.address', 'Enter');
-  await page.waitForTimeout(300);
-  assert.equal((await calls(page, 'fetch_page')).length, 1, 'the first yes does not cover the second page');
-  await getThis(page);
-  await page.waitForFunction(() => document.querySelectorAll('.tray .page').length === 2 && [...document.querySelectorAll('.tray .page .say')].every(s => / read$/.test(s.textContent)));
-  assert.deepEqual((await calls(page, 'fetch_page')).map(c => c[1].url), [ARTICLE, NEWS]);
-  assert.equal(await page.locator('.tray-chip .what').innerText(), '2 pages');
-  // a row's x lets its page go
-  await pageRows(page).nth(1).locator('button.x').click();
-  assert.deepEqual((await calls(page, 'remove_attached')).map(c => c[1]), [{ name: 'News' }]);
-  assert.equal(await page.locator('.tray-chip .what').innerText(), '1 page');
-  // Enter asks the web job; the trail shows the page that was got, its full address on hover
-  await page.fill('#q', 'How much notice?');
-  await page.press('#q', 'Enter');
-  await page.waitForFunction(() => window.__ch.work);
-  const [[, args]] = await calls(page, 'work');
-  assert.equal(args.kind, 'web');
-  assert.deepEqual(args.messages, [['user', 'How much notice?']]);
-  const tile = jobTrail(page).locator('.st[data-kind="globe"]');
-  assert.equal(await tile.count(), 1, 'one tile: the page let go is not there');
-  assert.equal(await tile.locator('.t').innerText(), 'Got linia.ro/article, 2,300 words');
-  assert.equal(await tile.getAttribute('title'), ARTICLE);
-  // a page's tile shows once, with the question it was got for
-  await page.evaluate(() => window.__ch.work.onmessage({ kind: 'Done' }));
-  await page.waitForSelector('.card[data-state="answered"]');
-  await page.evaluate(() => { window.__ch.work = null; });
-  await page.fill('#q', 'And the deposit?');
-  await page.press('#q', 'Enter');
-  await page.waitForFunction(() => window.__ch.work);
-  assert.equal(await jobTrail(page).locator('.st[data-kind="globe"]').count(), 0);
-});
-
-test('redirect_to_another_site_asks_with_the_new_address', async () => {
-  const page = await webPage();
-  await page.click('#web');
-  await page.fill('.tray input.address', MOVED);
-  await getThis(page);
-  const tray = page.locator('.tray');
-  await tray.locator('.moved:not([hidden])').waitFor();
-  assert.equal(await tray.locator('.moved').innerText(), 'The page moved to another site.');
-  assert.equal(await tray.locator('input.address').inputValue(), NEWS, 'the new address, in full');
-  assert.equal(await tray.locator('.consent').textContent(), CONSENT);
-  assert.equal(await pageRows(page).count(), 0);
-  assert.deepEqual((await calls(page, 'fetch_page')).map(c => c[1].url), [MOVED], 'not followed without a yes');
-  await page.screenshot({ path: `${SHOTS}/dropdown-web-moved.png` });
-  await getThis(page);
-  await page.waitForFunction(() => document.querySelector('.tray .page .say')?.textContent === '120 words, read');
-  assert.deepEqual((await calls(page, 'fetch_page')).map(c => c[1].url), [MOVED, NEWS]);
-  assert.ok(await tray.locator('.moved').isHidden());
-  // a page that cannot be got says why in its row
-  await page.evaluate(() => { window.__replies = { fetch_page: { 'http://127.0.0.1/': { error: { asks: null, text: 'Wilco never opens addresses on this computer.' } } } }; });
-  await got(page, 'http://127.0.0.1/', 1);
-  await page.waitForFunction(() => document.querySelectorAll('.tray .page.fail').length === 1);
-  assert.equal(await page.locator('.tray .page.fail .say').innerText(), 'Wilco never opens addresses on this computer.');
-  assert.equal(await page.locator('.tray-chip .what').innerText(), '1 page');
-});
-
-test('open_link_shows_the_consent_card_with_the_full_address', async () => {
-  const page = await webPage();
-  await page.click('#web');
-  await got(page, ARTICLE, 1);
-  await page.fill('#q', 'What does the linked page say?');
-  await page.press('#q', 'Enter');
-  await page.waitForFunction(() => window.__ch.work);
-  const link = 'https://news.linia.ro/b?id=7&from=article#top';
-  await piece(page, { kind: 'Step', id: 'c1', tool: 'globe', text: 'Getting news.linia.ro/b?id=7&from=article#top', done_text: 'Got news.linia.ro/b?id=7&from=article#top' },
-    { kind: 'Approve', id: 'c1', what: `Open ${link}`, typed: null, note: 'The model wants to open this link from the page', picture: null });
-  const box = jobTrail(page).locator('.approve');
-  await box.waitFor();
-  assert.equal(await box.locator('.what').textContent(), `Open ${link}`);
-  assert.equal(await box.locator('.what').getAttribute('title'), `Open ${link}`);
-  assert.deepEqual(await box.locator('.note').allTextContents(), ['The model wants to open this link from the page', CONSENT]);
-  await page.screenshot({ path: `${SHOTS}/dropdown-web-open-link.png` });
-  // the sheet scrolled to it after it appeared: a click a moment later still says yes
-  await box.locator('button', { hasText: 'Do it' }).scrollIntoViewIfNeeded();
-  await page.waitForTimeout(600);
-  await box.locator('button', { hasText: 'Do it' }).click();
-  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'approve'));
-  assert.deepEqual((await calls(page, 'approve'))[0][1], { id: 'c1', yes: true });
-  assert.equal((await calls(page, 'fetch_page')).length, 1, 'the backend gets the link itself, never the tray');
-});
-
-test('computer_is_hidden_while_a_page_is_attached', async () => {
-  const page = await webPage();
-  const before = (await calls(page, 'tools_available')).length;
-  await page.click('#web');
-  // with the page held, the backend says computer does not work here
-  const pc = { id: 'computer', works: false, who: null, why: 'Not in a conversation that holds a web page' };
-  await page.evaluate(t => { window.__replies = { tools_available: t }; }, [...WEBTOOLS.replies.tools_available, pc]);
-  await got(page, ARTICLE, 1);
-  // the panel asks again, and the "/" list says why
-  await page.waitForFunction(n => window.__calls.filter(c => c[0] === 'tools_available').length > n, before);
-  await page.fill('#q', '/');
-  await page.waitForSelector('#tools .mi', { hasText: 'Use this computer' });
-  const row = page.locator('#tools .mi', { hasText: 'Use this computer' });
-  assert.equal(await row.locator('.n span').innerText(), 'Not in a conversation that holds a web page');
-  assert.equal(await row.getAttribute('aria-disabled'), 'true');
-  await page.fill('#q', '');
-  // New: the backend lets the page go only when new_conversation runs, and the list follows it
-  await page.evaluate(() => { window.__hold = 'new_conversation'; });
-  await page.click('#fresh');
-  await page.waitForFunction(() => window.__release);
-  await page.waitForTimeout(200);
-  await page.evaluate(t => { window.__replies = { tools_available: t }; window.__hold = null; window.__release(); },
-    [...WEBTOOLS.replies.tools_available, { ...pc, works: true, who: 'qwen3.6-35b-a3b-fast', why: null }]);
-  await page.fill('#q', '/');
-  await page.waitForSelector('#tools .mi:has-text("Use this computer"):not([aria-disabled="true"])');
-});
-
-test('a page with documents: citation chips for the documents only, and who reads them all', async () => {
-  const page = await webPage();
-  await page.waitForFunction(() => window.__events?.['tauri://drag-drop']);
-  await drop(page, LEASE);
-  await page.waitForSelector('.tray-chip:not([hidden])');
-  await page.fill('#q', '/web');
-  await page.press('#q', 'Enter');
-  await got(page, ARTICLE, 1);
-  assert.equal(await page.locator('.tray-chip .what').innerText(), '1 document, 1 page');
-  assert.equal(await page.locator('.foot .ready').innerText(), 'Qwen3.6 reads them, slow and careful');
-  await page.fill('#q', 'Notice and deposit?');
-  await page.press('#q', 'Enter');
-  await page.waitForFunction(() => window.__ch.work);
-  assert.equal((await calls(page, 'work'))[0][1].kind, 'web');
-  await page.evaluate(t => { window.__ch.work.onmessage({ kind: 'Words', text: t }); window.__ch.work.onmessage({ kind: 'Done' }); },
-    'Two months [Rent in Cluj <b>2026</b>, part 1]; the deposit [lease-2026.pdf, page 4].');
-  await page.waitForSelector('.card[data-state="answered"]');
-  assert.deepEqual(await page.locator('.turn:not(.was) .acts button.cite').allInnerTexts(), ['lease-2026.pdf p. 4']);
-});
-
-test('a page that moves while its tray is closed says where it went', async () => {
-  const page = await webPage();
-  await page.click('#web');
-  await page.evaluate(() => { window.__hold = 'fetch_page'; });
-  await page.fill('.tray input.address', MOVED);
-  await getThis(page);
-  await page.waitForFunction(() => window.__release);
-  await page.keyboard.press('Escape');
-  assert.ok(await page.locator('.tray').isHidden());
-  await page.evaluate(() => { window.__hold = null; window.__release(); });
-  await page.waitForFunction(() => /news\.linia\.ro/.test(document.querySelector('.foot').innerText));
-  assert.equal(await page.locator('.foot .detail').innerText(), `The page moved to another site: ${NEWS}. Open Read a web page to get it from there.`);
-  await page.click('#web');
-  assert.equal(await page.locator('.tray input.address').inputValue(), NEWS);
-  assert.equal(await page.locator('.tray .moved').innerText(), 'The page moved to another site.');
-  assert.equal((await calls(page, 'fetch_page')).length, 1);
-});
-
-test('with no model to read them, the "/" list says why and the icons stay hidden', async () => {
-  const why = 'Needs a model. Add one, such as Qwen3.6, in Models.';
-  const off = id => ({ id, works: false, who: null, why });
-  const page = await tooled({ ...WEBTOOLS, replies: { ...WEBTOOLS.replies, tools_available: [off('documents'), off('web')] } });
-  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'tools_available'));
-  await page.fill('#q', '/');
-  await page.waitForSelector('#tools .mi');
-  assert.deepEqual(await menuRows(page), ['Photo or screenshot', 'Document', 'Recording to write out', 'Draw', 'Read a web page', 'Talk out loud']);
-  for (const n of ['Document', 'Read a web page']) {
-    const row = page.locator('#tools .mi', { hasText: n });
-    assert.equal(await row.locator('.n span').innerText(), why);
-    assert.equal(await row.getAttribute('aria-disabled'), 'true');
-  }
-  assert.ok(await page.locator('#web').isHidden() && await page.locator('#docs').isHidden());
-  await page.fill('#q', '/web');
-  await page.press('#q', 'Enter');
-  assert.ok(await page.locator('.tray').isHidden(), 'a row that does not work opens nothing');
-});
-
-test('reopened_session_never_refetches', async () => {
+/* Browse replaced Read a web page: a page an older Wilco kept does not come back */
+test('a_reopened_session_leaves_its_web_pages_behind', async () => {
   const turns = [['user', 'How much notice?'], ['assistant', 'Two months.']];
   const s = { ...sheet('s1', 'ask', 'Rent', Math.floor(Date.now() / 1000)), turns,
-    attached: [pageOf(ARTICLE, 'Rent in Cluj', 2300), { name: 'lease-2026.pdf', kind: 'document', from: WEBPDF, pages: 3, paged: true, words: 900, text_file: '' }] };
-  const page = await webPage();
+    attached: [
+      { name: 'Rent in Cluj', kind: 'page', from: 'https://linia.ro/article', pages: 1, paged: false, words: 2300, text_file: '' },
+      { name: 'lease-2026.pdf', kind: 'document', from: 'https://linia.ro/lease-2026.pdf', pages: 3, paged: true, words: 900, text_file: '' },
+      { name: 'notes.txt', kind: 'document', from: '/home/linia/notes.txt', pages: 1, paged: false, words: 40, text_file: '' },
+    ] };
+  const page = await tooled(TOOLED);
   await goOnFromSessions(page, s);
   await page.waitForSelector('.turn.was .q');
-  assert.equal(await page.locator('.tray-chip .what').innerText(), '2 pages', 'a PDF from the web is one of the pages');
-  await page.fill('#q', '/web');
-  await page.press('#q', 'Enter');
-  assert.deepEqual(await pageRows(page).locator('b').allInnerTexts(), ['Rent in Cluj', 'lease-2026.pdf']);
-  assert.deepEqual(await pageRows(page).locator('.say').allInnerTexts(), ['2,300 words, read', '900 words, read']);
-  await page.fill('#q', 'And the deposit?');
-  await page.press('#q', 'Enter');
-  await page.waitForFunction(() => window.__ch.work);
-  assert.equal((await calls(page, 'work'))[0][1].kind, 'web');
-  assert.equal((await calls(page, 'fetch_page')).length, 0, 'the saved text answers; nothing is fetched again');
-  assert.equal(await jobTrail(page).locator('.st[data-kind="globe"]').count(), 0, 'nothing was got in this turn');
-  await page.evaluate(() => window.__ch.work.onmessage({ kind: 'Words', text: 'Two months [lease-2026.pdf, page 2].' }));
-  await page.evaluate(() => window.__ch.work.onmessage({ kind: 'Done' }));
-  await page.waitForSelector('.card[data-state="answered"]');
-  assert.equal(await page.locator('.turn:not(.was) .acts button.cite').count(), 0, 'a PDF from the web has no file to open');
+  assert.equal(await page.locator('.tray-chip .what').innerText(), '1 document');
+  assert.equal(await page.locator('#web').count(), 0, 'no web page button');
+  await page.fill('#q', '/');
+  await page.waitForSelector('#tools .mi');
+  assert.equal(await page.locator('#tools .mi', { hasText: 'Read a web page' }).count(), 0);
 });
 
 test('the round button opens the call: the face, the name, the strands, and no words on screen', async () => {
@@ -4090,12 +4072,13 @@ test('the round button opens the call: the face, the name, the strands, and no w
   await heard(page);
   await page.waitForSelector('.card[data-state="answered"]');
   assert.ok(await page.locator('.answer').isHidden(), 'the answer is said, not shown');
-  // a model the person added, not in the crew: the plain wing mark, its name from the id
+  // a model the person added, not in the crew: a face from the set, its name from the id
   const plain = await open({ ...READY, replies: { roles: [{ role: 'talk', current: 'my-own-model-7b', options: [] }] } });
   await plain.waitForSelector('.foot .state:text("Ready")');
   await plain.click('#voice');
-  assert.ok(await plain.locator('.call .whois img').isHidden());
-  assert.equal(await plain.locator('.call .whois .disc svg.wing').count(), 1);
+  assert.ok(await plain.locator('.call .whois img').isVisible());
+  assert.match(await plain.locator('.call .whois img').getAttribute('src'), /art\/set\/[a-z0-9-]+-face\.webp$/);
+  assert.ok(await plain.locator('.call .whois .disc').isHidden());
   assert.notEqual(await plain.locator('.call .whois .echo').innerText(), '');
 });
 
@@ -4944,4 +4927,855 @@ test('with the desk tray open, an approval that moves under the pointer is not a
   await page.waitForTimeout(700);
   await doIt.click();
   assert.deepEqual((await calls(page, 'approve')).map(c => c[1]), [{ id: 'step1', yes: true }]);
+});
+
+// ---- /code: a workshop job from the panel (s16 F) ----
+const CODE = { id: 'code', works: true, who: 'qwen3.6-35b-a3b-fast', why: null, fix: null, place: 'linia-invoices' };
+const SHOP_VIEW = { id: 'a1', name: 'linia-invoices', path: '~/code/linia-invoices', mode: 'risky', job: null };
+const CODING = { ...WORK, replies: { ...WORK.replies, tools_available: [...WORK.replies.tools_available, CODE], workshop_view: SHOP_VIEW, workshop_steer: null } };
+async function startCode(page, task = 'add a CSV export next to the PDF, one row per invoice line') {
+  await page.waitForSelector('.foot .state:text-matches("^(Ready|Done)$")');
+  await page.evaluate(() => { window.__ch.work = null; });
+  await page.fill('#q', `/code ${task}`);
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__ch.work);
+}
+
+test('code_row_only_when_it_works', async () => {
+  let page = await open(CODING);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.fill('#q', '/');
+  assert.deepEqual(await menuRows(page), ['Document', 'Recording to write out', 'Draw', 'Use this computer', 'Code in a project', 'Talk out loud'], 'in Do, after the computer');
+  await page.fill('#q', '/cod');
+  assert.deepEqual(await menuRows(page), ['Code in a project']);
+  const row = page.locator('#tools #tool-code');
+  assert.equal(await row.locator('.n span').innerText(), 'Qwen3.6 works in linia-invoices');
+  assert.equal(await row.locator('kbd').innerText(), '/code');
+  assert.equal(await row.locator('.tile svg path').count() > 0, true, 'the terminal icon');
+  await page.screenshot({ path: `${SHOTS}/dropdown-code-row.png` });
+  // picked, the field holds /code and waits for the task
+  await page.press('#q', 'Enter');
+  assert.equal(await page.inputValue('#q'), '/code ');
+  assert.equal((await calls(page, 'work')).length, 0, 'nothing runs before the task');
+  // no sandbox here: no row at all, nothing greyed out
+  page = await open({ ...CODING, replies: { ...CODING.replies, tools_available: [...WORK.replies.tools_available, { ...CODE, works: false, why: 'No bwrap.', who: null }] } });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.fill('#q', '/');
+  assert.equal(await page.locator('#tools #tool-code').count(), 0);
+  // and /code typed anyway says why, running nothing
+  await page.fill('#q', '/code fix the totals');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => /No bwrap\./.test(document.querySelector('.foot').innerText));
+  assert.equal((await calls(page, 'work')).length, 0);
+  assert.equal((await calls(page, 'ask')).length, 0, 'not a question either');
+});
+
+test('slash_code_runs_the_code_job_with_the_task', async () => {
+  const page = await open(CODING);
+  await startCode(page);
+  const [[, a]] = await calls(page, 'work');
+  assert.equal(a.kind, 'code');
+  assert.deepEqual(a.messages, [['user', 'add a CSV export next to the PDF, one row per invoice line']]);
+  assert.equal(await page.locator('.turn .me').innerText(), '/code add a CSV export next to the PDF, one row per invoice line');
+  assert.equal(await page.inputValue('#q'), '');
+  // the context line is in before the first piece, as in the app (the model has not answered yet)
+  await page.waitForSelector('.turn .ctx:not([hidden])');
+  // the same trail and approval tiles as any tool job
+  await piece(page, { kind: 'Step', id: 's1', tool: 'fcode', text: 'Reading src/render.rs', done_text: 'Read src/render.rs' }, { kind: 'StepDone', id: 's1' },
+    { kind: 'Step', id: 's2', tool: 'term', text: 'Running cargo add csv', done_text: 'Ran cargo add csv' },
+    { kind: 'Approve', id: 's2', what: 'Installs a package', typed: 'cargo add csv', group: 'installs' });
+  const ask = jobTrail(page).locator('.st .approve');
+  await ask.waitFor();
+  assert.equal(await ask.locator('.typed').innerText(), 'cargo add csv');
+  // in view first: a box that scrolls under the pointer as it is clicked is not a yes
+  const doIt = ask.locator('button', { hasText: 'Do it' });
+  await doIt.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(600);
+  await doIt.click();
+  assert.deepEqual((await calls(page, 'approve')).map(c => c[1]), [{ id: 's2', yes: true }]);
+  // Stop is the field's own button
+  assert.ok(await page.locator('#stop').isVisible());
+  await page.click('#stop');
+  assert.equal((await calls(page, 'stop')).length, 1);
+});
+
+test('context_line_and_open_the_workshop', async () => {
+  const page = await open(CODING);
+  await startCode(page);
+  const ctx = page.locator('.turn .ctx');
+  await page.waitForFunction(() => document.querySelector('.turn .ctx')?.textContent === 'Workshop, linia-invoices, Ask for risky');
+  assert.ok(await ctx.isVisible());
+  assert.equal(await ctx.locator('svg.ic').count(), 1);
+  assert.equal(await ctx.evaluate(e => e.compareDocumentPosition(document.querySelector('.turn .me')) & Node.DOCUMENT_POSITION_FOLLOWING), Node_FOLLOWING, 'above the words asked');
+  const tog = page.locator('.turn .tog');
+  assert.ok(await tog.isVisible());
+  assert.equal(await tog.innerText(), 'Open the workshop');
+  assert.equal(await tog.locator('svg.ic').count(), 1);
+  assert.equal(await tog.evaluate(e => e.compareDocumentPosition(document.querySelector('.turn .trail')) & Node.DOCUMENT_POSITION_PRECEDING), Node_PRECEDING, 'under the trail');
+  assert.equal(await tog.evaluate(e => getComputedStyle(e).boxShadow.includes('224, 72, 61')), false, 'quiet: not red');
+  // the foot: who works, where, for how long
+  await page.waitForFunction(() => /^in linia-invoices, \d+ s$/.test(document.querySelector('.foot .detail').textContent));
+  assert.equal(await page.locator('.foot .state').innerText(), 'Working');
+  await piece(page, { kind: 'Turn', n: 4, of: 60, secs: 130, of_secs: 1800, used: 20 });
+  await page.waitForFunction(() => /^in linia-invoices, 2 min 1\d s$/.test(document.querySelector('.foot .detail').textContent));
+  await page.screenshot({ path: `${SHOTS}/dropdown-code.png` });
+  await tog.click();
+  assert.deepEqual((await calls(page, 'open_sheets')).at(-1)[1], { view: 'workshop' });
+  // the job over, the line and the button stay with the turn; the next question has neither
+  await piece(page, { kind: 'Words', text: 'The export is in.' }, { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.ok(await tog.isVisible());
+  await page.fill('#q', 'Thanks');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'ask'));
+  assert.ok(await page.locator('.turn:not(.was) .ctx').isHidden());
+  assert.ok(await page.locator('.turn:not(.was) .tog').isHidden());
+  assert.equal(await page.locator('.turn.was .tog').count(), 0, 'no dead button in the past');
+});
+const Node_FOLLOWING = 4, Node_PRECEDING = 2;
+
+test('steer_goes_to_the_job', async () => {
+  const page = await open(CODING);
+  await startCode(page);
+  assert.equal(await page.getAttribute('#q', 'placeholder'), 'Steer the job');
+  await page.fill('#q', 'use the csv crate, not by hand');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_steer'));
+  assert.deepEqual((await calls(page, 'workshop_steer'))[0][1], { text: 'use the csv crate, not by hand' });
+  assert.equal(await page.inputValue('#q'), '');
+  assert.equal((await calls(page, 'work')).length, 1, 'the same job');
+  assert.equal((await calls(page, 'ask')).length, 0);
+  // refused: the words stay and the foot says why
+  await page.evaluate(() => { window.__replies = { ...window.__replies, workshop_steer: { error: 'The job has ended.' } }; });
+  await page.fill('#q', 'and add a header row');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => /The job has ended\./.test(document.querySelector('.foot').innerText));
+  assert.equal(await page.inputValue('#q'), 'and add a header row');
+  await piece(page, { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.getAttribute('#q', 'placeholder'), 'Ask anything');
+});
+
+test('no_project_offers_open_the_workshop', async () => {
+  const page = await open({ ...CODING, replies: { ...CODING.replies, work: { error: 'Open a project in the workshop first.' } } });
+  await startCode(page, 'fix the totals');
+  const fail = jobTrail(page).locator('.st.fail');
+  await fail.waitFor();
+  assert.equal(await fail.locator('.t').innerText(), 'Open a project in the workshop first.');
+  const fix = fail.locator('.fix button.btn');
+  assert.equal(await fix.innerText(), 'Open the workshop');
+  assert.equal(await fix.locator('svg.ic').count(), 1);
+  await fix.click();
+  assert.deepEqual((await calls(page, 'open_sheets')).at(-1)[1], { view: 'workshop' });
+});
+
+test('shop_pieces_do_not_disturb_the_panel_trail', async () => {
+  const page = await open(CODING);
+  await startCode(page);
+  await piece(page, { kind: 'Step', id: 's1', tool: 'pen', text: 'Writing src/export.rs', done_text: 'Wrote src/export.rs' },
+    { kind: 'Turn', n: 1, of: 60, secs: 0, of_secs: 1800, used: 3 },
+    { kind: 'CallDraft', id: 's1', name: 'write_file', text: 'pub fn csv' },
+    { kind: 'Shop', e: { type: 'out', who: 'model', text: 'ok\n' } },
+    { kind: 'Shop', e: { type: 'saved' } });
+  await page.waitForTimeout(100);
+  assert.deepEqual(await jobTrail(page).locator('.st .t').allInnerTexts(), ['Read your question', 'Writing src/export.rs'], 'only the steps');
+  assert.equal(await page.getAttribute('.card', 'data-state'), 'asking', 'the job goes on');
+  assert.equal(await page.locator('.answer').innerText(), '');
+  await piece(page, { kind: 'StepDone', id: 's1' }, { kind: 'Words', text: 'Done.' }, { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.locator('.answer').innerText(), 'Done.');
+});
+
+test('an empty steer field keeps the keys: a habitual Enter never answers a step nobody read', async () => {
+  const page = await open(CODING);
+  await startCode(page);
+  await page.waitForSelector('.turn .ctx:not([hidden])');
+  const done = [...Array(14)].flatMap((_, i) => [{ kind: 'Step', id: `r${i}`, tool: 'fcode', text: `Reading src/f${i}.rs`, done_text: `Read src/f${i}.rs` }, { kind: 'StepDone', id: `r${i}` }]);
+  await page.evaluate(() => { document.querySelector('.sheet').scrollTop = 0; });
+  await page.focus('#q');
+  await piece(page, ...done, { kind: 'Step', id: 's2', tool: 'term', text: 'Running cargo add csv', done_text: 'Ran cargo add csv' },
+    { kind: 'Approve', id: 's2', what: 'Installs a package', typed: 'cargo add csv', group: 'installs' });
+  const ask = jobTrail(page).locator('.approve');
+  await ask.waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'q', 'the empty field keeps the keys');
+  assert.equal(await page.locator('#asking').textContent(), 'Qwen3.6 asks: Installs a package. Do it or Not this is in the panel.');
+  // the tile is brought into view
+  const [top, bottom, sTop, sBottom] = await ask.evaluate(e => { const r = e.getBoundingClientRect(), s = document.querySelector('.sheet').getBoundingClientRect(); return [r.top, r.bottom, s.top, s.bottom]; });
+  assert.ok(top >= sTop - 1 && bottom <= sBottom + 1, `in view: ${top}..${bottom} in ${sTop}..${sBottom}`);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(600);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  assert.equal((await calls(page, 'approve')).length, 0);
+  assert.equal((await calls(page, 'workshop_steer')).length, 0, 'an empty Enter steers nothing either');
+  await piece(page, { kind: 'StepDone', id: 's2' });
+  assert.equal(await page.locator('#asking').textContent(), '', 'cleared when the step ends');
+});
+
+test('a click the guard refuses says Click again', async () => {
+  const page = await open(CODING);
+  await startCode(page);
+  await page.waitForSelector('.turn .ctx:not([hidden])');
+  await piece(page, { kind: 'Step', id: 's2', tool: 'term', text: 'Running cargo add csv', done_text: 'Ran cargo add csv' },
+    { kind: 'Approve', id: 's2', what: 'Installs a package', typed: 'cargo add csv', group: 'installs' });
+  const doIt = jobTrail(page).locator('.approve button', { hasText: 'Do it' });
+  await doIt.click();
+  assert.equal((await calls(page, 'approve')).length, 0, 'too soon');
+  assert.equal(await jobTrail(page).locator('.approve .again').innerText(), 'Click again');
+  await page.waitForTimeout(600);
+  await doIt.click();
+  assert.deepEqual((await calls(page, 'approve')).map(c => c[1]), [{ id: 's2', yes: true }]);
+});
+
+test('/code after a failed tool read says so and the next /code reads again; with attachments it says they stay', async () => {
+  let page = await open({ ...CODING, replies: { ...CODING.replies, tools_available: { error: 'not yet' } } });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'tools_available'));
+  await page.waitForTimeout(100);
+  const before = (await calls(page, 'tools_available')).length;
+  await page.fill('#q', '/code fix the totals');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => document.querySelector('.foot').innerText.includes('Could not check the tools. Try again.'));
+  assert.notEqual(await page.locator('.foot .state').innerText(), 'Getting ready');
+  assert.equal((await calls(page, 'ask')).length + (await calls(page, 'work')).length, 0, 'not to the talk model');
+  assert.ok((await calls(page, 'tools_available')).length > before, 'the /code read the tools again');
+  // the read works now: the next /code reads again and starts the job
+  await page.evaluate(t => { window.__replies = { tools_available: t }; }, CODING.replies.tools_available);
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__ch.work);
+  page = await open(CODING);
+  await page.waitForFunction(() => window.__events?.['tauri://drag-drop'] && !document.querySelector('#docs').hidden);
+  await drop(page, LEASE);
+  await page.waitForSelector('.tray-chip:not([hidden])');
+  await page.fill('#q', '/code fix the totals');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => /Attachments don't go to the workshop\./.test(document.querySelector('.foot').innerText));
+  assert.equal((await calls(page, 'work')).length, 0);
+  assert.ok(await page.locator('.tray-chip').isVisible(), 'they stay in the tray');
+  assert.equal(await page.inputValue('#q'), '/code fix the totals');
+});
+
+/* Browse Task 17: the "/" row, the Browse tray, Open in Browse */
+const BROWSE = { id: 'browse', works: true, who: 'qwen3.6-35b-a3b', why: null, fix: null };
+const VIEW = { address: 'linia.test/hours', login: 'Linia (Ana)', mode: 'everything', taken: false, paused: false, picture: PIC, running: true, browser: 'Fake/1', dialog: null, held: null };
+const BWORK = { ...READY, replies: { work: 'qwen3.6-35b-a3b', ...DOCS, tools_available: [...DOCS.tools_available, PC, BROWSE], browse_view: VIEW } };
+const bTray = page => page.locator('.tray .browse');
+const setView = (page, v) => page.evaluate(v => { window.__replies = { ...window.__replies, browse_view: v }; }, v);
+const TASK = 'Find the opening hours on linia.test';
+// presses `label` in `sel` the moment it is there, in the page (`push`: after a longer line above pushes the
+// card down): always inside the click guard's wait
+// the app's next view and a deliberate press of `label` in one step: no read can land between them
+const answerWith = (page, sel, label, view) => page.evaluate(([sel, label, view]) => {
+  window.__replies = { ...window.__replies, browse_view: view };
+  const b = [...document.querySelectorAll(`${sel} button`)].find(x => x.textContent === label);
+  b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+}, [sel, label, view]);
+const pressAtOnce = (page, sel, label, push = false) => page.evaluate(([sel, label, push]) => new Promise(done => {
+  const go = () => {
+    const b = [...document.querySelectorAll(`${sel} button`)].find(x => x.textContent === label);
+    if (!b) return requestAnimationFrame(go);
+    if (push) {
+      const w = document.querySelector('.tray .browse .why');
+      w.textContent += ' And a second line that pushes the card down a little.';
+      w.style.width = '120px';
+    }
+    b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    done();
+  };
+  go();
+}), [sel, label, push]);
+async function startBrowse(page, task = TASK) {
+  await page.waitForSelector('.foot .state:text-matches("^(Ready|Done)$")');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'tools_available'));
+  await page.evaluate(() => { window.__ch.work = null; });
+  await page.fill('#q', `/browse ${task}`);
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__ch.work);
+}
+
+test('browse_row_only_when_it_works_and_says_why', async () => {
+  const page = await open(BWORK);
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'tools_available'));
+  await page.waitForSelector('#pc:not([hidden])');
+  await page.fill('#q', '/');
+  assert.deepEqual(await menuRows(page), ['Document', 'Recording to write out', 'Draw', 'Use this computer', 'Browse', 'Talk out loud']);
+  const row = page.locator('#tools .mi', { hasText: 'Browse' });
+  assert.equal(await row.locator('.n span').innerText(), 'Qwen3.6');
+  assert.equal(await row.locator('kbd').innerText(), '/browse');
+  assert.equal(await row.locator('.tile svg.ic path').count() > 0, true, 'the compass');
+  await page.fill('#q', '/bro');
+  assert.deepEqual(await menuRows(page), ['Browse']);
+  // not offered: no row at all
+  const again = async t => {
+    await page.evaluate(t => { window.__replies = { tools_available: t }; }, t);
+    await page.fill('#q', '');
+    const n = (await calls(page, 'tools_available')).length;
+    await page.click('#fresh');
+    await page.waitForFunction(n => window.__calls.filter(c => c[0] === 'tools_available').length > n, n);
+    await page.fill('#q', '/');
+  };
+  await again([...DOCS.tools_available, PC]);
+  assert.ok(!(await menuRows(page)).includes('Browse'));
+  // off: the row says why; a model that sees is the existing Add a model
+  await again([...DOCS.tools_available, PC, { ...BROWSE, works: false, who: null, why: 'Needs a model that sees and uses tools', fix: 'add_model' }]);
+  assert.equal(await row.locator('.n span').innerText(), 'Needs a model that sees and uses tools');
+  assert.equal(await row.locator('.mend').innerText(), 'Add a model');
+  await row.click();
+  assert.deepEqual((await calls(page, 'open_sheets')).map(c => c[1]), [{ view: 'models/add' }]);
+  // no browser: says so, and offers to get one
+  await again([...DOCS.tools_available, PC, { ...BROWSE, works: false, who: null, why: 'Needs a browser', fix: 'get_browser' }]);
+  assert.equal(await row.locator('.n span').innerText(), 'Needs a browser');
+  assert.equal(await row.locator('.mend').innerText(), 'Get a browser');
+  assert.equal(await row.getAttribute('aria-disabled'), null);
+  await page.screenshot({ path: `${SHOTS}/dropdown-browse-off.png` });
+});
+
+test('slash_browse_runs_the_browse_job_with_the_task', async () => {
+  const page = await open(BWORK);
+  await startBrowse(page);
+  const [[, args]] = await calls(page, 'work');
+  assert.equal(args.kind, 'browse');
+  assert.deepEqual(args.messages, [['user', TASK]]);
+  assert.equal(await page.locator('.me').innerText(), TASK, 'the task, without /browse');
+  await bTray(page).waitFor();
+  assert.equal(await page.locator('.tray .th .name').innerText(), 'Browse');
+  await piece(page, { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  // picking the row opens the tray; the task and Enter go to Browse
+  await page.click('#fresh');
+  await page.fill('#q', '/browse');
+  await page.press('#q', 'Enter');
+  await bTray(page).waitFor();
+  assert.equal(await page.inputValue('#q'), '');
+  assert.equal(await page.locator('.foot .ready .line').innerText(), 'Qwen3.6 browses on the private desk');
+  await page.evaluate(() => { window.__ch.work = null; });
+  await page.fill('#q', 'Book a table at linia.test');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__ch.work);
+  assert.deepEqual((await calls(page, 'work')).map(c => [c[1].kind, c[1].messages.at(-1)]), [['browse', ['user', TASK]], ['browse', ['user', 'Book a table at linia.test']]]);
+  // with no task, /browse says what to write
+  await piece(page, { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  await page.fill('#q', '/browse   ');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => /Write the task after \/browse/.test(document.querySelector('.foot').innerText));
+});
+
+test('browse_tray_shows_address_login_switch_takeover_stop', async () => {
+  const page = await open(BWORK);
+  await startBrowse(page);
+  const tray = bTray(page);
+  await page.waitForFunction(() => document.querySelector('.tray .browse .address')?.textContent === 'linia.test/hours');
+  assert.equal(await tray.locator('.login').innerText(), 'Linia (Ana)');
+  assert.equal(await tray.locator('img.seen').getAttribute('src'), PIC);
+  // a thumbnail that fits the tray
+  const shot = await tray.locator('img.seen').boundingBox(), box = await tray.boundingBox();
+  assert.equal(Math.round(shot.height), 96);
+  assert.ok(shot.x + shot.width <= box.x + box.width);
+  // Stop is the filled square, as on the red stop button
+  assert.equal(await tray.locator('button.stop svg').getAttribute('class'), 'ic act-stop');
+  assert.deepEqual(await tray.locator('.mode button').allInnerTexts(), ['Ask for everything', 'Ask for risky']);
+  assert.equal(await tray.locator('.mode button[aria-pressed="true"]').innerText(), 'Ask for everything');
+  assert.equal(await tray.locator('button.take').innerText(), 'Take over');
+  assert.equal(await tray.locator('button.stop').innerText(), 'Stop');
+  await page.screenshot({ path: `${SHOTS}/dropdown-browse-tray.png` });
+  // refreshed after each step, failure and card
+  const n = (await calls(page, 'browse_view')).length;
+  await setView(page, { ...VIEW, login: null, address: 'linia.test/book' });
+  await piece(page, { kind: 'Step', id: 's1', tool: 'compass', text: 'Opening linia.test', done_text: 'Opened linia.test' }, { kind: 'StepDone', id: 's1' });
+  await page.waitForFunction(() => document.querySelector('.tray .browse .address').textContent === 'linia.test/book');
+  assert.equal(await tray.locator('.login').innerText(), 'Signed out');
+  await piece(page, { kind: 'StepFailed', id: 's2', text: 'No such ref.' });
+  await piece(page, { kind: 'Approve', id: 's3', what: 'Click Book on linia.test' });
+  await page.waitForFunction(n => window.__calls.filter(c => c[0] === 'browse_view').length >= n + 3, n);
+  // Stop stops the job; with nothing running there is no Stop
+  await setView(page, { ...VIEW, running: false });
+  await tray.locator('button.stop').click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'stop'));
+  await page.waitForSelector('.card[data-state="answered"]');
+  await page.waitForFunction(() => document.querySelector('.tray .browse button.stop')?.hidden);
+  // no browser open: nothing to take over
+  await setView(page, { ...VIEW, running: false, browser: null, address: null, login: null, picture: null });
+  await page.fill('#q', '/browse');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => document.querySelector('.tray .browse button.take')?.hidden);
+  assert.ok(await tray.locator('img.seen').isHidden());
+});
+
+test('tray_text_is_text_only', async () => {
+  const BAD = '<img src=x onerror="window.__pwned=1">';
+  const page = await open({ ...BWORK, replies: { ...BWORK.replies, browse_view: { ...VIEW, address: `linia.test/${BAD}`, login: BAD, picture: 'https://linia.test/x.png' } } });
+  await startBrowse(page);
+  const tray = bTray(page);
+  await page.waitForFunction(() => document.querySelector('.tray .browse .login')?.textContent.includes('<img'));
+  assert.equal(await tray.locator('.address').textContent(), `linia.test/${BAD}`);
+  assert.equal(await tray.locator('.login').textContent(), BAD);
+  assert.equal(await tray.locator('.address img, .login img').count(), 0);
+  assert.ok(await tray.locator('img.seen').isHidden(), 'only a picture data URL is shown');
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
+});
+
+test('take_over_flips_to_give_back', async () => {
+  const page = await open(BWORK);
+  await startBrowse(page);
+  const take = bTray(page).locator('button.take');
+  await page.waitForFunction(() => document.querySelector('.tray .browse button.take')?.textContent === 'Take over');
+  await setView(page, { ...VIEW, taken: true });
+  await take.click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'browse_take_over'));
+  await page.waitForFunction(() => document.querySelector('.tray .browse button.take').textContent === 'Give back');
+  assert.equal(await bTray(page).locator('.why').innerText(), 'You have the browser. Give it back when you are done.');
+  await setView(page, VIEW);
+  await take.click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'browse_give_back'));
+  await page.waitForFunction(() => document.querySelector('.tray .browse button.take').textContent === 'Take over');
+  // a wall: the job paused itself; the tray opens with Take over in focus, and the page stays guarded until it is pressed
+  await page.click('.tray .x');
+  await setView(page, { ...VIEW, taken: true, paused: true });
+  await piece(page, { kind: 'Step', id: 's4', tool: 'compass', text: 'Opening linia.test', done_text: 'Opened linia.test' }, { kind: 'StepDone', id: 's4' });
+  await page.waitForFunction(() => document.activeElement?.matches('.tray .browse button.take'));
+  assert.equal(await take.innerText(), 'Take over');
+  const why = bTray(page).locator('.why');
+  assert.equal(await why.innerText(), 'The page needs you. Take over to do it.');
+  assert.equal(await why.evaluate(e => getComputedStyle(e).color), 'rgb(224, 72, 61)', 'red: it needs the person');
+  await page.screenshot({ path: `${SHOTS}/dropdown-browse-wall.png` });
+  const before = (await calls(page, 'browse_take_over')).length;
+  await setView(page, { ...VIEW, taken: true });
+  await take.click();
+  await page.waitForFunction(n => window.__calls.filter(c => c[0] === 'browse_take_over').length > n, before);
+  assert.equal((await calls(page, 'browse_give_back')).length, 1, 'a pause is never given back for the person');
+});
+
+test('a_dialog_is_shown_as_text_and_answered_by_the_person', async () => {
+  const page = await open(BWORK);
+  await startBrowse(page);
+  const box = bTray(page).locator('.dialog');
+  await setView(page, { ...VIEW, taken: true, paused: true, dialog: { kind: 'confirm', message: 'Leave <b>this</b> page?' } });
+  await piece(page, { kind: 'StepDone', id: 's1' });
+  await box.waitFor();
+  assert.equal(await box.locator('.message').textContent(), 'Leave <b>this</b> page?');
+  assert.equal(await box.locator('.message b').count(), 0);
+  assert.deepEqual(await box.locator('button').allInnerTexts(), ['OK', 'Cancel']);
+  await page.screenshot({ path: `${SHOTS}/dropdown-browse-dialog.png` });
+  await page.waitForTimeout(1000);
+  await answerWith(page, '.tray .browse .dialog', 'Cancel', VIEW);
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'browse_dialog'));
+  await box.waitFor({ state: 'hidden' });
+  // an alert has OK only; a click as it comes up is not an answer
+  const early = pressAtOnce(page, '.tray .browse .dialog', 'OK');
+  await setView(page, { ...VIEW, dialog: { kind: 'alert', message: 'Saved.' } });
+  await piece(page, { kind: 'StepDone', id: 's2' });
+  await box.waitFor();
+  await early;
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'browse_dialog')).length, 1, 'only the Cancel before it');
+  assert.equal(await box.locator('.again').innerText(), 'Click again');
+  assert.deepEqual(await box.locator('button').allInnerTexts(), ['OK']);
+  await page.waitForTimeout(1000);
+  await box.locator('button').click();
+  await setView(page, { ...VIEW, dialog: { kind: 'prompt', message: 'Your name?' } });
+  await piece(page, { kind: 'StepDone', id: 's3' });
+  await box.locator('input').waitFor();
+  await box.locator('input').fill('Ana');
+  // the person scrolls to OK first: a press as the tray scrolls it under the pointer would not count
+  await box.locator('button', { hasText: 'OK' }).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(1000);
+  await box.locator('button', { hasText: 'OK' }).click();
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'browse_dialog').length === 3);
+  assert.deepEqual((await calls(page, 'browse_dialog')).map(c => c[1]), [{ accept: false, text: null }, { accept: true, text: null }, { accept: true, text: 'Ana' }]);
+});
+
+test('a_held_request_is_answered_in_the_tray', async () => {
+  const page = await open(BWORK);
+  await startBrowse(page);
+  const held = { kind: 'Approve', id: 'held-3', what: 'Send the form on <b>linia.test</b>', typed: null, note: 'It sends what you typed.', picture: null, rule: null, group: 'always', tool: null, yes: 'Send it' };
+  await setView(page, { ...VIEW, taken: true, held });
+  await piece(page, { kind: 'StepDone', id: 's1' });
+  const card = bTray(page).locator('.approve');
+  await card.waitFor();
+  assert.equal(await card.locator('.what').textContent(), 'Send the form on <b>linia.test</b>');
+  assert.ok(await card.evaluate(e => e.classList.contains('always')), 'an always card is red');
+  assert.deepEqual(await card.locator('button').allInnerTexts(), ['Send it', 'Not this']);
+  await page.screenshot({ path: `${SHOTS}/dropdown-browse-held.png` });
+  // it comes in below Give back and Stop, which stay where they were
+  assert.ok(await page.evaluate(() => {
+    const acts = document.querySelector('.tray .browse .acts'), card = document.querySelector('.tray .browse .approve');
+    return !!(acts.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }));
+  // a click just as it moved is not an answer
+  await page.waitForTimeout(1000);
+  await pressAtOnce(page, '.tray .browse .approve', 'Send it', true);
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'browse_held')).length, 0, 'it moved');
+  assert.equal(await card.locator('.again').innerText(), 'Click again');
+  // the next read puts the line back within a second, moving the card again: then a deliberate click
+  await page.waitForTimeout(1800);
+  await answerWith(page, '.tray .browse .approve', 'Send it', { ...VIEW, taken: true });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'browse_held'));
+  await card.waitFor({ state: 'detached' });
+  // nor is a click as it comes up
+  const early = pressAtOnce(page, '.tray .browse .approve', 'Let it go');
+  await setView(page, { ...VIEW, taken: true, held: { ...held, id: 'held-4', group: null, yes: null } });
+  await piece(page, { kind: 'StepDone', id: 's2' });
+  await card.waitFor();
+  await early;
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'browse_held')).length, 1, 'only the Send it before it');
+  assert.deepEqual(await card.locator('button').allInnerTexts(), ['Let it go', 'Not this']);
+  await page.waitForTimeout(1000);
+  await answerWith(page, '.tray .browse .approve', 'Not this', { ...VIEW, taken: true });
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'browse_held').length === 2);
+  assert.deepEqual((await calls(page, 'browse_held')).map(c => c[1]), [{ id: 'held-3', go: true }, { id: 'held-4', go: false }]);
+});
+
+test('switch_change_calls_browse_mode', async () => {
+  const page = await open(BWORK);
+  await startBrowse(page);
+  const risky = bTray(page).locator('.mode button', { hasText: 'Ask for risky' });
+  await risky.waitFor();
+  await setView(page, { ...VIEW, mode: 'risky' });
+  await risky.click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'browse_mode'));
+  assert.deepEqual((await calls(page, 'browse_mode')).map(c => c[1]), [{ mode: 'risky' }]);
+  await page.waitForFunction(() => document.querySelector('.tray .browse .mode button[aria-pressed="true"]')?.textContent === 'Ask for risky');
+  // pressing the one already on asks nothing
+  await risky.click();
+  await page.waitForTimeout(150);
+  assert.equal((await calls(page, 'browse_mode')).length, 1);
+});
+
+test('trail_tiles_carry_the_compass', async () => {
+  const page = await open(BWORK);
+  await startBrowse(page);
+  await piece(page, { kind: 'Step', id: 's1', tool: 'compass', text: 'Opening linia.test', done_text: 'Opened linia.test' });
+  const tile = jobTrail(page).locator('.st[data-kind="compass"] .tile');
+  await tile.waitFor();
+  assert.equal(await tile.getAttribute('data-i'), 'compass');
+  assert.ok(await tile.locator('svg.ic circle').count() > 0, 'the compass drawn');
+  await piece(page, { kind: 'StepDone', id: 's1' }, ...words('Open 9 to 5.'), { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.match(await page.locator('.turn:not(.was) button.done').innerText(), /did 1 thing in the browser/);
+});
+
+test('the_tray_reads_again_while_it_waits_on_the_person', async () => {
+  const page = await open(BWORK);
+  await startBrowse(page);
+  const n = () => calls(page, 'browse_view').then(c => c.length);
+  // the tray open: read about every second, with no job pieces
+  await bTray(page).waitFor();
+  let before = await n();
+  await page.waitForTimeout(2500);
+  assert.ok(await n() >= before + 2, 'read while the tray is open');
+  // closed, while the job runs and the crew drives: the job's pieces are enough
+  await page.click('.tray .x');
+  await page.waitForTimeout(1200);
+  before = await n();
+  await page.waitForTimeout(2000);
+  assert.equal(await n(), before, 'nothing read');
+  // the job ends with the browser open: a request it holds then shows, the tray coming up for it
+  await setView(page, { ...VIEW, running: false });
+  await piece(page, ...words('Open 9 to 5.'), { kind: 'Done' });
+  await page.waitForSelector('.card[data-state="answered"]');
+  await page.waitForTimeout(300);
+  await setView(page, { ...VIEW, running: false, held: { kind: 'Approve', id: 'held-9', what: 'Open a popup from linia.test', typed: null, note: null, picture: null, rule: null, group: null, tool: null, yes: null } });
+  await bTray(page).locator('.approve').waitFor({ timeout: 3000 });
+  // the browser closed and the tray closed: no more reading
+  await setView(page, { ...VIEW, running: false, browser: null, address: null, login: null, picture: null });
+  await page.waitForFunction(() => document.querySelector('.tray .browse .approve') === null);
+  await page.click('.tray .x');
+  await page.waitForTimeout(1200);
+  before = await n();
+  await page.waitForTimeout(2000);
+  assert.equal(await n(), before, 'nothing read once it is all closed');
+});
+
+/* Browse Task 18: the login picker, Add a login, signing in */
+const LOGINS = [
+  { id: 'l1', name: 'Linia (Ana)', home: 'linia.test', domains: ['auth.linia.test', 'linia.test'], last_used: 1797000000, crew: true, outside: false, broken: null },
+  { id: 'l2', name: 'Other (Ion)', home: 'other.test', domains: ['other.test'], last_used: null, crew: true, outside: true, broken: null },
+  { id: 'l3', name: 'Bank (Ana)', home: 'bank.test', domains: [], last_used: null, crew: false, outside: false, broken: null },
+];
+const NO_KEYRING = 'Saved logins need a desktop keyring, such as GNOME Keyring. Browse still works signed out.';
+const SIGN_IN = 'Sign in to linia.test in the desk window. Wilco does not see what you type. Press Save this login when you are in.';
+const IDLE = { ...VIEW, running: false, browser: null, address: null, login: null, picture: null, pick: null, signing: null };
+const LWORK = { ...BWORK, replies: { ...BWORK.replies, browse_view: IDLE, logins: LOGINS } };
+async function openBrowseTray(page) {
+  await page.waitForSelector('.foot .state:text-matches("^(Ready|Done)$")');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'tools_available'));
+  await page.fill('#q', '/browse');
+  await page.press('#q', 'Enter');
+  await bTray(page).waitFor();
+}
+
+test('login_picker_and_add_a_login', async () => {
+  const page = await open(LWORK);
+  await openBrowseTray(page);
+  const tray = bTray(page), pick = tray.locator('select.pick');
+  await pick.waitFor();
+  // the logins the crew may use, and Signed out first
+  assert.deepEqual(await pick.locator('option').allInnerTexts(), ['Signed out', 'Linia (Ana)', 'Other (Ion)']);
+  assert.equal(await pick.inputValue(), '');
+  assert.equal(await pick.getAttribute('aria-label'), 'Login for the next job');
+  await page.screenshot({ path: `${SHOTS}/dropdown-browse-logins.png` });
+  await pick.selectOption('l1');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'browse_pick_login' && c[1].id === 'l1'));
+  await pick.selectOption('');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'browse_pick_login' && c[1].id === null));
+  // the view names the pick: the browser's login, or the person's choice for the next job
+  await setView(page, { ...IDLE, pick: 'l2' });
+  await page.waitForFunction(() => document.querySelector('.tray .browse select.pick').value === 'l2');
+  // Add a login: the site and a name, then the desk opens it
+  const add = tray.locator('button.add-login');
+  assert.equal(await add.innerText(), 'Add a login');
+  await add.click();
+  const form = tray.locator('form.add');
+  assert.equal(await form.locator('input.site').getAttribute('aria-label'), 'Site');
+  assert.equal(await form.locator('input.name').getAttribute('aria-label'), 'Name');
+  assert.ok(await add.isHidden(), 'the form stands in for its button');
+  // both are needed
+  await form.locator('button[type="submit"]').click();
+  await page.waitForFunction(() => document.querySelector('.tray .browse .said')?.textContent === 'Write the site and a name for the login.');
+  assert.equal((await calls(page, 'login_add')).length, 0);
+  await form.locator('input.site').fill('linia.test');
+  await form.locator('input.name').fill('Linia (Ana)');
+  await setView(page, { ...IDLE, signing: 'linia.test' });
+  await form.locator('button[type="submit"]').click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'login_add'));
+  assert.deepEqual((await calls(page, 'login_add'))[0][1], { site: 'linia.test', name: 'Linia (Ana)', again: null });
+  await tray.locator('.signing').waitFor();
+  assert.ok(await form.isHidden());
+  // Cancel on the form puts the button back
+  await setView(page, IDLE);
+  await page.waitForFunction(() => document.querySelector('.tray .browse .signing').hidden);
+  await add.click();
+  await form.locator('button.cancel').click();
+  assert.ok(await form.isHidden());
+  assert.ok(await add.isVisible());
+  // a job running: no picker, no Add a login
+  await setView(page, { ...VIEW, pick: 'l1', signing: null });
+  await page.waitForFunction(() => document.querySelector('.tray .browse .logins').hidden);
+});
+
+test('signing_in_tray_words_and_buttons', async () => {
+  const page = await open({ ...LWORK, replies: { ...LWORK.replies, browse_view: { ...IDLE, signing: 'linia.test' }, login_save: 'Saving cookies for linia.test, auth.linia.test' } });
+  await openBrowseTray(page);
+  const tray = bTray(page), signing = tray.locator('.signing');
+  await signing.waitFor();
+  assert.equal(await signing.locator('.say').innerText(), SIGN_IN);
+  assert.deepEqual(await signing.locator('button').allInnerTexts(), ['Save this login', 'Cancel']);
+  // while the person signs in there is nothing else to pick
+  assert.ok(await tray.locator('.logins').isHidden());
+  await page.screenshot({ path: `${SHOTS}/dropdown-browse-signing.png` });
+  await setView(page, IDLE);
+  await signing.locator('button', { hasText: 'Save this login' }).click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'login_save'));
+  await page.waitForFunction(() => document.querySelector('.tray .browse .said')?.textContent === 'Saving cookies for linia.test, auth.linia.test');
+  // the list is read again for the new login
+  const before = (await calls(page, 'logins')).length;
+  assert.ok(before >= 2, 'read again after Save');
+  // Cancel keeps nothing; a refusal says why
+  await setView(page, { ...IDLE, signing: 'linia.test' });
+  await page.evaluate(() => { window.__replies = { ...window.__replies, login_save: { error: 'The keyring stayed locked. Unlock it and try again.' } }; });
+  await signing.locator('button', { hasText: 'Save this login' }).waitFor();
+  await signing.locator('button', { hasText: 'Save this login' }).click();
+  await page.waitForFunction(() => document.querySelector('.tray .browse .said')?.textContent === 'The keyring stayed locked. Unlock it and try again.');
+  await signing.locator('button', { hasText: 'Cancel' }).click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'login_cancel'));
+});
+
+test('login_names_are_text_only', async () => {
+  const BAD = '<img src=x onerror="window.__pwned=1">';
+  const page = await open({ ...LWORK, replies: { ...LWORK.replies, logins: [{ ...LOGINS[0], name: BAD }], browse_view: { ...IDLE, signing: `${BAD}.test` } } });
+  await openBrowseTray(page);
+  const tray = bTray(page);
+  await tray.locator('.signing').waitFor();
+  assert.equal(await tray.locator('.signing .say').textContent(), `Sign in to ${BAD}.test in the desk window. Wilco does not see what you type. Press Save this login when you are in.`);
+  await setView(page, IDLE);
+  await page.waitForFunction(() => document.querySelector('.tray .browse select.pick option:last-child')?.textContent.includes('<img'));
+  assert.equal(await tray.locator('select.pick option').nth(1).textContent(), BAD);
+  assert.equal(await tray.locator('img:not(.seen)').count(), 0);
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
+});
+
+test('the_tray_without_a_keyring_says_why_and_offers_no_login', async () => {
+  const page = await open({ ...LWORK, replies: { ...LWORK.replies, logins: { error: NO_KEYRING } } });
+  await openBrowseTray(page);
+  const tray = bTray(page);
+  await page.waitForFunction(t => document.querySelector('.tray .browse .logins .nokey')?.textContent === t, NO_KEYRING);
+  assert.ok(await tray.locator('select.pick').isHidden());
+  assert.ok(await tray.locator('button.add-login').isHidden());
+});
+
+// Task 19: a saved PDF offers Read it under its step, which reads it into Documents
+test('a_saved_pdf_offers_read_it_into_documents', async () => {
+  const PDF = '/home/linia/Downloads/Wilco/2026-12-19 Get the invoice/invoice-2026-11.pdf';
+  const page = await open({ ...BWORK, replies: { ...BWORK.replies, read_document: { [PDF]: doc(PDF, 2, true) } } });
+  await startBrowse(page, 'Get the November invoice from linia.test');
+  await piece(page,
+    { kind: 'Step', id: 's1', tool: 'compass', text: 'Clicking "Invoice"', done_text: 'Clicked "Invoice"' },
+    { kind: 'Approve', id: 's1.1', what: 'Save invoice-2026-11.pdf (230 KB) from linia.test?', rule: 'Asked because downloads always ask.', group: 'always', yes: 'Save it' });
+  await page.waitForSelector('.trail .approve.always');
+  // the trail in view, not the tray
+  await page.locator('.tray .th button').click();
+  await page.locator('.trail .approve.always').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${SHOTS}/dropdown-browse-download-card.png` });
+  await piece(page, { kind: 'Answered', id: 's1.1' }, { kind: 'StepDone', id: 's1' }, { kind: 'ReadIt', id: 's1', path: PDF },
+    { kind: 'Words', text: 'Saved invoice-2026-11.pdf in Downloads/Wilco.' }, { kind: 'Done' });
+  const read = page.locator('.trail .fix button', { hasText: 'Read it' });
+  await read.waitFor();
+  // the path stays out of sight: only the button
+  assert.ok(!(await page.locator('.trail').innerText()).includes('/home/linia'));
+  await read.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${SHOTS}/dropdown-browse-read-it.png` });
+  await read.click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'read_document'));
+  assert.equal((await calls(page, 'read_document'))[0][1].path, PDF);
+  await page.waitForFunction(() => [...document.querySelectorAll('.docs .doc b')].some(b => b.textContent === 'invoice-2026-11.pdf'));
+  // one tap: the button goes
+  await page.waitForFunction(() => ![...document.querySelectorAll('.trail .fix button')].some(b => b.textContent.includes('Read it')));
+});
+
+/* outside agents drive the crew's browser: their steps and cards come as the app's 'outside' event */
+const outside = (page, ...pieces) => page.evaluate(ps => ps.forEach(p => window.__events.outside({ payload: p })), pieces);
+const outsideTrail = page => page.locator('.turn.outside:last-child .trail');
+
+test('outside_steps_and_cards_show_in_the_panel', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__events?.outside);
+  await outside(page, { kind: 'Begin', caller: 'Claude <b>Code</b>' },
+    { kind: 'Step', id: 'outside1', tool: 'compass', text: 'Clicking @3', done_text: 'Clicked @3' },
+    { kind: 'Approve', id: 'outside1', what: 'Claude <b>Code</b> wants to click "Pay" on linia.test', rule: 'Asked because Ask for everything is on.', group: 'everything', tool: 'click' });
+  // a turn of its own beside the panel's view, which is left as it was
+  assert.equal(await page.locator('.turn.outside > .q').innerText(), 'Claude <b>Code</b> uses Browse');
+  assert.equal(await page.getAttribute('.card', 'data-state'), 'rest');
+  assert.equal(await page.locator('.turn.was:not(.outside)').count(), 0, 'nothing archived');
+  assert.ok(await page.locator('.turn.outside').isVisible());
+  const ask = outsideTrail(page).locator('.st .approve');
+  await ask.waitFor();
+  assert.equal(await ask.locator('.what').innerText(), 'Claude <b>Code</b> wants to click "Pay" on linia.test');
+  assert.equal(await ask.locator('b').count(), 0, 'words as text');
+  assert.equal(await page.locator('#asking').textContent(), 'Claude <b>Code</b> asks: Claude <b>Code</b> wants to click "Pay" on linia.test. Do it or Not this is in the panel.');
+  // why chat waits, and how to end it
+  assert.match(await page.locator('.foot').innerText(), /Claude <b>Code<\/b> is using Browse\. Stop ends it\./);
+  assert.ok(await page.locator('#stop').isVisible());
+  assert.ok(!(await page.locator('#send').isVisible()));
+  await page.screenshot({ path: `${SHOTS}/dropdown-outside-card.png` });
+  await page.waitForTimeout(600);
+  await ask.locator('button', { hasText: 'Do it' }).click();
+  assert.deepEqual((await calls(page, 'approve')).map(c => c[1]), [{ id: 'outside1', yes: true }]);
+  await outside(page, { kind: 'Answered', id: 'outside1' }, { kind: 'StepDone', id: 'outside1', note: null },
+    { kind: 'Step', id: 'outside2', tool: 'compass', text: 'Reading the page', done_text: 'Read the page' },
+    { kind: 'StepFailed', id: 'outside2', text: 'The crew\'s browser is not open.', fix: null },
+    { kind: 'End', text: 'Closed.' });
+  await page.waitForFunction(() => /Closed\./.test(document.querySelector('.foot').innerText));
+  assert.ok(!(await page.locator('#stop').isVisible()), 'nothing to stop');
+  // the next session draws a turn of its own; the last one stays
+  await outside(page, { kind: 'Begin', caller: 'An app' });
+  assert.equal(await page.locator('.turn.outside').count(), 2);
+  assert.equal(await page.locator('.turn.outside:last-child > .q').innerText(), 'An app uses Browse');
+});
+
+test('hiding_the_panel_says_no', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__events?.outside);
+  await outside(page, { kind: 'Begin', caller: 'Claude Code' },
+    { kind: 'Step', id: 'outside1', tool: 'compass', text: 'Opening linia.test', done_text: 'Opened linia.test' },
+    { kind: 'Approve', id: 'outside1', what: 'Claude Code wants to open linia.test', group: 'always', yes: 'Go there', tool: 'go' });
+  await outsideTrail(page).locator('.st .approve').waitFor();
+  // Esc puts the panel away; the app says no to the card that waits, never yes
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'hide_panel'));
+  assert.equal((await calls(page, 'approve')).filter(c => c[1].yes).length, 0);
+  // Stop ends the outside session too
+  await outside(page, { kind: 'Step', id: 'outside2', tool: 'compass', text: 'Clicking @1', done_text: 'Clicked @1' });
+  await page.click('#stop');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'stop'));
+});
+
+test('an_outside_session_keeps_the_browse_tray_fresh', async () => {
+  const page = await open(BWORK);
+  await page.waitForFunction(() => window.__events?.outside);
+  const views = async () => (await calls(page, 'browse_view')).length;
+  const after = async (n, ...ps) => {
+    await outside(page, ...ps);
+    await page.waitForFunction(n => window.__calls.filter(c => c[0] === 'browse_view').length > n, n);
+  };
+  // the session opens, steps, asks and ends: the tray shows the browser as each leaves it
+  await after(await views(), { kind: 'Begin', caller: 'Claude Code' });
+  await after(await views(), { kind: 'Step', id: 'outside1', tool: 'compass', text: 'Opening linia.test', done_text: 'Opened linia.test' },
+    { kind: 'StepDone', id: 'outside1', note: null });
+  await after(await views(), { kind: 'Approve', id: 'outside2', what: 'Claude Code wants to open linia.test', group: 'always', yes: 'Go there', tool: 'go' });
+  await after(await views(), { kind: 'End', text: 'Claude Code is done with Browse.' });
+});
+
+/* Browse Task 20: no browser installed, the row's fix opens the consent screen; nothing downloads before Download it */
+const NOBROWSER = { ...BROWSE, works: false, who: null, why: 'Needs a browser', fix: 'get_browser' };
+const TO_GET = { version: '159.0.8154.112', folder: '~/.local/share/wilco/browser/' };
+const BGET = { ...READY, replies: { work: 'qwen3.6-35b-a3b', ...DOCS, tools_available: [...DOCS.tools_available, PC, NOBROWSER], browse_view: VIEW, browser_to_get: TO_GET } };
+const getTray = page => page.locator('.tray .get-browser');
+async function consent(page) {
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'tools_available'));
+  await page.fill('#q', '/');
+  await page.locator('#tools .mi', { hasText: 'Browse' }).click();
+  await getTray(page).locator('.say').waitFor();
+}
+
+test('consent_screen_words_and_buttons', async () => {
+  const page = await open(BGET);
+  await consent(page);
+  assert.equal(await page.locator('.tray .th .name').innerText(), 'Get a browser for the crew');
+  assert.equal(await getTray(page).locator('.say').innerText(),
+    'Wilco downloads Chrome for Testing 159.0.8154.112 from Google (about 210 MB) into ~/.local/share/wilco/browser/. It is used only by the crew, on the private desk, and is checked against a fingerprint kept in Wilco. Installing chromium with your package manager keeps it patched for you instead.');
+  assert.deepEqual(await getTray(page).locator('button:visible').allInnerTexts(), ['Download it', 'Not now']);
+  await page.screenshot({ path: `${SHOTS}/dropdown-get-browser.png` });
+  // the words come only from the app; nothing is fetched before the person says so
+  assert.equal((await calls(page, 'get_browser')).length, 0);
+  await getTray(page).locator('button', { hasText: 'Not now' }).click();
+  assert.ok(await page.locator('.tray').isHidden());
+  assert.equal((await calls(page, 'get_browser')).length, 0);
+  // the version as the app says it
+  await page.evaluate(() => { window.__replies = { browser_to_get: { version: '160.0.1.2', folder: '/data/wilco/browser/' } }; });
+  await consent(page);
+  assert.match(await getTray(page).locator('.say').innerText(), /^Wilco downloads Chrome for Testing 160\.0\.1\.2 from Google \(about 210 MB\) into \/data\/wilco\/browser\/\. /);
+});
+
+test('download_progress_and_stop', async () => {
+  const page = await open(BGET);
+  await consent(page);
+  await page.evaluate(() => { window.__hold = 'get_browser'; });
+  await getTray(page).locator('button', { hasText: 'Download it' }).click();
+  await page.waitForFunction(() => window.__ch.get_browser);
+  assert.deepEqual(await getTray(page).locator('button:visible').allInnerTexts(), ['Stop']);
+  await page.evaluate(() => window.__ch.get_browser.onmessage({ kind: 'Progress', done: 52 << 20, total: 210 << 20 }));
+  await page.waitForFunction(() => document.querySelector('.tray .get-browser .progress')?.textContent === 'Downloaded 52 of 210 MB');
+  await page.evaluate(() => window.__ch.get_browser.onmessage({ kind: 'Progress', done: 60 << 20, total: null }));
+  await page.waitForFunction(() => document.querySelector('.tray .get-browser .progress')?.textContent === 'Downloaded 60 MB');
+  await page.screenshot({ path: `${SHOTS}/dropdown-get-browser-progress.png` });
+  await getTray(page).locator('button', { hasText: 'Stop' }).click();
+  assert.equal((await calls(page, 'stop_get_browser')).length, 1);
+  // the download ends with its own words; the person can say yes again
+  await page.evaluate(() => { window.__replies = { ...window.__replies, get_browser: { error: 'Stopped.' } }; window.__release(); });
+  await page.waitForFunction(() => document.querySelector('.tray .get-browser .progress')?.textContent === 'Stopped.');
+  assert.deepEqual(await getTray(page).locator('button:visible').allInnerTexts(), ['Download it', 'Not now']);
+});
+
+test('row_works_after_the_download', async () => {
+  const page = await open(BGET);
+  await consent(page);
+  const n = (await calls(page, 'tools_available')).length;
+  await page.evaluate(b => { window.__replies = { ...window.__replies, get_browser: 'The crew has a browser.', tools_available: [...b] }; },
+    [...BWORK.replies.tools_available]);
+  await getTray(page).locator('button', { hasText: 'Download it' }).click();
+  await page.waitForFunction(() => document.querySelector('.tray .get-browser .progress')?.textContent === 'The crew has a browser.');
+  assert.deepEqual(await getTray(page).locator('button:visible').allInnerTexts(), []);
+  await page.waitForFunction(n => window.__calls.filter(c => c[0] === 'tools_available').length > n, n);
+  await page.screenshot({ path: `${SHOTS}/dropdown-get-browser-done.png` });
+  await page.fill('#q', '/bro');
+  const row = page.locator('#tools .mi', { hasText: 'Browse' });
+  assert.equal(await row.locator('.n span').innerText(), 'Qwen3.6');
+  assert.equal(await row.locator('kbd').innerText(), '/browse');
 });

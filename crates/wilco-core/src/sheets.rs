@@ -12,6 +12,7 @@ pub enum Kind {
     Draw,
     Listen,
     Speak,
+    Workshop,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -60,6 +61,30 @@ pub struct Sheet {
     /// Draw: what the drawing engine was given and where the picture was saved.
     #[serde(default)]
     pub drawn: Option<Drawn>,
+    /// Workshop: the job, its project and how it ended.
+    #[serde(default)]
+    pub workshop: Option<ShopRecord>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ShopRecord {
+    pub project: String,
+    pub name: String,
+    pub mode: crate::workshop::paths::Mode,
+    pub job: String,
+    pub ended: Option<crate::workshop::ledger::End>,
+    pub files: Vec<crate::workshop::event::Changed>,
+    pub commands: u32,
+    pub tests: Option<String>,
+    pub asked: u32,
+    /// What an Undo did not put back, as lines to show.
+    pub left_out: Vec<String>,
+    /// Changed files past the end of `files`.
+    #[serde(default)]
+    pub more_files: u32,
+    /// The project's id, for the workshop's address.
+    #[serde(default)]
+    pub project_id: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -68,6 +93,12 @@ pub struct StepRecord {
     pub text: String,
     pub ms: u64,
     pub failed: bool,
+    /// An approval's answer.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// A file of the sheet with this step's diff or output.
+    #[serde(default)]
+    pub file: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -81,7 +112,7 @@ pub struct Attached {
     /// Cited by page (a PDF) rather than by part.
     #[serde(default)]
     pub paged: bool,
-    /// A web page's words, shown in its tray row.
+    /// Words read: kept by older versions for the web pages they read.
     #[serde(default)]
     pub words: u32,
     /// The text Wilco read, a file in the sheet's folder (written with [`add_file`]).
@@ -174,6 +205,7 @@ impl Sheet {
             asked_at: vec![],
             recording: None,
             drawn: None,
+            workshop: None,
         }
     }
 }
@@ -274,6 +306,24 @@ pub fn add_file(root: &Path, id: &str, name: &str, bytes: &[u8]) -> io::Result<(
         return Err(invalid("A sheet's file needs a plain name."));
     }
     create_new(&folder(root, id)?.join(name), bytes)
+}
+
+/// Adds a copy of the file at `from` to sheet `id`, read in pieces; never over one there.
+pub fn add_file_from(root: &Path, id: &str, name: &str, from: &Path) -> io::Result<()> {
+    if !plain(name) || name == RECORD {
+        return Err(invalid("A sheet's file needs a plain name."));
+    }
+    let mut src = std::fs::File::open(from)?;
+    let at = folder(root, id)?.join(name);
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&at)?;
+    if let Err(e) = io::copy(&mut src, &mut dst) {
+        let _ = std::fs::remove_file(&at); // no half file left behind
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Deletes a file of sheet `id` (a document taken out of its conversation).
@@ -538,6 +588,86 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_added_by_path_and_never_over_one() {
+        let t = tempfile::tempdir().unwrap();
+        let id = save(t.path(), &sheet(Kind::Workshop, "job", 1), &[]).unwrap();
+        let log = t.path().join("commands.log.src");
+        // a log bigger than any one read: copied in pieces, never held whole
+        let big = "$ cargo build\n".repeat(400_000);
+        std::fs::write(&log, &big).unwrap();
+        add_file_from(t.path(), &id, "commands.log", &log).unwrap();
+        assert_eq!(file(t.path(), &id, "commands.log").unwrap(), big.as_bytes());
+        assert!(add_file_from(t.path(), &id, "commands.log", &log).is_err());
+        assert!(add_file_from(t.path(), &id, "../x", &log).is_err());
+        assert!(add_file_from(t.path(), &id, RECORD, &log).is_err());
+    }
+
+    #[test]
+    fn old_sheets_still_load() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join("old")).unwrap();
+        std::fs::write(
+            t.path().join("old/sheet.json"),
+            r#"{"kind":"ask","title":"Hi","created":1,"prompt":"Hi","seed":2,
+               "steps":[{"tool":"doc","text":"Read","ms":3,"failed":false}]}"#,
+        )
+        .unwrap();
+        let s = list(t.path()).remove(0);
+        assert!(s.workshop.is_none());
+        assert_eq!(
+            (s.steps[0].note.as_ref(), s.steps[0].file.as_ref()),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn workshop_sheet_round_trips() {
+        use crate::workshop::event::Changed;
+        use crate::workshop::ledger::End;
+        use crate::workshop::paths::Mode;
+        let t = tempfile::tempdir().unwrap();
+        let mut s = sheet(Kind::Workshop, "Fix the invoice total", 1);
+        s.steps = vec![StepRecord {
+            tool: "pen".into(),
+            text: "Edited src/total.rs".into(),
+            ms: 40,
+            failed: false,
+            note: Some("Edited src/total.rs".into()),
+            file: Some("step-0.diff".into()),
+        }];
+        s.workshop = Some(ShopRecord {
+            project: "~/projects/linia-invoices".into(),
+            name: "linia-invoices".into(),
+            mode: Mode::Risky,
+            job: "20261218-120000-abcd".into(),
+            ended: Some(End::Committed {
+                hash: "3f2a91c".into(),
+                message: "Fix the total".into(),
+            }),
+            files: vec![Changed {
+                path: "src/total.rs".into(),
+                added: 2,
+                removed: 1,
+                binary: false,
+                job: true,
+                you: false,
+            }],
+            commands: 2,
+            tests: Some("4 passed".into()),
+            asked: 1,
+            left_out: vec!["target isn't copied back.".into()],
+            more_files: 0,
+            project_id: "linia-invoices-3f2a91c0d1e2".into(),
+        });
+        let id = save(t.path(), &s, &[("step-0.diff", b"+x")]).unwrap();
+        let back = read(t.path(), &id).unwrap();
+        assert_eq!(back.kind, Kind::Workshop);
+        assert_eq!((&back.steps, &back.workshop), (&s.steps, &s.workshop));
+        let raw = std::fs::read_to_string(t.path().join(&id).join(RECORD)).unwrap();
+        assert!(raw.contains("\"kind\": \"workshop\""), "{raw}");
+    }
+
+    #[test]
     fn steps_and_attached_round_trip() {
         let t = tempfile::tempdir().unwrap();
         let mut s = sheet(Kind::Ask, "When can I leave?", 1);
@@ -546,6 +676,8 @@ mod tests {
             text: "Reading lease-2026.pdf, pages 4 to 6".into(),
             ms: 1200,
             failed: false,
+            note: None,
+            file: None,
         }];
         s.attached = vec![Attached {
             name: "lease-2026.pdf".into(),

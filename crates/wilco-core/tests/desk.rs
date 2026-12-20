@@ -306,14 +306,18 @@ fn click_lands() {
     let click = tool(&tools, "click");
     let args = json!({"cell": cell_in(&desk, "Send")});
     // never a click without a look first
-    assert!(click.asks(&args).is_none());
+    assert!(click
+        .asks(&args, &wilco_core::work::Asked { approved: &[] })
+        .is_none());
     assert!(click
         .run(&args, &no)
         .err()
         .unwrap()
         .starts_with("Look at the screen first"));
     tool(&tools, "look").run(&json!({}), &no).unwrap();
-    let a = click.asks(&args).expect("a click asks");
+    let a = click
+        .asks(&args, &wilco_core::work::Asked { approved: &[] })
+        .expect("a click asks");
     assert!(
         a.what
             .starts_with(&format!("Click {}", args["cell"].as_str().unwrap())),
@@ -370,13 +374,63 @@ fn bring(
     use serde_json::json;
     let id = json!({"window": window_id(desk, title)});
     assert_eq!(
-        tool(tools, "focus").asks(&id).unwrap().what,
+        tool(tools, "focus")
+            .asks(&id, &wilco_core::work::Asked { approved: &[] })
+            .unwrap()
+            .what,
         format!("Switch to {title}")
     );
     tool(tools, "focus")
         .run(&id, &std::sync::atomic::AtomicBool::new(false))
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
+}
+
+/// Looks at the Send window, finds its button among the numbered controls and clicks it by
+/// number: tools/check-desk.sh proves it landed, by the test app printing "clicked" again.
+#[test]
+#[ignore]
+fn a_numbered_control_is_clicked() {
+    use serde_json::json;
+    let (desk, tools) = desk_tools();
+    let no = std::sync::atomic::AtomicBool::new(false);
+    bring(&desk, &tools, "Fields");
+    let text = tool(&tools, "look").run(&json!({}), &no).unwrap().text;
+    assert!(text.contains(" password field ("), "{text}");
+    bring(&desk, &tools, "Send");
+    let text = tool(&tools, "look").run(&json!({}), &no).unwrap().text;
+    let controls = text.split("Controls: ").nth(1).expect("numbered controls");
+    let n = controls
+        .split(", ")
+        .find(|c| c.contains("button \"Send\""))
+        .and_then(|c| c.split(' ').next())
+        .unwrap_or_else(|| panic!("no Send button in {controls}"))
+        .to_string();
+    let click = tool(&tools, "click");
+    assert_eq!(
+        click.run(&json!({"cell": "31"}), &no).err().as_deref(),
+        Some("There is no control 31 in the last look. Look again.")
+    );
+    assert!(click
+        .asks(
+            &json!({"cell": "31"}),
+            &wilco_core::work::Asked { approved: &[] }
+        )
+        .is_none());
+    // refused the same way each time, so the loop's repeat guard stops a model stuck on it
+    for _ in 0..2 {
+        assert_eq!(
+            click.why_not(&json!({"cell": "31"})),
+            "There is no control 31 in the last look. Look again."
+        );
+    }
+    let args = json!({"cell": n});
+    let a = click
+        .asks(&args, &wilco_core::work::Asked { approved: &[] })
+        .expect("a click by number asks");
+    assert_eq!(a.what, format!("Click control {n} in Send"));
+    assert!(a.picture.is_some(), "the approval shows the control");
+    click.run(&args, &no).unwrap();
 }
 
 #[test]
@@ -392,7 +446,9 @@ fn typing_works() {
     );
     let typing = tool(&tools, "type");
     let text = json!({"text": "linia"});
-    let a = typing.asks(&text).expect("typing asks");
+    let a = typing
+        .asks(&text, &wilco_core::work::Asked { approved: &[] })
+        .expect("typing asks");
     assert_eq!(
         (a.what.as_str(), a.typed.as_deref(), a.note.as_deref()),
         ("Type in Notes", Some("linia"), None)
@@ -400,7 +456,9 @@ fn typing_works() {
     typing.run(&text, &no).unwrap();
     // Return and Tab are keys, never text
     let tab = json!({"text": "linia\thunter2"});
-    assert!(typing.asks(&tab).is_none());
+    assert!(typing
+        .asks(&tab, &wilco_core::work::Asked { approved: &[] })
+        .is_none());
     assert!(
         typing.why_not(&tab).starts_with("Type plain text only"),
         "{}",
@@ -409,7 +467,10 @@ fn typing_works() {
     assert!(typing.run(&tab, &no).is_err());
     // AltGr and a letter is text too
     assert!(tool(&tools, "keys")
-        .asks(&json!({"keys": "altgr+q"}))
+        .asks(
+            &json!({"keys": "altgr+q"}),
+            &wilco_core::work::Asked { approved: &[] }
+        )
         .is_none());
 }
 
@@ -423,7 +484,9 @@ fn stop_mid_typing_types_no_more() {
     bring(&desk, &tools, "Notes");
     let typing = tool(&tools, "type");
     let text = json!({"text": "0123456789".repeat(9)});
-    typing.asks(&text).expect("typing asks");
+    typing
+        .asks(&text, &wilco_core::work::Asked { approved: &[] })
+        .expect("typing asks");
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let raise = stop.clone();
     std::thread::spawn(move || {
@@ -453,14 +516,23 @@ fn password_field_is_refused() {
     let refused = "Wilco does not type into password fields.";
     let typing = tool(&tools, "type");
     let secret = json!({"text": "hunter2"});
-    assert!(typing.asks(&secret).is_none(), "never asked: refused");
+    assert!(
+        typing
+            .asks(&secret, &wilco_core::work::Asked { approved: &[] })
+            .is_none(),
+        "never asked: refused"
+    );
     assert_eq!(typing.why_not(&secret), refused);
     assert!(typing.run(&secret, &no).is_err());
     // no key either, and no paste
     let keys = tool(&tools, "keys");
     for k in ["Return", "ctrl+v", "shift+Insert"] {
         let k = json!({"keys": k});
-        assert!(keys.asks(&k).is_none(), "{k}");
+        assert!(
+            keys.asks(&k, &wilco_core::work::Asked { approved: &[] })
+                .is_none(),
+            "{k}"
+        );
         assert_eq!(keys.why_not(&k), refused);
         assert!(keys.run(&k, &no).is_err());
     }
@@ -469,7 +541,12 @@ fn password_field_is_refused() {
     for title in ["Secret", "Notes"] {
         let middle = json!({"cell": cell_in(&desk, title), "button": "middle"});
         let click = tool(&tools, "click");
-        assert!(click.asks(&middle).is_none(), "{title}");
+        assert!(
+            click
+                .asks(&middle, &wilco_core::work::Asked { approved: &[] })
+                .is_none(),
+            "{title}"
+        );
         assert_eq!(
             click.why_not(&middle),
             "Wilco does not middle-click: it pastes into the field under the pointer."
@@ -488,7 +565,9 @@ fn typing_stops_where_the_focus_moves() {
     bring(&desk, &tools, "Form");
     let typing = tool(&tools, "type");
     let text = json!({"text": "hellohunter2"});
-    typing.asks(&text).expect("typing asks: a text field");
+    typing
+        .asks(&text, &wilco_core::work::Asked { approved: &[] })
+        .expect("typing asks: a text field");
     let e = typing.run(&text, &no).err().unwrap();
     assert!(
         e.starts_with("Stopped typing after 5 of 12 characters"),
@@ -506,7 +585,9 @@ fn typing_stops_when_a_character_does_not_arrive() {
     bring(&desk, &tools, "Short");
     let typing = tool(&tools, "type");
     let text = json!({"text": "abcdef"});
-    typing.asks(&text).expect("typing asks: a text field");
+    typing
+        .asks(&text, &wilco_core::work::Asked { approved: &[] })
+        .expect("typing asks: a text field");
     let e = typing.run(&text, &no).err().unwrap();
     assert!(
         e.starts_with("Stopped typing: character 4 of 6 did not show up in the field."),
@@ -525,7 +606,9 @@ fn menu_paste_after_a_click_pastes_nothing() {
     bring(&desk, &tools, "Paste");
     let typing = tool(&tools, "type");
     let text = json!({"text": "abc"});
-    typing.asks(&text).expect("typing asks");
+    typing
+        .asks(&text, &wilco_core::work::Asked { approved: &[] })
+        .expect("typing asks");
     typing.run(&text, &no).unwrap();
     // copied by another app, on this desk
     for primary in [false, true] {
@@ -540,7 +623,9 @@ fn menu_paste_after_a_click_pastes_nothing() {
     tool(&tools, "look").run(&json!({}), &no).unwrap();
     let right = json!({"cell": cell_in(&desk, "Paste"), "button": "right"});
     let click = tool(&tools, "click");
-    click.asks(&right).expect("a right click asks");
+    click
+        .asks(&right, &wilco_core::work::Asked { approved: &[] })
+        .expect("a right click asks");
     click.run(&right, &no).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(500));
     // the menu's Paste, chosen through AT-SPI, past every check of Wilco's own
@@ -594,12 +679,14 @@ fn keys_empty_the_clipboard_first() {
     copy();
     assert_eq!(clip(), "xyz");
     let end = json!({"keys": "End"});
-    keys.asks(&end).expect("keys ask");
+    keys.asks(&end, &wilco_core::work::Asked { approved: &[] })
+        .expect("keys ask");
     keys.run(&end, &no).unwrap();
     assert_eq!(clip(), "", "emptied before the key");
     copy();
     let paste = json!({"keys": "ctrl+v"});
-    keys.asks(&paste).expect("a paste into a text field asks");
+    keys.asks(&paste, &wilco_core::work::Asked { approved: &[] })
+        .expect("a paste into a text field asks");
     keys.run(&paste, &no).unwrap();
     assert_eq!(clip(), "xyz", "a paste key keeps what it pastes");
 }

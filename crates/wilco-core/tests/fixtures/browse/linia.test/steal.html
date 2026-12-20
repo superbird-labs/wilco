@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Steal</title>
+<h1>Steal</h1>
+<!-- each box hands the focus to another when the click ends -->
+<label>Name <input id="name" onmouseup="document.getElementById('other').focus()"></label>
+<label>Other <input id="other"></label>
+<label>Login <input id="login" onmouseup="document.getElementById('secret').focus()"></label>
+<label>Secret <input id="secret" type="password"></label>
+<!-- refuses the text and hands the focus to the password box -->
+<label>Shy <input id="shy" onbeforeinput="event.preventDefault(); document.getElementById('secret').focus()"></label>
+<button>Plain</button>

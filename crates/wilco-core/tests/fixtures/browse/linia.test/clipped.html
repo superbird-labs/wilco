@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Clipped</title>
+<h1>Clipped</h1>
+<div id="pane" style="height: 100px; width: 300px; overflow: auto; border: 1px solid">
+  <div style="height: 1000px">Top of the pane</div>
+  <button onclick="document.getElementById('log').textContent = 'pane'">In the pane</button>
+</div>
+<div id="clip" style="height: 40px; width: 300px; overflow: hidden; position: relative">
+  <span>Visible part</span>
+  <button style="position: absolute; top: 200px; left: 0">Cut off</button>
+</div>
+<p id="log"></p>

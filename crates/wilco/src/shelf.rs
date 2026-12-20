@@ -1,6 +1,7 @@
 //! The models on this computer, as the panel sees them: what each is, what it
 //! is used for, whether it is on the card right now, and getting more.
 use crate::app::{Msg, Shared};
+use crate::library::{free_space, remaining, room_for};
 use serde::Serialize;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +10,8 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use wilco_core::gateway::Routes;
 use wilco_core::{
-    card, catalog, config, hub, live, machine, models, models::LocalModel, roles, scanner, status,
-    voices,
+    card, catalog, config, hub, live, machine, models, models::LocalModel, modelscope, roles,
+    scanner, status, voices,
 };
 
 #[derive(Default)]
@@ -44,6 +45,10 @@ impl Shelf {
     /// The models folder, known before the engine starts.
     pub fn set_dir(&self, dir: &Path) {
         self.room.lock().unwrap().2 = dir.to_path_buf();
+    }
+    /// (largest graphics card memory, computer memory, models folder)
+    pub(crate) fn room_now(&self) -> (u64, u64, std::path::PathBuf) {
+        self.room.lock().unwrap().clone()
     }
     pub fn routes(&self) -> Arc<RwLock<Routes>> {
         self.routes.lock().unwrap().clone()
@@ -101,6 +106,10 @@ pub struct Row {
     context: u32,
     /// Everything known about it: its file and its card.
     facts: card::Facts,
+    /// How it runs on this computer.
+    fit: hub::Fit,
+    /// What it does: talks, sees, hears, speaks.
+    can: roles::Can,
 }
 
 fn facts_of(m: &LocalModel) -> card::Facts {
@@ -138,13 +147,17 @@ pub async fn models(state: State<'_, Shared>) -> Result<Vec<Row>, String> {
     let on_card = live::list(port, &key).unwrap_or_default();
     let aliases = shelf.routes().read().unwrap().aliases.clone();
     let local = shelf.local.lock().unwrap().clone();
+    let (vram, ram, _) = shelf.room.lock().unwrap().clone();
     Ok(local
         .iter()
         .map(|m| {
             let live = on_card.iter().find(|l| l.id == m.id);
+            let size = size_on_disk(m);
             Row {
                 id: m.id.clone(),
-                size: size_on_disk(m),
+                size,
+                fit: hub::fit(size, vram, ram),
+                can: can_of(m, &on_card),
                 roles: aliases
                     .iter()
                     .filter(|(_, id)| **id == m.id)
@@ -187,20 +200,16 @@ pub fn watch_models(on: Channel<Change>, state: State<'_, Shared>) {
     }
 }
 
-pub(crate) fn known(state: &Shared, id: &str) -> Result<(), String> {
-    if state
-        .shelf
-        .routes()
-        .read()
-        .unwrap()
-        .ids
-        .iter()
-        .any(|i| i == id)
-    {
+pub(crate) fn check_known(ids: &[String], id: &str) -> Result<(), String> {
+    if ids.iter().any(|i| i == id) {
         Ok(())
     } else {
         Err(format!("There is no model called \"{id}\" here."))
     }
+}
+
+pub(crate) fn known(state: &Shared, id: &str) -> Result<(), String> {
+    check_known(&state.shelf.routes().read().unwrap().ids, id)
 }
 
 #[tauri::command]
@@ -568,15 +577,44 @@ pub async fn copy_voice(id: String, state: State<'_, Shared>) -> Result<(), Stri
     use_voice(got.id, None, state)
 }
 
-#[tauri::command]
-pub async fn search(query: Option<String>) -> Result<Vec<hub::Found>, String> {
-    hub::search(query.as_deref())
+/// Where models can be found.
+enum Source {
+    Hf,
+    ModelScope,
+}
+
+fn source(from: Option<&str>) -> Result<Source, String> {
+    match from {
+        None | Some("hf") => Ok(Source::Hf),
+        Some("modelscope") => Ok(Source::ModelScope),
+        Some(other) => Err(format!(
+            "There is no place called \"{other}\" to get models from."
+        )),
+    }
 }
 
 #[tauri::command]
-pub async fn plan(repo: String, state: State<'_, Shared>) -> Result<hub::Pick, String> {
+pub async fn search(
+    query: Option<String>,
+    from: Option<String>,
+) -> Result<Vec<hub::Found>, String> {
+    match source(from.as_deref())? {
+        Source::Hf => hub::search(query.as_deref()),
+        Source::ModelScope => modelscope::search(query.as_deref()),
+    }
+}
+
+#[tauri::command]
+pub async fn plan(
+    repo: String,
+    from: Option<String>,
+    state: State<'_, Shared>,
+) -> Result<hub::Pick, String> {
     let (vram, ram, _) = state.shelf.room.lock().unwrap().clone();
-    hub::plan(&repo, vram, ram)
+    match source(from.as_deref())? {
+        Source::Hf => hub::plan(&repo, vram, ram),
+        Source::ModelScope => modelscope::plan(&repo, vram, ram),
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -596,23 +634,37 @@ pub enum Fetch {
 /// Downloads the version of `repo` that suits this computer into the models
 /// folder, then restarts the engine with it. One download at a time.
 #[tauri::command]
-pub fn download(repo: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), String> {
+pub fn download(
+    repo: String,
+    from: Option<String>,
+    on: Channel<Fetch>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let from = source(from.as_deref())?;
     let name = format!("Downloading {}", repo.rsplit('/').next().unwrap_or(&repo));
     fetch_then_restart(
         app,
         on,
         name,
         true,
-        move |vram, ram, dir, progress, stop| {
-            hub::plan(&repo, vram, ram)
-                .and_then(|p| hub::download(&p, dir, progress, stop).map(|_| ()))
+        move |vram, ram, dir, progress, stop| match from {
+            Source::Hf => {
+                let p = hub::plan(&repo, vram, ram)?;
+                room_for(remaining(dir, &p), p.fit, free_space(dir))?;
+                hub::download(&p, dir, progress, stop).map(|_| ())
+            }
+            Source::ModelScope => {
+                let p = modelscope::plan(&repo, vram, ram)?;
+                room_for(remaining(dir, &p), p.fit, free_space(dir))?;
+                modelscope::download(&p, dir, progress, stop).map(|_| ())
+            }
         },
     )
 }
 
 /// Runs a download on its own thread with progress on `on`, then restarts the
 /// engine so the new models are used. One download at a time; Stop stops it.
-fn fetch_then_restart(
+pub(crate) fn fetch_then_restart(
     app: AppHandle,
     on: Channel<Fetch>,
     name: String,
@@ -835,6 +887,27 @@ pub fn stop_download(state: State<'_, Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_names_the_place() {
+        assert!(matches!(source(None), Ok(Source::Hf)));
+        assert!(matches!(source(Some("hf")), Ok(Source::Hf)));
+        assert!(matches!(source(Some("modelscope")), Ok(Source::ModelScope)));
+        assert_eq!(
+            source(Some("ftp")).err(),
+            Some("There is no place called \"ftp\" to get models from.".to_string())
+        );
+    }
+
+    #[test]
+    fn a_look_for_a_model_not_here_is_refused() {
+        let ids = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(check_known(&ids, "b"), Ok(()));
+        assert_eq!(
+            check_known(&ids, "zz"),
+            Err("There is no model called \"zz\" here.".to_string())
+        );
+    }
 
     #[test]
     fn the_models_folder_is_known_before_the_engine_starts() {

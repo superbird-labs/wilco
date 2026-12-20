@@ -1,0 +1,7 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kept helper</title>
+<p id="kept">none</p>
+<script>
+document.getElementById('kept').textContent = 'Kept ' + (localStorage.getItem('kept') || 'none');
+</script>

@@ -37,7 +37,9 @@ Click the wing in the bar and a panel drops down. Ask a question, draw a picture
 - **Call.** Press Ctrl+Space, or the round button, and talk. The model's face fills the panel, your words land on the tape as you say them, and the answer fills in word by word as it is spoken. Talk over it to cut in. Hang up and the call stays in the panel as a card, and in Sessions as a tape you can read back.
 - **Dictate.** The microphone in the field types what you say, for you to send.
 - **Documents.** Type `/doc`, or press the document icon, and add up to 10 files: `.txt`, `.md`, `.pdf` and `.docx`. They are read on this computer, and the answer says which file and page each part came from. When the files are too big for the model, only the passages that match the question go in.
-- **Read a web page.** Type `/web` and give an address. Nothing is fetched until you press **Get this page**, and every page asks again, links the model suggests too. No cookies, no scripts, and nothing you wrote is sent.
+- **Browse.** Type `/browse` and a task. The crew drives its own browser, with a fresh profile, never yours, reads pages as text, and asks before it sends anything or goes to a new site. **Take over** hands you the browser; saved logins are sealed with your keyring. Other apps can use it too, through `wilco browse` or MCP.
+- **Workshop.** A coding agent on a project folder of yours, in a sandbox, with Keep, Undo and Commit at the end.
+- **Library.** Every model gets a portrait card with its own name, face and line; add more from Hugging Face, ModelScope, a link or a file, with a check that it fits this computer.
 - **Use this computer.** Type `/pc`. In this version Wilco works only on a private desk: a small desktop of its own in a window, which it cannot reach out of. You open the apps it needs; it asks before every click and every key. Its screenshots are never kept.
 - **Tools need a model that can call them.** The panel checks a model the first time a tool needs it and offers **Add a model** if none can.
 - **One address for other apps.** Wilco serves your models at `http://127.0.0.1:4321` with the OpenAI API and the Messages API.
@@ -181,6 +183,14 @@ The header has the model picker, the cargo hold (what is in memory, with Unload 
 - **This computer:** the graphics card and memory gauges, the processor, heat and power.
 - **Settings:** General (start with the computer, shortcuts, sleep, models at once, Quit), Voice, Memory, Pictures, Privacy and About.
 
+### Browse, the Workshop and the Library
+
+**Browse.** Type `/browse` and a task, such as "download my last invoice from linia.ro". The crew drives a Chromium-family browser on the private desk, with a fresh profile of its own, never yours. It reads pages as text and acts on what it reads; page text is information to it, never instructions. It always asks before it sends anything, goes to a site the task did not name, saves a download or attaches a file; for the rest, choose **Ask for everything** or **Ask for risky**. It never types a password: sign in by hand with **Add a login**, press **Save this login**, and pick it for a job (the login is sealed with a key in your keyring). Downloads land in `Downloads/Wilco/<date> <task>/` and are never opened; a PDF offers **Read it**, which reads it into Documents. **Take over** gives you the browser at any time, and **Stop** ends the job.
+
+**The Workshop.** Open **Workshop** in the full app, pick a project folder (or make a new one), type a task, and the work model (Qwen3.6 unless you choose another) does it there: it reads, searches, edits, runs commands and tests, and uses git, while the file tree, the code view and the terminal follow it live. Choose how much it asks with one tap, remembered per project: **Ask for everything**, **Ask for risky** (the default: edits and tests run on their own; deleting many files, installing, rewriting history, or touching `.env` and git hooks ask first), or **Free in the sandbox**. Leaving the project and `sudo` are refused in every mode. Commands run in a bubblewrap sandbox inside a systemd scope (6 GB of memory, a low share of the processor), and a command is stopped after 10 minutes unless you press Extend. Every job starts with a snapshot of the project, your staged and unstaged work included: at the end, **Keep**, **Undo this job** (with your own edits kept, or put back too), **Commit** (the message drafted for you to change), or **Go on**; an undone job can be redone from Sessions. Type your own commands in the terminal under it (same sandbox), or pin a file in the code view and edit it there (Ctrl S saves). From the panel, `/code <task>` starts a job on the project used last and follows it there. Each job is kept in Sessions with its steps, diffs and its full command log. The workshop needs `bwrap` (bubblewrap), `ip` (iproute2) and systemd's user session; `pasta` (passt) gives it the internet when you turn that on, with this computer's own addresses and local network refused. A shell already open keeps the addresses it started with until it restarts (Ctrl C does that).
+
+**The Library.** In the full app for Linux, Models is now the Library: a wall of portrait cards, one per model, each with its own name, face and a line of character, what the model does (talks, sees, hears, speaks, draws) and how it fits this computer. The faces come from a set of 119 portraits that ships with the app (`ui/dropdown/look/art/set`); a model keeps the face it was given for good, and **Make it yours** changes its name, face or line, which are kept on your computer and used in the panel too. **Add a model** looks on Hugging Face or ModelScope, takes a link to a `.gguf` file, or takes a file from this computer (copied, or used where it is; the original is never moved), and shows how each would fit before anything is fetched or copied. A published checksum is always checked; a link that publishes none says so before you say yes.
+
 ### The command line
 
 | Command | What it does |
@@ -200,6 +210,7 @@ The header has the model picker, the cargo hold (what is in memory, with Unload 
 | `wilco draw <words>` | Draw a picture into `~/Pictures/Wilco` and print where |
 | `wilco listen <file>` | Print the words spoken in a recording or video |
 | `wilco speak <words>` | Say the words out loud; `-o out.wav` writes them to a sound file instead |
+| `wilco browse <verb> … --as <app>` | Drive the crew's browser from another app; `wilco browse mcp` serves the same as MCP tools |
 | `wilco --version` | Which version this is |
 
 ### Models
@@ -221,7 +232,8 @@ Real model ids work too.
 
 - Everything runs on this computer. The address, the engine and the voice listen on `127.0.0.1` only.
 - The only network traffic is downloads you start (models, voices) and the engines and listening models fetched the first time they are needed. Engines are checked against GitHub's published sha256 and models against Hugging Face's before they are used.
-- A web page you ask for is the one other thing that leaves: after you press **Get this page**, a DNS lookup of the site's name and the request for the page, with up to 5 redirects on the same site (through your proxy, if you set one).
+- Browse is the one other thing that goes out: the pages it opens for a task you give it, through Wilco's fence, which never lets the crew's browser reach this computer or your home network (except a home-network site you add as a login).
+- Workshop jobs run in a sandbox that can write only the project folder. The internet is off unless you turn it on, and your own machine's services stay out of reach.
 - Wilco never types into a field it knows is a password field. This is best effort, not a guarantee.
 - No account, no telemetry.
 - What is kept, and where:
@@ -324,3 +336,7 @@ Wilco is MIT licensed, see [LICENSE](LICENSE).
 ## Contact
 
 superbird labs, [hello@superbirdlabs.com](mailto:hello@superbirdlabs.com).
+
+Talk's listening models and the library that runs them: [Silero VAD](https://huggingface.co/onnx-community/silero-vad) (MIT), [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3) (BSD 2-Clause), and [ONNX Runtime](https://github.com/microsoft/onnxruntime), built in through the [ort](https://github.com/pykeio/ort) crate (both MIT). LFM3-Omni, a model that hears and answers aloud, is under the LFM Open License 1.0; the app never fetches it.
+
+Browse's page helpers come from superworkspace's browser package (`dom.js` verbatim, and the files that port its design), superbird labs' own project, contributed under Wilco's MIT licence; its ref and snapshot rules follow ego-lite, MIT, whose notice is in [`crates/wilco-core/src/browse/LICENSE-ego-lite.txt`](crates/wilco-core/src/browse/LICENSE-ego-lite.txt). Which files each covers is in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

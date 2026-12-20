@@ -1,0 +1,214 @@
+//! The internet for one job: pasta gives the command a network namespace of
+//! its own, IPv4 only, with no way to the host's loopback or the LAN.
+use std::net::Ipv4Addr;
+use std::path::Path;
+use std::process::Command;
+
+pub const DNS: &str = "198.18.0.53";
+const NO_PASTA: &str =
+    "Internet for workshop jobs needs pasta (the passt package). It stays off until then.";
+const NO_ROUTE: &str = "The internet cannot go on: this computer has no default route. Connect to a network, then turn the internet on again.";
+const NO_ADDRESSES: &str =
+    "Wilco could not read this computer's addresses, so the internet stays off.";
+const NO_GATEWAY: &str = "The internet cannot go on: this computer's default route has no gateway (a VPN often does this), and workshop jobs need one. Turn the VPN off, then turn the internet on again.";
+
+/// Runs in pasta's namespace, before bwrap drops every capability: only the
+/// default route stays (onlink, so it needs no link route), the LAN, link-local
+/// and multicast ranges are refused, IPv6 has no route at all, and the host's
+/// own addresses (the first argument) are refused before the local table.
+pub const LOCKDOWN: &str = r#"set -e
+hosts=$1
+shift
+r=$(ip -4 route show default)
+gw=$(echo "$r" | sed -n 's/.* via \([^ ]*\).*/\1/p' | head -n 1)
+dev=$(echo "$r" | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+ip -4 route flush table main
+ip -4 route flush table local type broadcast
+ip -6 route flush table main 2>/dev/null || true
+if [ -n "$gw" ]; then ip -4 route add default via "$gw" dev "$dev" onlink; fi
+for n in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 224.0.0.0/4; do
+  ip -4 route add prohibit "$n"
+done
+ip -4 rule del pref 0 lookup local
+ip -4 rule add pref 100 lookup local
+for a in $hosts; do ip -4 rule add pref 50 iif lo to "$a" prohibit; done
+exec "$@""#;
+
+pub fn available() -> Result<(), String> {
+    available_on(&std::env::var("PATH").unwrap_or_default())
+}
+
+fn available_on(path: &str) -> Result<(), String> {
+    let found = |name: &str| {
+        path.split(':')
+            .filter(|d| !d.is_empty())
+            .any(|d| Path::new(d).join(name).is_file())
+    };
+    if !(found("pasta") && found("ip")) {
+        return Err(NO_PASTA.into());
+    }
+    let out = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    if let Some(e) = route_problem(&out) {
+        return Err(e.into());
+    }
+    host_addresses().map(|_| ())
+}
+
+/// Why the host's default route (as `ip -4 route show default` prints it)
+/// gives a job no internet: LOCKDOWN needs a gateway to route through.
+fn route_problem(default: &str) -> Option<&'static str> {
+    let first = default.lines().next().unwrap_or("");
+    if first.trim().is_empty() {
+        return Some(NO_ROUTE);
+    }
+    (!first.split_whitespace().any(|w| w == "via")).then_some(NO_GATEWAY)
+}
+
+/// Every IPv4 address of the host but loopback ones, for LOCKDOWN to refuse.
+/// None read (ip missing or failing) is an error: the internet stays off.
+/// Read when a command or the person's shell starts: a shell already running keeps
+/// the list it started with until it restarts (Ctrl C, or the internet switched).
+pub fn host_addresses() -> Result<Vec<String>, String> {
+    let out = Command::new("ip")
+        .args(["-4", "-o", "addr", "show"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    host_list(out.as_deref())
+}
+
+fn host_list(ip_o_addr: Option<&str>) -> Result<Vec<String>, String> {
+    match addresses(ip_o_addr.unwrap_or_default()) {
+        v if v.is_empty() => Err(NO_ADDRESSES.into()),
+        v => Ok(v),
+    }
+}
+
+/// The addresses LOCKDOWN refuses; when they can't be read, all of them.
+pub fn hosts_or_all(read: Result<Vec<String>, String>) -> Vec<String> {
+    read.unwrap_or_else(|_| vec!["0.0.0.0/0".into()])
+}
+
+fn addresses(ip_o_addr: &str) -> Vec<String> {
+    ip_o_addr
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace().skip_while(|w| *w != "inet").skip(1);
+            w.next()?.split('/').next()?.parse::<Ipv4Addr>().ok()
+        })
+        .filter(|a| !a.is_loopback())
+        .map(|a| a.to_string())
+        .collect()
+}
+
+pub fn resolv_conf() -> String {
+    format!("nameserver {DNS}\n")
+}
+
+pub fn wrap(hosts: &[String], inner: Vec<String>) -> Vec<String> {
+    let mut v: Vec<String> = [
+        "pasta",
+        "--quiet",
+        "--config-net",
+        "-4",
+        "--map-host-loopback",
+        "none",
+        "--no-map-gw",
+        "-t",
+        "none",
+        "-u",
+        "none",
+        "-T",
+        "none",
+        "-U",
+        "none",
+        "--dns-forward",
+        DNS,
+        "--",
+        "/usr/bin/sh",
+        "-c",
+        LOCKDOWN,
+        "sh",
+    ]
+    .map(String::from)
+    .into();
+    v.push(hosts.join(" "));
+    v.extend(inner);
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_puts_pasta_and_the_lockdown_first() {
+        let hosts = ["192.168.1.134".to_string(), "172.17.0.1".into()];
+        let w = wrap(&hosts, vec!["bwrap".into(), "x".into()]);
+        assert_eq!(
+            w.join(" "),
+            format!(
+                "pasta --quiet --config-net -4 --map-host-loopback none --no-map-gw -t none -u none -T none -U none --dns-forward 198.18.0.53 -- /usr/bin/sh -c {LOCKDOWN} sh 192.168.1.134 172.17.0.1 bwrap x"
+            )
+        );
+        assert_eq!(w[w.len() - 3], "192.168.1.134 172.17.0.1");
+        assert_eq!(resolv_conf(), "nameserver 198.18.0.53\n");
+    }
+
+    #[test]
+    fn host_addresses_leave_out_loopback() {
+        let out = r"1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+3: wlp0s20f3    inet 192.168.1.134/24 brd 192.168.1.255 scope global dynamic noprefixroute wlp0s20f3\       valid_lft 80000sec
+4: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\       valid_lft forever
+5: tun0    inet 81.2.69.160 peer 81.2.69.161/32 scope global tun0
+6: odd    inet 127.0.1.1/8 scope host odd
+";
+        assert_eq!(
+            addresses(out),
+            ["192.168.1.134", "172.17.0.1", "81.2.69.160"]
+        );
+        assert!(!host_addresses()
+            .unwrap_or_default()
+            .iter()
+            .any(|a| a.starts_with("127.")));
+    }
+
+    #[test]
+    fn unreadable_addresses_keep_the_internet_off() {
+        assert_eq!(host_list(None), Err(NO_ADDRESSES.to_string()));
+        let lo = "1: lo    inet 127.0.0.1/8 scope host lo\n";
+        assert_eq!(host_list(Some(lo)), Err(NO_ADDRESSES.to_string()));
+        let lan = "3: wlp0s20f3    inet 192.168.1.134/24 scope global wlp0s20f3\n";
+        assert_eq!(host_list(Some(lan)), Ok(vec!["192.168.1.134".to_string()]));
+        // no list at launch: every address is refused, not none
+        assert_eq!(hosts_or_all(Err(NO_ADDRESSES.into())), ["0.0.0.0/0"]);
+    }
+
+    #[test]
+    fn a_default_route_without_a_gateway_says_why() {
+        let via = "default via 192.168.1.1 dev wlp0s20f3 proto dhcp src 192.168.1.134 metric 600\n";
+        assert_eq!(route_problem(via), None);
+        assert_eq!(
+            route_problem("default dev wg0 scope link\n"),
+            Some(NO_GATEWAY)
+        );
+        assert_eq!(route_problem(""), Some(NO_ROUTE));
+        assert_eq!(route_problem("\n"), Some(NO_ROUTE));
+    }
+
+    #[test]
+    fn missing_pasta_says_why() {
+        assert_eq!(available_on(""), Err(NO_PASTA.to_string()));
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().display().to_string();
+        std::fs::write(t.path().join("ip"), "").unwrap();
+        assert_eq!(available_on(&dir), Err(NO_PASTA.to_string()), "ip alone");
+        std::fs::write(t.path().join("pasta"), "").unwrap();
+        assert_eq!(available_on(&format!(":{dir}")), Ok(()));
+    }
+}

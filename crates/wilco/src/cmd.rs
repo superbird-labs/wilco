@@ -32,6 +32,8 @@ pub enum Cmd {
         text: String,
         out: Option<std::path::PathBuf>,
     },
+    /// `wilco browse …`: one call of the running app's Browse route, or `mcp`.
+    Browse(Vec<String>),
     Help,
     Version,
 }
@@ -56,6 +58,10 @@ pub const USAGE: &str = "Usage: wilco [command]
   draw ...  draw a picture of what you describe, into Pictures
   listen F  write down the words spoken in recording F (sound or video)
   speak ... say the words out loud; speak -o F ... writes them spoken into F instead
+  browse ...  drive Wilco's browser from another app, each action approved in the panel:
+            browse open URL, snapshot, read @12, click @12, type @12 \"text\", press Enter,
+            select @7 \"October\", scroll down, wait text \"Paid\", tabs, look --out F, close,
+            each with --as \"Your app\"; browse mcp serves the same over MCP (stdio)
   --version which version this is";
 
 /// Takes the arguments as the OS gives them: file names stay as they are,
@@ -128,6 +134,11 @@ pub fn parse<S: AsRef<std::ffi::OsStr>>(raw: &[S]) -> Result<Cmd, String> {
                 }),
             }
         }
+        Some("browse") => {
+            let rest = args[2..].to_vec();
+            crate::browse_cli::call_of(&rest)?;
+            Ok(Cmd::Browse(rest))
+        }
         Some("help" | "-h" | "--help") => Ok(Cmd::Help),
         Some("version" | "-V" | "--version") => Ok(Cmd::Version),
         Some(other) => Err(format!("wilco has no command \"{other}\".\n\n{USAGE}")),
@@ -165,6 +176,44 @@ mod tests {
         assert!(parse(&args(&["draw"]))
             .unwrap_err()
             .contains("what to draw"));
+    }
+    #[test]
+    fn browse_verbs_parse_and_bad_ones_say_how() {
+        let line = ["browse", "click", "@12", "--as", "Claude Code"];
+        assert_eq!(
+            parse(&args(&line)),
+            Ok(Cmd::Browse(
+                line[1..].iter().map(|s| s.to_string()).collect()
+            ))
+        );
+        assert_eq!(
+            parse(&args(&["browse", "mcp"])),
+            Ok(Cmd::Browse(vec!["mcp".into()]))
+        );
+        for (bad, says) in [
+            (&["browse"][..], "wilco browse open"),
+            (&["browse", "fly"], "wilco browse has no verb \"fly\"."),
+            (&["browse", "click"], "wilco browse click @12"),
+            (&["browse", "open"], "wilco browse open https://"),
+            (&["browse", "type", "@3"], "wilco browse type @12"),
+            (
+                &["browse", "snapshot", "--max", "lots"],
+                "--max takes a number",
+            ),
+            (&["browse", "read", "@4", "--page"], "--page takes a number"),
+            (&["browse", "look"], "wilco browse look --out"),
+            (
+                &["browse", "scroll", "sideways"],
+                "wilco browse scroll down",
+            ),
+            (&["browse", "tabs", "extra"], "wilco browse tabs"),
+            (&["browse", "click", "@1", "--as"], "--as takes a name"),
+            (&["browse", "mcp", "x"], "wilco browse mcp"),
+        ] {
+            let e = parse(&args(bad)).unwrap_err();
+            assert!(e.contains(says), "{bad:?}: {e}");
+        }
+        assert!(USAGE.contains("browse"));
     }
     #[test]
     fn the_private_desk_is_stopped() {

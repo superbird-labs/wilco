@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Long</title>
+<h1>Long</h1>
+<ul id="rows"></ul>
+<script>
+  const rows = document.getElementById("rows");
+  const asked = new URLSearchParams(location.search);
+  const most = Number(asked.get("rows") || 400);
+  // ?pad=n makes each row longer by 2n characters
+  const pad = " x".repeat(Number(asked.get("pad") || 0));
+  for (let n = 1; n <= most; n++) {
+    const li = document.createElement("li");
+    li.textContent = `Row ${n}: an invoice line long enough that four hundred of them fill pages${pad}`;
+    rows.append(li);
+  }
+</script>

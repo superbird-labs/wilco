@@ -95,6 +95,11 @@ button { font: inherit; color: inherit; }
 /* why something failed, on the card itself */
 :is(.answer, .a) .why { color: var(--red); }
 /* the conversation so far, above the newest turn */
+/* a workshop job from the panel: where it works, and the way to the workshop */
+.turn .ctx { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin: 0 0 var(--s2); color: var(--t50); font-size: 12.5px; }
+.turn .ctx .ic { width: 13px; height: 13px; flex: none; }
+.turn .tog { display: inline-flex; align-items: center; gap: 6px; height: 30px; margin: 0 0 var(--s3); padding: 0 12px; border: 0; border-radius: 8px; background: var(--stone); color: var(--ink); box-shadow: inset 0 0 0 1px var(--hair); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.turn .tog .ic { width: 14px; height: 14px; }
 .past .turn { padding-bottom: var(--s4); margin-bottom: var(--s4); border-bottom: 1px solid var(--hair); }
 .past .picture { position: relative; margin: var(--s3) 0 0; width: 100%; max-width: 368px; aspect-ratio: 1; }
 .past .picture img { width: 100%; height: 100%; object-fit: cover; border-radius: 10px; }
@@ -148,9 +153,15 @@ button { font: inherit; color: inherit; }
 .approve .what { color: var(--ink); overflow-wrap: anywhere; }
 .approve .typed { align-self: stretch; padding: 8px 10px; border-radius: 8px; background: var(--stone); box-shadow: inset 0 0 0 1px var(--hair); color: var(--t75); white-space: pre-wrap; overflow-wrap: anywhere; }
 .approve .note { padding: 0; color: var(--t60); font-size: 13px; }
+.approve .rule { color: var(--t50); font-size: 13px; }
 .approve img { max-width: 100%; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); }
 .approve .fix { grid-column: auto; padding: 2px 0 0; }
+.approve .fix .again { align-self: center; color: var(--t60); font-size: 12.5px; }
 .approve:focus-visible .fix .btn:first-child { outline: 2px solid var(--t60); outline-offset: 2px; }
+/* the always-ask card, red while it waits; Enter does not answer it, so its yes gets no focus ring from the box */
+.approve.always { padding: 8px 10px; border-radius: 8px; outline: 1px solid var(--red); outline-offset: 0; }
+.approve.always:focus-visible { outline: 1px solid var(--red); }
+.approve.always:focus-visible .fix .btn:first-child { outline: 0; }
 /* the line a finished trail folds into */
 .turn button.done { display: flex; align-items: center; gap: 10px; margin: 0 0 var(--s3); padding: 6px 10px 6px 6px; border: 0; border-radius: 10px; background: var(--stone); color: var(--t60); font-size: 13px; cursor: pointer; }
 .turn button.done:hover { color: var(--ink); }
@@ -173,6 +184,8 @@ button { font: inherit; color: inherit; }
 .later { margin: var(--s3) 0 0; white-space: pre-wrap; color: var(--t50); }
 .newest { display: none; position: sticky; bottom: 0; margin: var(--s3) 0 0 auto; background: var(--stone); }
 .card[data-behind] .newest { display: flex; align-items: center; gap: 6px; }
+/* room for the pill below the last card, so it never sits on one */
+.card[data-behind] .sheet { padding-bottom: 56px; }
 
 /* the field holds every tool: the words, then "+", a hairline, Draw (or what was added), the
    microphone, and the round button: talk out loud when empty, Send with words, a red Stop while it works */
@@ -547,15 +560,6 @@ button.job-line[aria-expanded="true"] { background: var(--stone); }
 .vb[aria-pressed="true"] .o { background: var(--ink); color: var(--ground); }
 .vb.end .o { background: var(--red); color: var(--ink); box-shadow: none; }
 .vb.end:hover .o { filter: brightness(.92); }
-/* the web page tray: the address, the consent words, Get this page and Cancel; pages as rows */
-.ask-web { display: grid; gap: 8px; }
-.ask-web .address { width: 100%; padding: 8px 10px; border: 1px solid var(--hair); border-radius: var(--r-ctl); background: var(--ground); color: var(--ink); font: inherit; font-size: 13px; }
-.ask-web .address:focus-visible { outline: 2px solid var(--t60); outline-offset: 1px; }
-.ask-web .consent, .ask-web .moved { margin: 0; color: var(--t60); font-size: 12.5px; line-height: 1.45; }
-.ask-web .moved { color: var(--ink); }
-.ask-web .acts { display: flex; gap: 8px; }
-.ask-web .act { display: inline-flex; align-items: center; gap: 6px; }
-.ask-web .act .ic { width: 14px; height: 14px; }
 .page .site { color: var(--t50); font-size: 12px; }
 .page .site:not(:empty)::after { content: ' · '; }
 .page .say { display: inline; }
@@ -572,3 +576,52 @@ button.job-line[aria-expanded="true"] { background: var(--stone); }
 .pc .applist .app { font: inherit; font-size: 13px; color: var(--ink); text-align: left; background: transparent; border: 0; border-radius: 6px; padding: 6px 8px; cursor: pointer; overflow-wrap: anywhere; }
 .pc .applist .app:hover, .pc .applist .app:focus-visible { background: var(--stone); outline: 0; }
 .pc .applist .none { margin: 0; padding: 6px 8px; color: var(--t60); font-size: 13px; }
+/* the Browse tray: where the crew's browser is and its login, the newest picture, the switch; red only on what needs the person */
+.browse { display: grid; gap: 8px; }
+.browse .where { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.browse .address { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.browse .login { flex: none; max-width: 45%; padding: 1px 8px; border-radius: 6px; background: var(--stone); box-shadow: inset 0 0 0 1px var(--hair); color: var(--t75); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a thumbnail at the tray's height for it, as wide as the page's shape makes it; a tap shows it whole */
+.browse .seen { justify-self: start; width: auto; height: 96px; max-width: 100%; object-fit: contain; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); cursor: zoom-in; }
+.browse .seen.big { width: 100%; height: auto; cursor: zoom-out; }
+.browse .mode { display: flex; gap: 0; justify-self: start; }
+.browse .mode .act { border-radius: 0; color: var(--t60); }
+.browse .mode .act:first-child { border-radius: var(--r-ctl) 0 0 var(--r-ctl); }
+.browse .mode .act:last-child { border-radius: 0 var(--r-ctl) var(--r-ctl) 0; margin-left: -1px; }
+.browse .mode .act[aria-pressed="true"] { background: var(--stone); color: var(--ink); }
+.browse .why { margin: 0; color: var(--t60); font-size: 12.5px; }
+.browse .why.needs { color: var(--red); }
+.browse .dialog { display: grid; gap: 6px; padding: 8px 10px; border-radius: 8px; outline: 1px solid var(--red); }
+.browse .dialog p { margin: 0; }
+.browse .dialog .say { color: var(--t60); font-size: 12px; }
+.browse .dialog .message { white-space: pre-wrap; overflow-wrap: anywhere; }
+.browse .dialog .text { padding: 6px 8px; border: 1px solid var(--hair); border-radius: var(--r-ctl); background: var(--ground); color: var(--ink); font: inherit; font-size: 13px; }
+.browse .fix { grid-column: auto; padding: 0; gap: 6px; }
+.browse .fix .again { align-self: center; color: var(--t60); font-size: 12.5px; }
+.browse .approve { padding: 8px 10px; }
+.browse .acts { display: flex; gap: 6px; margin: 0; }
+/* the saved logins: the pick for the next job, Add a login, signing in on the desk */
+.browse .logins { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.browse .logins .nokey { flex-basis: 100%; margin: 0; color: var(--t60); font-size: 12.5px; }
+.browse .pick, .browse .add input { min-width: 0; padding: 4px 8px; border: 1px solid var(--hair); border-radius: var(--r-ctl); background: var(--ground); color: var(--ink); font: inherit; font-size: 13px; }
+.browse .pick { flex: 1; max-width: 60%; }
+.browse .add { display: grid; flex-basis: 100%; gap: 6px; }
+.browse .signing { display: grid; gap: 6px; padding: 8px 10px; border-radius: 8px; outline: 1px solid var(--red); }
+.browse .signing .say { margin: 0; }
+.browse .said { margin: 0; color: var(--t75); font-size: 12.5px; overflow-wrap: anywhere; }
+.page .browse-it { display: flex; width: max-content; align-items: center; gap: 6px; margin-top: 6px; padding: 1px var(--s2); font-size: 12px; color: var(--t60); }
+.page .browse-it .ic { width: 13px; height: 13px; }
+
+/* an outside app's Browse session: its own turn in the sheet beside the panel's view; Stop ends it
+   and chat waits until it does */
+.card[data-state="rest"] .sheet:has(.outside[data-live]) { display: block; }
+.card[data-state="rest"] .sheet:has(.outside[data-live]) > .turn,
+.card[data-state="rest"]:has(.outside[data-live]) .start { display: none; }
+.card:has(.turn.outside[data-live]) #stop { display: grid; }
+.card:has(.turn.outside[data-live]) :is(#send, #voice) { display: none; }
+
+/* no browser: the consent screen to get one for the crew */
+.get-browser { display: grid; gap: 8px; }
+.get-browser .say, .get-browser .progress { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.get-browser .progress { color: var(--t75); }
+.get-browser .fix { grid-column: auto; padding: 0; gap: 6px; }

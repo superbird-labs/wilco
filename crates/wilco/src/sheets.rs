@@ -27,6 +27,38 @@ fn keep_in(root: &Path, sheet: &Sheet, files: &[(&str, &[u8])]) -> Option<String
     }
 }
 
+/// A Workshop job's sheet, with the diff of each edit step and files copied by
+/// path (the command log, which can be gigabytes).
+pub(crate) fn keep_shop(
+    root: &Path,
+    sheet: &Sheet,
+    files: &[(&str, &[u8])],
+    copied: &[(&str, &Path)],
+) -> Option<String> {
+    let id = keep_in(root, sheet, files)?;
+    let added: Vec<String> = copied
+        .iter()
+        .filter(|(name, from)| sheets::add_file_from(root, &id, name, from).is_ok())
+        .map(|(name, _)| name.to_string())
+        .collect();
+    if !added.is_empty() {
+        update_shop(root, &id, |s| s.files.extend(added));
+    }
+    Some(id)
+}
+
+/// Changes a Workshop sheet's record (Go on, Keep, Undo, Redo, Commit); its files stay.
+pub(crate) fn update_shop(root: &Path, id: &str, f: impl FnOnce(&mut Sheet)) {
+    let mut sheet = match sheets::read(root, id) {
+        Ok(s) => s,
+        Err(e) => return eprintln!("Could not read the sheet: {e}"),
+    };
+    f(&mut sheet);
+    if let Err(e) = sheets::update(root, id, &sheet) {
+        eprintln!("Could not keep the sheet: {e}");
+    }
+}
+
 /// A finished sheet of `kind`, timed from `started`.
 pub(crate) fn finished(kind: Kind, prompt: &str, started: Instant) -> Sheet {
     Sheet {
@@ -397,6 +429,43 @@ pub fn sheet_file(id: String, name: String) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// A workshop job's command log for its session page: the first and last 100 KB,
+/// the middle said in one line (the whole log can be gigabytes).
+#[tauri::command]
+pub fn workshop_log(id: String) -> Result<String, String> {
+    let dir = sheets::folder(&sheets::root(), &id).map_err(|e| e.to_string())?;
+    log_ends(&dir.join("commands.log"))
+}
+
+fn log_ends(path: &Path) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const KEEP: u64 = 100 * 1024;
+    let read = || -> std::io::Result<String> {
+        let mut f = std::fs::File::open(path)?;
+        let len = f.metadata()?.len();
+        let mut head = vec![];
+        (&mut f).take(KEEP).read_to_end(&mut head)?;
+        let lossy = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        if len <= 2 * KEEP {
+            f.take(KEEP).read_to_end(&mut head)?;
+            return Ok(lossy(&head));
+        }
+        f.seek(SeekFrom::Start(len - KEEP))?;
+        let mut tail = vec![];
+        f.take(KEEP).read_to_end(&mut tail)?;
+        let cut = (len - 2 * KEEP).div_ceil(1024);
+        Ok(format!(
+            "{}\n… {cut} KB left out …\n{}",
+            lossy(&head),
+            lossy(&tail)
+        ))
+    };
+    read().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "No command log was kept for this job.".into(),
+        _ => format!("Could not read the command log: {e}."),
+    })
+}
+
 #[tauri::command]
 pub fn delete_sheet(id: String, app: AppHandle) -> Result<(), String> {
     // the conversation going on in the panel starts a new sheet once its own is gone
@@ -562,7 +631,7 @@ pub async fn this_computer() -> serde_json::Value {
 }
 
 /// The views of the full app that can be asked for by name; the name is the page's hash.
-const VIEWS: [&str; 8] = [
+const VIEWS: [&str; 9] = [
     "today",
     "sessions",
     "pictures",
@@ -571,6 +640,7 @@ const VIEWS: [&str; 8] = [
     "roles",
     "computer",
     "settings",
+    "workshop",
 ];
 
 fn view_hash(view: Option<&str>) -> Result<Option<&str>, String> {
@@ -736,8 +806,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workshop_log_keeps_100_kb_at_each_end() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("commands.log");
+        std::fs::write(&p, "$ true\n").unwrap();
+        assert_eq!(log_ends(&p).unwrap(), "$ true\n");
+        let kb = 1024;
+        let big = format!(
+            "{}{}{}",
+            "h".repeat(100 * kb),
+            "m".repeat(100 * kb + 1),
+            "t".repeat(100 * kb)
+        );
+        std::fs::write(&p, &big).unwrap();
+        let shown = log_ends(&p).unwrap();
+        let line = "\n… 101 KB left out …\n";
+        assert_eq!(
+            shown,
+            format!("{}{line}{}", "h".repeat(100 * kb), "t".repeat(100 * kb))
+        );
+        // exactly 200 KB is shown whole
+        std::fs::write(&p, &big[..200 * kb]).unwrap();
+        assert_eq!(log_ends(&p).unwrap().len(), 200 * kb);
+        assert_eq!(
+            log_ends(&t.path().join("none")).unwrap_err(),
+            "No command log was kept for this job."
+        );
+    }
+
+    #[test]
     fn only_named_views_open() {
         assert_eq!(view_hash(None), Ok(None));
+        assert_eq!(
+            view_hash(Some("workshop")),
+            Ok(Some("workshop")),
+            "the panel's Open the workshop"
+        );
         for v in VIEWS {
             assert_eq!(view_hash(Some(v)), Ok(Some(v)));
         }
@@ -1404,6 +1508,8 @@ mod tests {
             text: "Read lease-2026.pdf".into(),
             ms: 5,
             failed: false,
+            note: None,
+            file: None,
         };
         let q1 = turn("user", "When does it end?");
         keep_job(

@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sign in · Linia</title>
+<h1>Sign in</h1>
+<label>Email <input name="email" value="ana@linia.test"></label>
+<label>Password <input type="password" name="pw"></label>
+<button type="button" onclick="signIn()">Sign in</button>
+<!-- another origin of the same site, keeping a cookie and storage of its own -->
+<iframe src="http://auth.linia.test/" title="Linia sign-in helper" width="300" height="60"></iframe>
+<script>
+function signIn() {
+  // a session cookie, one that lasts a day for the whole site, and a token in storage
+  document.cookie = 'sid=ana-7; path=/';
+  document.cookie = 'remember=ana; path=/; max-age=86400; domain=linia.test';
+  localStorage.setItem('token', 'tok-ana-7');
+  return true;
+}
+</script>

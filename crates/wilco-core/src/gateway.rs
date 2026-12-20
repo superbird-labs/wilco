@@ -15,12 +15,34 @@ const MAX_BODY: u64 = 64 << 20;
 /// unless the client says otherwise.
 const NO_THINKING: &[&str] = &["quick"];
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Gateway {
     pub port: u16,
     pub key: String,
     /// Shared with the app, so a chosen model or a restarted engine counts at once.
     pub routes: Arc<RwLock<Routes>>,
+    /// The app's handler for outside agents' Browse calls; none under `wilco serve`.
+    pub browse: Arc<RwLock<Option<BrowseHook>>>,
+}
+
+/// An outside agent's Browse call: (verb, args, the name the caller gave) → the plain-text answer.
+pub type BrowseHook = Arc<dyn Fn(&str, Value, &str) -> Result<String, String> + Send + Sync>;
+
+/// The whole outside surface of Browse: `POST /wilco/browse/<verb>`.
+pub const BROWSE_VERBS: [&str; 12] = [
+    "open", "snapshot", "read", "click", "type", "press", "select", "scroll", "wait", "tabs",
+    "look", "close",
+];
+
+impl std::fmt::Debug for Gateway {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gateway")
+            .field("port", &self.port)
+            .field("key", &self.key)
+            .field("routes", &self.routes)
+            .field("browse", &self.browse.read().unwrap().is_some())
+            .finish()
+    }
 }
 
 /// Where requests go: friendly names, model ids, and the engine behind them.
@@ -210,6 +232,62 @@ impl Gateway {
             "application/json",
             v.to_string().into_bytes(),
         );
+    }
+
+    /// The engine's token count for a text, which sets the work loop's budgets; only
+    /// for a model the engine already holds.
+    fn tokenize(&self, mut req: Request) {
+        let mut v = match read_json(&mut req) {
+            Ok(v) => v,
+            Err(msg) => {
+                let _ = req.respond(error(400, msg));
+                return;
+            }
+        };
+        let id = match self.resolve(v["model"].as_str()) {
+            Ok(id) => id,
+            Err(msg) => {
+                let _ = req.respond(error(404, &msg));
+                return;
+            }
+        };
+        // never a load (nor the talk model's unload) for a count: busy until a chat loads it
+        let (port, key) = {
+            let r = self.routes.read().unwrap();
+            (r.upstream, r.upstream_key.clone())
+        };
+        if !crate::fit::loaded(port, &key, &id) {
+            let _ = req.respond(error(503, "That model is not loaded yet."));
+            return;
+        }
+        v["model"] = json!(id);
+        self.forward(
+            req,
+            "/tokenize",
+            "application/json",
+            v.to_string().into_bytes(),
+        );
+    }
+
+    /// The context a model is served with, only for one the engine already holds:
+    /// asking the engine about another could load it.
+    fn props(&self, req: Request) {
+        let query = req.url().split_once('?').map_or("", |(_, q)| q);
+        let asked = url::form_urlencoded::parse(query.as_bytes())
+            .find(|(k, _)| k == "model")
+            .map(|(_, v)| v.into_owned());
+        let (port, key) = {
+            let r = self.routes.read().unwrap();
+            (r.upstream, r.upstream_key.clone())
+        };
+        let n = self
+            .resolve(asked.as_deref())
+            .ok()
+            .and_then(|id| crate::fit::loaded_ctx(port, &key, &id));
+        let _ = req.respond(match n {
+            Some(n) => json_reply(200, &json!({ "n_ctx": n })),
+            None => error(404, "That model is not loaded."),
+        });
     }
 
     /// A chat request as the engine needs it: the model id for the asked
@@ -470,6 +548,41 @@ impl Gateway {
         self.forward(req, "/v1/audio/transcriptions", &ctype, out);
     }
 
+    /// An outside agent's Browse call, answered in plain text on this request's thread (it may
+    /// wait for the person's card).
+    fn browse(&self, mut req: Request, path: &str) {
+        let text = |status: u16, t: &str| {
+            Response::from_string(t)
+                .with_status_code(status)
+                .with_header(header("Content-Type", "text/plain; charset=utf-8"))
+        };
+        let verb = &path["/wilco/browse/".len()..];
+        if !BROWSE_VERBS.contains(&verb) {
+            let _ = req.respond(text(404, &format!("wilco browse has no verb \"{verb}\".")));
+            return;
+        }
+        let Some(hook) = self.browse.read().unwrap().clone() else {
+            let _ = req.respond(text(503, "Browse needs the Wilco app running."));
+            return;
+        };
+        let body = match read_json(&mut req) {
+            Ok(v) => v,
+            Err(msg) => {
+                let _ = req.respond(text(400, msg));
+                return;
+            }
+        };
+        let args = match &body["args"] {
+            Value::Null => json!({}),
+            a => a.clone(),
+        };
+        let caller = body["as"].as_str().unwrap_or_default();
+        let _ = req.respond(match hook(verb, args, caller) {
+            Ok(t) => text(200, &t),
+            Err(t) => text(409, &t),
+        });
+    }
+
     fn handle(&self, req: Request) {
         let path = req.url().split('?').next().unwrap_or("").to_string();
         if (req.method(), path.as_str()) == (&Method::Get, "/health") {
@@ -490,9 +603,12 @@ impl Gateway {
                 let _ = req.respond(json_reply(200, &self.models()));
             }
             (Method::Post, "/v1/chat/completions") => self.chat(req),
+            (Method::Post, "/tokenize") => self.tokenize(req),
+            (Method::Get, "/props") => self.props(req),
             (Method::Post, "/v1/audio/transcriptions") => self.transcribe(req),
             (Method::Post, "/v1/messages") => self.messages(req),
             (Method::Post, "/v1/audio/speech") => self.speech(req),
+            (Method::Post, p) if p.starts_with("/wilco/browse/") => self.browse(req, &path),
             _ => {
                 let _ = req.respond(error(404, "Nothing lives at this path."));
             }
@@ -649,6 +765,7 @@ mod tests {
                 upstream_key: "engine-secret".into(),
                 ..Default::default()
             })),
+            browse: Default::default(),
         };
         let run = g.clone();
         std::thread::spawn(move || run.serve_on(server));
@@ -719,6 +836,81 @@ mod tests {
     }
 
     #[test]
+    fn tokenize_goes_to_the_engine_with_the_model_id() {
+        let (g, up) = start_pair();
+        up.answers(
+            200,
+            serde_json::json!({"data": [
+                {"id": "minicpm5-15b-a2.5b", "status": {"value": "loaded"}},
+            ], "tokens": [1, 2]}),
+        );
+        let r = send(
+            ureq::post(&format!("http://127.0.0.1:{}/tokenize", g.port)),
+            Some(&g.key),
+            Some(r#"{"model":"talk","content":"hi there"}"#),
+        );
+        assert_eq!(r.status, 200, "{}", r.body);
+        let sent = up.last_body();
+        assert_eq!(sent["_path"], "/tokenize");
+        assert_eq!(sent["_auth"], "Bearer engine-secret");
+        assert_eq!(sent["model"], "minicpm5-15b-a2.5b");
+        assert_eq!(sent["content"], "hi there");
+    }
+
+    #[test]
+    fn tokenize_for_a_model_not_loaded_is_busy_and_unloads_nothing() {
+        let (g, up) = start_pair();
+        up.answers(
+            200,
+            serde_json::json!({"data": [
+                {"id": "minicpm5-15b-a2.5b", "status": {"value": "loaded"}},
+                {"id": "lfm3-1.7b", "status": {"value": "unloaded"}},
+            ], "tokens": [1, 2]}),
+        );
+        let r = send(
+            ureq::post(&format!("http://127.0.0.1:{}/tokenize", g.port)),
+            Some(&g.key),
+            Some(r#"{"model":"quick","content":"hi"}"#),
+        );
+        assert_eq!(r.status, 503, "{}", r.body);
+        let got = up.got.lock().unwrap().clone();
+        let paths: Vec<&str> = got.iter().filter_map(|v| v["_path"].as_str()).collect();
+        assert_eq!(paths, ["/models"], "no load, no unload");
+    }
+
+    fn props(g: &Gateway, model: &str) -> Reply {
+        send(
+            ureq::get(&format!("http://127.0.0.1:{}/props?model={model}", g.port)),
+            Some(&g.key),
+            None,
+        )
+    }
+
+    #[test]
+    fn props_answers_only_for_a_loaded_model_and_never_loads_one() {
+        let (g, up) = start_pair();
+        up.answers(
+            200,
+            serde_json::json!({"data": [
+                {"id": "minicpm5-15b-a2.5b", "status": {"value": "loaded"}},
+                {"id": "lfm3-1.7b", "status": {"value": "unloaded"}},
+            ], "default_generation_settings": {"n_ctx": 8192}}),
+        );
+        let r = props(&g, "quick");
+        assert_eq!(r.status, 404, "{}", r.body);
+        let r = props(&g, "talk");
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(v["n_ctx"], 8192);
+        let got = up.got.lock().unwrap().clone();
+        let paths: Vec<&str> = got.iter().filter_map(|v| v["_path"].as_str()).collect();
+        assert_eq!(
+            paths,
+            ["/models", "/models", "/props?model=minicpm5-15b-a2.5b"]
+        );
+    }
+
+    #[test]
     fn the_engine_gets_its_own_key_not_the_clients() {
         let (g, up) = start_pair();
         post(&g, Some(&g.key), CHAT);
@@ -733,6 +925,7 @@ mod tests {
             port,
             key: new_key(),
             routes: Default::default(),
+            browse: Default::default(),
         };
         assert!(g.listen().is_err());
     }
@@ -1230,6 +1423,84 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             .status,
             200
         );
+    }
+
+    fn browse(g: &Gateway, key: Option<&str>, verb: &str, body: &str) -> Reply {
+        send(
+            ureq::post(&format!("http://127.0.0.1:{}/wilco/browse/{verb}", g.port)),
+            key,
+            Some(body),
+        )
+    }
+
+    /// A hook that says back what it was given.
+    fn echo_hook(g: &Gateway) {
+        let hook: BrowseHook = Arc::new(|verb, args, caller| Ok(format!("{caller} {verb} {args}")));
+        *g.browse.write().unwrap() = Some(hook);
+    }
+
+    #[test]
+    fn browse_route_needs_the_key() {
+        let (g, _) = start_pair();
+        echo_hook(&g);
+        let body = r#"{"args": {"url": "http://linia.test/"}, "as": "Claude Code"}"#;
+        assert_eq!(browse(&g, None, "open", body).status, 401);
+        assert_eq!(browse(&g, Some("nope"), "open", body).status, 401);
+        let r = browse(&g, Some(&g.key.clone()), "open", body);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.body, r#"Claude Code open {"url":"http://linia.test/"}"#);
+        // a GET is not a call
+        let r = send(
+            ureq::get(&format!("http://127.0.0.1:{}/wilco/browse/tabs", g.port)),
+            Some(&g.key.clone()),
+            None,
+        );
+        assert_eq!(r.status, 404);
+        // a hook's refusal comes back as plain text, not as success
+        let hook: BrowseHook =
+            Arc::new(|_, _, _| Err("A job is running. Wait for it or stop it.".into()));
+        *g.browse.write().unwrap() = Some(hook);
+        let r = browse(&g, Some(&g.key.clone()), "tabs", "{}");
+        assert_eq!(
+            (r.status, r.body.as_str()),
+            (409, "A job is running. Wait for it or stop it.")
+        );
+        assert_eq!(format!("{g:?}").matches("browse: true").count(), 1);
+    }
+
+    #[test]
+    fn no_app_says_browse_needs_the_app() {
+        let (g, _) = start_pair();
+        let r = browse(&g, Some(&g.key.clone()), "snapshot", "{}");
+        assert_eq!(
+            (r.status, r.body.as_str()),
+            (503, "Browse needs the Wilco app running.")
+        );
+        assert!(format!("{g:?}").contains("browse: false"));
+    }
+
+    #[test]
+    fn unknown_verbs_are_refused() {
+        let (g, _) = start_pair();
+        echo_hook(&g);
+        let key = g.key.clone();
+        for verb in [
+            "evaluate",
+            "cookies",
+            "approve",
+            "go",
+            "use_login",
+            "",
+            "open/x",
+        ] {
+            let r = browse(&g, Some(&key), verb, "{}");
+            assert_eq!(r.status, 404, "{verb}");
+            assert_eq!(r.body, format!("wilco browse has no verb \"{verb}\"."));
+        }
+        assert_eq!(browse(&g, Some(&key), "tabs", "not json").status, 400);
+        for verb in BROWSE_VERBS {
+            assert_eq!(browse(&g, Some(&key), verb, "{}").status, 200, "{verb}");
+        }
     }
     #[test]
     fn keys_are_random_and_marked() {

@@ -4,7 +4,7 @@
 use crate::docs::clean_name;
 use crate::glyphs;
 use crate::pointer::Button;
-use crate::work::{Answer, Approval, Tool};
+use crate::work::{Answer, Approval, Asked, Tool};
 use image::{imageops, Rgba, RgbaImage};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -120,7 +120,7 @@ impl Desk {
             }
             _ => format!("Could not start the private desk: {e}"),
         })?;
-        let mut guard = guard(sway.id());
+        let mut guard = guard(sway.id(), runtime);
         // a desk that never came up: the guard goes before sway is reaped
         let end_guard = |g: &mut Option<Child>| {
             if let Some(mut g) = g.take() {
@@ -221,7 +221,7 @@ impl Desk {
     }
 
     /// `bin`, aimed at this desk only.
-    fn command(&self, bin: &str) -> Command {
+    pub fn command(&self, bin: &str) -> Command {
         let mut cmd = Command::new(bin);
         cmd.env("WAYLAND_DISPLAY", &self.display)
             .env("SWAYSOCK", &self.swaysock)
@@ -425,18 +425,30 @@ impl Drop for Desk {
     }
 }
 
+/// The guard: sway goes, then each crew's browser profile in the desk's folder (`browse-*`, a
+/// real folder, never a link) once nothing names it, so a crashed Wilco leaves no login's cookies
+/// behind. One something still holds after 5 s is left to the sweep at the next start.
+const GUARD: &str = r#"read _ || true
+kill -TERM "$0" 2>/dev/null
+for d in "$1"/browse-*; do
+  [ -d "$d" ] && [ ! -L "$d" ] || continue
+  i=0
+  while grep -qsF -- "$d" /proc/[0-9]*/cmdline; do
+    i=$((i + 1)); [ $i -gt 50 ] && continue 2
+    sleep 0.1
+  done
+  rm -rf -- "$d"
+done"#;
+
 /// A watcher that sends sway SIGTERM once its stdin closes, which happens when Wilco
 /// exits in any way. Sway is installed with a file capability (cap_sys_nice), so the
 /// kernel drops the parent-death signal `spawn_tied` gives it, and it would outlive Wilco
 /// as a window on the person's desktop. The watcher has no capability and needs none.
 /// Sway stays Wilco's unreaped child until the desk ends, so its pid is never reused first.
-fn guard(sway: u32) -> Option<Child> {
+fn guard(sway: u32, runtime: &Path) -> Option<Child> {
     Command::new("sh")
-        .args([
-            "-c",
-            "read _ || true; kill -TERM \"$0\" 2>/dev/null",
-            &sway.to_string(),
-        ])
+        .args(["-c", GUARD, &sway.to_string()])
+        .arg(runtime)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -556,6 +568,152 @@ fn field(bus: &str, pid: i64) -> Option<Field> {
     Some(Field { role, ask, said })
 }
 
+/// How long one AT-SPI call may take: zbus sets no limit of its own, and a walk holds
+/// `WALK` while it waits, so one app that never answers would hold every later look.
+const ATSPI_CALL: Duration = Duration::from_millis(500);
+
+/// The accessibility bus of the session bus at `bus`, every call on it limited to
+/// [`ATSPI_CALL`]. shortcut: connecting itself (the handshake) has no limit; both buses
+/// are the desk's own, started with it. Upgrade if a walk is ever seen stuck there.
+async fn a11y_of(bus: &str) -> Option<atspi::zbus::Connection> {
+    use atspi::zbus;
+    let connect = |addr: String| async move {
+        zbus::connection::Builder::address(addr.as_str())
+            .ok()?
+            .method_timeout(ATSPI_CALL)
+            .build()
+            .await
+            .ok()
+    };
+    let session: zbus::Connection = connect(bus.to_string()).await?;
+    let proxy = atspi::proxy::bus::BusProxy::new(&session).await.ok()?;
+    let a11y: String = proxy.get_address().await.ok()?;
+    connect(a11y).await
+}
+
+/// The active frames of the app with process `pid`: only the app that owns the window in front.
+async fn active_frames(
+    conn: &atspi::zbus::Connection,
+    pid: i64,
+) -> Option<Vec<atspi::proxy::accessible::AccessibleProxy<'_>>> {
+    use atspi::proxy::accessible::{AccessibleProxy, ObjectRefExt};
+    use atspi::{zbus, State};
+    let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
+    // the registry's root, as AccessibilityConnection::root_accessible_on_registry builds it
+    let root = AccessibleProxy::builder(conn)
+        .destination("org.a11y.atspi.Registry")
+        .ok()?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+        .ok()?;
+    let mut app = None;
+    for child in root.get_children().await.ok()? {
+        let Some(name) = child.name_as_str().map(String::from) else {
+            continue;
+        };
+        let Ok(name) = zbus::names::BusName::try_from(name) else {
+            continue;
+        };
+        if dbus.get_connection_unix_process_id(name).await.ok() == Some(pid as u32) {
+            app = child.into_accessible_proxy(conn).await.ok();
+            break;
+        }
+    }
+    let mut frames = vec![];
+    for frame in app?.get_children().await.ok()? {
+        let Ok(f) = frame.into_accessible_proxy(conn).await else {
+            continue;
+        };
+        if f.get_state()
+            .await
+            .unwrap_or_default()
+            .contains(State::Active)
+        {
+            frames.push(f);
+        }
+    }
+    Some(frames)
+}
+
+/// The numbered controls of the window in front, the app with process `pid` whose content is
+/// at `window` on the desk; none when AT-SPI does not say within a second (or another look
+/// still runs). Only the desk's own bus is asked.
+fn controls(desk: &Desk, pid: i64, window: [i64; 4]) -> Vec<Element> {
+    let Some(bus) = desk.bus.clone() else {
+        return vec![];
+    };
+    let (tell, told) = std::sync::mpsc::channel();
+    let until = Instant::now() + Duration::from_secs(1);
+    std::thread::spawn(move || {
+        let Ok(_one) = WALK.try_lock() else { return };
+        let _ = tell.send(walk(&bus, pid, window, until));
+    });
+    let raw = told.recv_timeout(Duration::from_secs(1)).ok().flatten();
+    raw.map_or(vec![], |raw| numbered(raw, window))
+}
+
+/// (role, name, rect on the desk, showing) of the controls under the app's active frame,
+/// rects from window coordinates moved to `window`'s place; `None` past `until`.
+/// Only a frame exactly the size of `window` counts: right after a focus change the app may
+/// still call another of its windows active, and a frame with a margin (a shadow) would
+/// put every control off by it.
+fn walk(bus: &str, pid: i64, window: [i64; 4], until: Instant) -> Option<Vec<Raw>> {
+    use atspi::proxy::accessible::{AccessibleProxy, ObjectRefExt};
+    use atspi::proxy::proxy_ext::ProxyExt;
+    use atspi::{zbus, CoordType, State};
+    let [ox, oy, ww, wh] = window;
+    async fn extents(node: &AccessibleProxy<'_>) -> Option<(i32, i32, i32, i32)> {
+        let p = node.proxies().await.ok()?;
+        p.component()
+            .await
+            .ok()?
+            .get_extents(CoordType::Window)
+            .await
+            .ok()
+    }
+    zbus::block_on(async {
+        let a11y = a11y_of(bus).await?;
+        let conn = &a11y;
+        let mut todo = vec![];
+        for f in active_frames(conn, pid).await? {
+            if let Some((0, 0, w, h)) = extents(&f).await {
+                if (w as i64, h as i64) == (ww, wh) {
+                    todo.push(f);
+                }
+            }
+        }
+        let mut out = vec![];
+        for _ in 0..5000 {
+            let Some(node) = todo.pop() else {
+                return Some(out);
+            };
+            if Instant::now() > until {
+                return None;
+            }
+            let state = node.get_state().await.unwrap_or_default();
+            // what does not show hides its children too
+            if !state.contains(State::Showing) {
+                continue;
+            }
+            let role = node.get_role_name().await.unwrap_or_default();
+            if CONTROLS.contains(&role.as_str()) {
+                if let Some((x, y, w, h)) = extents(&node).await {
+                    let name = node.name().await.unwrap_or_default();
+                    let rect = [ox + x as i64, oy + y as i64, w as i64, h as i64];
+                    out.push((role, name, rect, true));
+                }
+            }
+            for child in node.get_children().await.unwrap_or_default() {
+                if let Ok(p) = child.into_accessible_proxy(conn).await {
+                    todo.push(p);
+                }
+            }
+        }
+        None
+    })
+}
+
 fn follow(
     bus: &str,
     pid: i64,
@@ -563,50 +721,14 @@ fn follow(
     asked: std::sync::mpsc::Receiver<()>,
     say: std::sync::mpsc::Sender<FieldNow>,
 ) -> Option<()> {
-    use atspi::proxy::accessible::{AccessibleProxy, ObjectRefExt};
+    use atspi::proxy::accessible::ObjectRefExt;
     use atspi::proxy::proxy_ext::ProxyExt;
-    use atspi::{zbus, AccessibilityConnection, State};
+    use atspi::{zbus, State};
     let shows = |s: &atspi::StateSet| s.contains(State::Focused) && s.contains(State::Showing);
     zbus::block_on(async {
-        let session = zbus::connection::Builder::address(bus)
-            .ok()?
-            .build()
-            .await
-            .ok()?;
-        let proxy = atspi::proxy::bus::BusProxy::new(&session).await.ok()?;
-        let a11y = proxy.get_address().await.ok()?.parse().ok()?;
-        let a11y = AccessibilityConnection::from_address(a11y).await.ok()?;
-        let conn = a11y.connection();
-        let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
-        let root = a11y.root_accessible_on_registry().await.ok()?;
-        // only the app that owns the window in front
-        let mut app = None;
-        for child in root.get_children().await.ok()? {
-            let Some(name) = child.name_as_str().map(String::from) else {
-                continue;
-            };
-            let Ok(name) = zbus::names::BusName::try_from(name) else {
-                continue;
-            };
-            if dbus.get_connection_unix_process_id(name).await.ok() == Some(pid as u32) {
-                app = child.into_accessible_proxy(conn).await.ok();
-                break;
-            }
-        }
-        // only under its active frame
-        let mut todo: Vec<AccessibleProxy> = vec![];
-        for frame in app?.get_children().await.ok()? {
-            let Ok(f) = frame.into_accessible_proxy(conn).await else {
-                continue;
-            };
-            if f.get_state()
-                .await
-                .unwrap_or_default()
-                .contains(State::Active)
-            {
-                todo.push(f);
-            }
-        }
+        let a11y = a11y_of(bus).await?;
+        let conn = &a11y;
+        let mut todo = active_frames(conn, pid).await?;
         let mut found = None;
         for _ in 0..5000 {
             let node = todo.pop()?;
@@ -934,7 +1056,7 @@ fn draw_grid(img: &mut RgbaImage, cols: u32, rows: u32, name: impl Fn(u32, u32) 
     }
 }
 
-fn png(img: &RgbaImage) -> Vec<u8> {
+pub(crate) fn png(img: &RgbaImage) -> Vec<u8> {
     let mut out = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
         .expect("a PNG in memory");
@@ -950,25 +1072,21 @@ fn grid_png(img: RgbaImage) -> Vec<u8> {
 /// for the panel's tray: in memory only.
 /// Drawn outside the lock: a look or an approval never waits for it.
 pub fn seen(desk: &Desk) -> Option<Vec<u8>> {
-    let (img, planned) = {
-        let last = desk.last.lock().unwrap();
-        let s = last.as_ref()?;
-        (s.img.clone(), s.planned.clone())
-    };
-    Some(seen_png(img, planned.as_deref()))
+    let s = desk.last.lock().unwrap().clone()?;
+    Some(seen_png(&s))
 }
 
-fn seen_png(img: RgbaImage, planned: Option<&str>) -> Vec<u8> {
-    let mut img = grid_img(img);
-    if let Some((c, fine)) = planned.and_then(place) {
-        let size = img.dimensions();
-        outline(&mut img, place_rect(c, fine, size));
+fn seen_png(s: &Seen) -> Vec<u8> {
+    let mut img = grid_img(s.img.clone());
+    let size = img.dimensions();
+    if let Some((_, r)) = s.planned.as_deref().and_then(|t| spot(s, t, size)) {
+        outline(&mut img, r);
     }
     png(&img)
 }
 
 /// A 2 px red frame at (x, y, width, height).
-fn outline(img: &mut RgbaImage, (x, y, w, h): (u32, u32, u32, u32)) {
+pub(crate) fn outline(img: &mut RgbaImage, (x, y, w, h): (u32, u32, u32, u32)) {
     let (iw, ih) = img.dimensions();
     for px in x..(x + w).min(iw) {
         for py in y..(y + h).min(ih) {
@@ -1024,7 +1142,8 @@ fn shot(desk: &Desk, geometry: Option<String>, stop: &AtomicBool) -> Result<Rgba
 }
 
 /// A picture of the whole desk with the grid on it, and the one line it
-/// becomes later ("looked at the screen: Firefox, Downloads").
+/// becomes later ("looked at the screen: Firefox, Downloads"). The window in front's
+/// controls are numbered for the next click (see `numbered`).
 pub fn look(desk: &Desk, stop: &AtomicBool) -> Result<(Vec<u8>, String), String> {
     let img = shot(desk, None, stop)?;
     let size = desk.screen(stop)?;
@@ -1032,6 +1151,11 @@ pub fn look(desk: &Desk, stop: &AtomicBool) -> Result<(Vec<u8>, String), String>
     let node = nodes(&tree).find(|n| n["focused"] == true && n["pid"].is_i64());
     let focused = node.map(window_of);
     let rect = node.map(rect);
+    let elements = match node.and_then(|n| Some((n["pid"].as_i64()?, content(n)))) {
+        Some((pid, window)) => controls(desk, pid, window),
+        None => vec![],
+    };
+    checked(stop)?;
     let summary = match &focused {
         Some(w) => format!("looked at the screen: {}", named(w)),
         None => "looked at the screen".into(),
@@ -1042,6 +1166,7 @@ pub fn look(desk: &Desk, stop: &AtomicBool) -> Result<(Vec<u8>, String), String>
         size,
         rect,
         planned: None,
+        elements,
     });
     Ok((grid_png(img), summary))
 }
@@ -1151,7 +1276,7 @@ impl Tool for Look {
             "Looked at the screen".into(),
         )
     }
-    fn asks(&self, _: &Value) -> Option<Approval> {
+    fn asks(&self, _: &Value, _: &Asked) -> Option<Approval> {
         None
     }
     fn limit(&self) -> Duration {
@@ -1167,8 +1292,13 @@ impl Tool for Look {
             .map_or("No window has the focus.".into(), |f| {
                 format!("In front: {f}.")
             });
+        let listed = match self.0.last.lock().unwrap().as_ref() {
+            Some(s) => listed_elements(&s.elements, s.size),
+            None => String::new(),
+        };
+        let text = format!("The screen with a grid: columns A to P, rows 1 to 9. {front} For a small target, look_closer at its cell. {listed}");
         Ok(Answer {
-            text: format!("The screen with a grid: columns A to P, rows 1 to 9. {front} For a small target, look_closer at its cell."),
+            text: text.trim_end().to_string(),
             short,
             picture: Some(picture),
         })
@@ -1202,7 +1332,7 @@ impl Tool for LookCloser {
             format!("Looked closer at {c}"),
         )
     }
-    fn asks(&self, _: &Value) -> Option<Approval> {
+    fn asks(&self, _: &Value, _: &Asked) -> Option<Approval> {
         None
     }
     fn limit(&self) -> Duration {
@@ -1239,7 +1369,7 @@ impl Tool for Windows {
     fn says(&self, _: &Value) -> (String, String) {
         ("Listing the windows".into(), "Listed the windows".into())
     }
-    fn asks(&self, _: &Value) -> Option<Approval> {
+    fn asks(&self, _: &Value, _: &Asked) -> Option<Approval> {
         None
     }
     fn limit(&self) -> Duration {
@@ -1262,7 +1392,8 @@ impl Tool for Windows {
 pub const ACTION: Duration = Duration::from_secs(5);
 /// The most one `type` step types: each character is checked as it goes.
 pub const MOST_TYPED: usize = 100;
-const NO_PLACE: &str = "Name a place like F4, or F4 b2 after a closer look.";
+const NO_PLACE: &str =
+    "Name a place like F4, F4 b2 after a closer look, or a control's number like 7.";
 const LOOK_FIRST: &str = "Look at the screen first, then name a place on it.";
 const LOOK_AGAIN: &str = "The screen changed since the last look. Look again.";
 const NO_FRONT: &str = "No window is in front. List the windows, then focus one.";
@@ -1289,13 +1420,13 @@ pub fn tools(desk: Arc<Desk>) -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// The window in front now, with its app's process and where it is; asked within `SHOT`.
+/// The window in front now, with its app's process and where its content is; asked within `SHOT`.
 fn front(desk: &Desk) -> Option<(Window, i64, [i64; 4])> {
     let tree = desk
         .sway_json_until("get_tree", &AtomicBool::new(false), Instant::now() + SHOT)
         .ok()?;
     let n = nodes(&tree).find(|n| n["focused"] == true && n["pid"].is_i64())?;
-    Some((window_of(n), n["pid"].as_i64()?, rect(n)))
+    Some((window_of(n), n["pid"].as_i64()?, content(n)))
 }
 
 /// Where window `id` is now.
@@ -1307,6 +1438,17 @@ fn rect_now(desk: &Desk, id: i64, stop: &AtomicBool) -> Result<Option<[i64; 4]>,
 
 fn rect(n: &Value) -> [i64; 4] {
     ["x", "y", "width", "height"].map(|k| n["rect"][k].as_i64().unwrap_or(0))
+}
+
+/// Where a window's content is on the desk: inside its border and title bar.
+fn content(n: &Value) -> [i64; 4] {
+    if !n["window_rect"].is_object() {
+        return rect(n);
+    }
+    let [x, y, ..] = rect(n);
+    let [wx, wy, w, h] =
+        ["x", "y", "width", "height"].map(|k| n["window_rect"][k].as_i64().unwrap_or(0));
+    [x + wx, y + wy, w, h]
 }
 
 /// What the password guard says about the window in front and its focused field now.
@@ -1359,14 +1501,20 @@ fn pinned_front(desk: &Desk, pinned: Option<i64>, stop: &AtomicBool) -> Result<W
 
 /// The window of the last look, focused again, and the place on the screen as it is now.
 /// Refused when the screen or that window changed since the look: the place would be wrong.
+/// A control's number is aimed only when that control is still where the look saw it.
 fn aim_now(desk: &Desk, target: &str, stop: &AtomicBool) -> Result<(u32, u32, (u32, u32)), String> {
-    let (front, size, was) = {
+    let (seen_front, size, was, elements) = {
         let last = desk.last.lock().unwrap();
         let seen = last.as_ref().ok_or(LOOK_FIRST)?;
-        (seen.focused.clone(), seen.size, seen.rect)
+        (
+            seen.focused.clone(),
+            seen.size,
+            seen.rect,
+            seen.elements.clone(),
+        )
     };
     checked(stop)?;
-    if let Some(w) = &front {
+    if let Some(w) = &seen_front {
         focus(desk, w.id, stop)?;
         if rect_now(desk, w.id, stop)? != was {
             return Err(LOOK_AGAIN.into());
@@ -1376,16 +1524,31 @@ fn aim_now(desk: &Desk, target: &str, stop: &AtomicBool) -> Result<(u32, u32, (u
     if now != size {
         return Err(LOOK_AGAIN.into());
     }
-    let (x, y) = aim(target, now).ok_or(NO_PLACE)?;
+    let (x, y) = aim(target, now, &elements)?;
+    if let Some(n) = number(target) {
+        let e = elements
+            .iter()
+            .find(|e| e.n == n)
+            .ok_or_else(|| no_control(n))?;
+        let moved = || format!("Control {n} moved or is gone since the last look. Look again.");
+        let (w, pid, rect) = front(desk).ok_or_else(moved)?;
+        let same = seen_front.as_ref().is_some_and(|f| f.id == w.id);
+        if !same || !still_there(e, &controls(desk, pid, rect)) {
+            return Err(moved());
+        }
+    }
     checked(stop)?;
     Ok((x, y, now))
 }
 
 /// An approval at `target` on the last look, or none when there is no place to ask about.
 fn ask_at(desk: &Desk, target: &str, what: impl FnOnce(&str) -> String) -> Option<Approval> {
-    place(target)?;
+    pointable(target).then_some(())?;
     let mut last = desk.last.lock().unwrap();
     let seen = last.as_mut()?;
+    if let Some(n) = number(target) {
+        seen.elements.iter().find(|e| e.n == n)?;
+    }
     seen.planned = Some(target.into());
     let what = what(&title_or_desk(seen.focused.as_ref()));
     Some(act_approval(what, Some(seen), target))
@@ -1393,10 +1556,17 @@ fn ask_at(desk: &Desk, target: &str, what: impl FnOnce(&str) -> String) -> Optio
 
 /// Why a click or scroll at `target` cannot be asked about.
 fn why_not_at(desk: &Desk, target: &str) -> String {
-    if place(target).is_none() {
+    let last = desk.last.lock().unwrap();
+    let known = |n| {
+        last.as_ref()
+            .is_some_and(|s| s.elements.iter().any(|e| e.n == n))
+    };
+    if !pointable(target) {
         NO_PLACE.into()
-    } else if desk.last.lock().unwrap().is_none() {
+    } else if last.is_none() {
         LOOK_FIRST.into()
+    } else if let Some(n) = number(target).filter(|&n| !known(n)) {
+        no_control(n)
     } else {
         "This step could not be shown to you first, so it did not run.".into()
     }
@@ -1404,6 +1574,14 @@ fn why_not_at(desk: &Desk, target: &str) -> String {
 
 fn target_of(args: &Value) -> String {
     args["cell"].as_str().unwrap_or("").trim().to_string()
+}
+
+/// A target as steps and approvals name it: "F4", or "control 7" for a number.
+fn shown(target: &str) -> String {
+    match number(target) {
+        Some(_) => format!("control {target}"),
+        None => target.into(),
+    }
 }
 
 fn text_arg(args: &Value, key: &str) -> String {
@@ -1441,7 +1619,7 @@ fn button_of(args: &Value) -> Result<Button, String> {
 }
 
 fn place_param() -> Value {
-    json!({"type": "string", "description": "A cell of the last look, like F4, or a finer cell after look_closer, like F4 b2."})
+    json!({"type": "string", "description": "A cell of the last look, like F4, a finer cell after look_closer, like F4 b2, or a control's number from the last look, like 7."})
 }
 
 /// Plain text only: keys like Return and Tab go through `keys`, where the guard sees them.
@@ -1498,7 +1676,7 @@ impl Tool for Focus {
     fn says(&self, _: &Value) -> (String, String) {
         ("Switching windows".into(), "Switched windows".into())
     }
-    fn asks(&self, args: &Value) -> Option<Approval> {
+    fn asks(&self, args: &Value, _: &Asked) -> Option<Approval> {
         let id = args["window"].as_i64()?;
         let tree = self
             .0
@@ -1510,6 +1688,10 @@ impl Tool for Focus {
             typed: None,
             note: None,
             picture: None,
+            rule: None,
+            group: None,
+            covers: None,
+            yes: None,
         })
     }
     fn why_not(&self, args: &Value) -> String {
@@ -1557,16 +1739,17 @@ impl Tool for Click {
         "monitor"
     }
     fn says(&self, args: &Value) -> (String, String) {
-        let t = target_of(args);
+        let t = shown(&target_of(args));
         (format!("Clicking {t}"), format!("Clicked {t}"))
     }
-    fn asks(&self, args: &Value) -> Option<Approval> {
+    fn asks(&self, args: &Value, _: &Asked) -> Option<Approval> {
         let how = match button_of(args).ok()? {
             Button::Left => "Click",
             Button::Right => "Right-click",
         };
         let t = target_of(args);
-        ask_at(&self.0, &t, |front| format!("{how} {t} in {front}"))
+        let said = shown(&t);
+        ask_at(&self.0, &t, |front| format!("{how} {said} in {front}"))
     }
     fn said_no(&self) {
         self.0.unplan();
@@ -1586,14 +1769,16 @@ impl Tool for Click {
     fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
         let button = button_of(args)?;
         let t = target_of(args);
-        place(&t).ok_or(NO_PLACE)?;
+        if !pointable(&t) {
+            return Err(NO_PLACE.into());
+        }
         let (x, y, size) = aim_now(&self.0, &t, stop)?;
         // a menu's Paste would bypass every check: nothing is left to paste
         self.0.clear_clipboard("click", stop)?;
         crate::pointer::connect(&self.0.display)?.click(x, y, size, button)?;
         Ok(Answer {
-            text: format!("Clicked {t}. Look again to see what changed."),
-            short: format!("clicked {t}"),
+            text: format!("Clicked {}. Look again to see what changed.", shown(&t)),
+            short: format!("clicked {}", shown(&t)),
             picture: None,
         })
     }
@@ -1618,7 +1803,7 @@ impl Tool for Type {
     fn says(&self, _: &Value) -> (String, String) {
         ("Typing".into(), "Typed".into())
     }
-    fn asks(&self, args: &Value) -> Option<Approval> {
+    fn asks(&self, args: &Value, _: &Asked) -> Option<Approval> {
         *self.pinned.lock().unwrap() = None;
         self.desk.unplan();
         let text = text_arg(args, "text");
@@ -1631,6 +1816,10 @@ impl Tool for Type {
             typed: Some(text),
             note,
             picture: None,
+            rule: None,
+            group: None,
+            covers: None,
+            yes: None,
         })
     }
     fn why_not(&self, args: &Value) -> String {
@@ -1749,7 +1938,7 @@ impl Tool for Keys {
         let k = keys(&text_arg(args, "keys")).map_or("keys".into(), |k| k.said());
         (format!("Pressing {k}"), format!("Pressed {k}"))
     }
-    fn asks(&self, args: &Value) -> Option<Approval> {
+    fn asks(&self, args: &Value, _: &Asked) -> Option<Approval> {
         *self.pinned.lock().unwrap() = None;
         self.desk.unplan();
         let k = pressable(&text_arg(args, "keys")).ok()?;
@@ -1761,6 +1950,10 @@ impl Tool for Keys {
             typed: None,
             note: None,
             picture: None,
+            rule: None,
+            group: None,
+            covers: None,
+            yes: None,
         })
     }
     fn why_not(&self, args: &Value) -> String {
@@ -1830,14 +2023,15 @@ impl Tool for Scroll {
         "monitor"
     }
     fn says(&self, args: &Value) -> (String, String) {
-        let t = target_of(args);
+        let t = shown(&target_of(args));
         (format!("Scrolling at {t}"), format!("Scrolled at {t}"))
     }
-    fn asks(&self, args: &Value) -> Option<Approval> {
+    fn asks(&self, args: &Value, _: &Asked) -> Option<Approval> {
         let way = if down_of(args)? { "down" } else { "up" };
         let t = target_of(args);
+        let said = shown(&t);
         ask_at(&self.0, &t, |front| {
-            format!("Scroll {way} at {t} in {front}")
+            format!("Scroll {way} at {said} in {front}")
         })
     }
     fn said_no(&self) {
@@ -1858,12 +2052,14 @@ impl Tool for Scroll {
     fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
         let down = down_of(args).ok_or("The direction is up or down.")?;
         let t = target_of(args);
-        place(&t).ok_or(NO_PLACE)?;
+        if !pointable(&t) {
+            return Err(NO_PLACE.into());
+        }
         let (x, y, size) = aim_now(&self.0, &t, stop)?;
         crate::pointer::connect(&self.0.display)?.scroll(x, y, size, down)?;
         Ok(Answer {
-            text: format!("Scrolled at {t}. Look again to see what changed."),
-            short: format!("scrolled at {t}"),
+            text: format!("Scrolled at {}. Look again to see what changed.", shown(&t)),
+            short: format!("scrolled at {}", shown(&t)),
             picture: None,
         })
     }
@@ -2019,6 +2215,7 @@ impl Combo {
 }
 
 /// The last look: the screen as grim gave it, and the window that had the focus.
+#[derive(Clone)]
 pub struct Seen {
     pub img: RgbaImage,
     pub focused: Option<Window>,
@@ -2027,6 +2224,166 @@ pub struct Seen {
     pub rect: Option<[i64; 4]>,
     /// The place the newest approval asks to act on, for the tray.
     pub planned: Option<String>,
+    /// The focused window's controls, numbered: a target of digits only points at one.
+    pub elements: Vec<Element>,
+}
+
+/// A control of the window in front, as the last look listed it. The name is the app's,
+/// cleaned and cut: data to show, never instructions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Element {
+    pub n: usize,
+    pub role: String,
+    pub name: String,
+    /// x, y, width, height on the desk, in its logical units.
+    pub rect: [i64; 4],
+}
+
+/// A node as AT-SPI gave it: (role, name, rect on the desk, showing).
+type Raw = (String, String, [i64; 4], bool);
+
+/// The AT-SPI roles a look numbers. A push button's role name is "button" in newer AT-SPI.
+const CONTROLS: [&str; 13] = [
+    "push button",
+    "button",
+    "toggle button",
+    "check box",
+    "radio button",
+    "menu item",
+    "link",
+    "entry",
+    "text",
+    "password text",
+    "combo box",
+    "list item",
+    "page tab",
+];
+/// The most controls one look numbers, and the most characters of a control's name.
+const MOST_CONTROLS: usize = 30;
+const NAME_CHARS: usize = 40;
+
+/// The showing controls of (role, name, rect, showing) wholly inside `window`, top to
+/// bottom then left to right, the first 30 numbered from 1. A password field keeps no name.
+fn numbered(raw: Vec<Raw>, window: [i64; 4]) -> Vec<Element> {
+    let [wx, wy, ww, wh] = window;
+    let inside = |[x, y, w, h]: [i64; 4]| {
+        w > 0 && h > 0 && x >= wx && y >= wy && x + w <= wx + ww && y + h <= wy + wh
+    };
+    let mut es: Vec<(String, String, [i64; 4])> = raw
+        .into_iter()
+        .filter(|(role, _, rect, showing)| {
+            *showing && CONTROLS.contains(&role.as_str()) && inside(*rect)
+        })
+        .map(|(role, name, rect, _)| {
+            let name = match role.as_str() {
+                "password text" => String::new(),
+                _ => label(&name),
+            };
+            (role, name, rect)
+        })
+        .collect();
+    es.sort_by_key(|(_, _, r)| (r[1], r[0]));
+    es.into_iter()
+        .take(MOST_CONTROLS)
+        .enumerate()
+        .map(|(i, (role, name, rect))| Element {
+            n: i + 1,
+            role,
+            name,
+            rect,
+        })
+        .collect()
+}
+
+/// An app's name for a control as the model may see it: one line, no hidden or control
+/// characters, no double quote to end its quoting early, at most 40 characters.
+fn label(name: &str) -> String {
+    let spaced: String = name
+        .chars()
+        .map(|c| match c {
+            '"' => '\'',
+            c if c.is_whitespace() => ' ',
+            c => c,
+        })
+        .collect();
+    let one = clean_name(&spaced);
+    let one = one.split_whitespace().collect::<Vec<_>>().join(" ");
+    match one.chars().count() <= NAME_CHARS {
+        true => one,
+        false => one.chars().take(NAME_CHARS - 1).chain(['…']).collect(),
+    }
+}
+
+/// `Controls: 1 button "Send" (F4), 2 text field "To" (C2).`, each in the grid cell of its
+/// middle on a desk of `size`; empty when there are none.
+fn listed_elements(es: &[Element], size: (u32, u32)) -> String {
+    if es.is_empty() {
+        return String::new();
+    }
+    let one = |e: &Element| {
+        let role = match e.role.as_str() {
+            "push button" | "button" => "button",
+            "entry" | "text" => "text field",
+            "password text" => "password field",
+            r => r,
+        };
+        let (x, y) = middle(e, size);
+        let c = cell_name((x * COLS / size.0.max(1), y * ROWS / size.1.max(1)));
+        match e.name.is_empty() || e.role == "password text" {
+            true => format!("{} {role} ({c})", e.n),
+            false => format!("{} {role} \"{}\" ({c})", e.n, e.name),
+        }
+    };
+    let all: Vec<String> = es.iter().map(one).collect();
+    format!("Controls: {}.", all.join(", "))
+}
+
+/// The middle of a control, kept on a desk of `size`.
+fn middle(e: &Element, (w, h): (u32, u32)) -> (u32, u32) {
+    let [x, y, rw, rh] = e.rect;
+    let at = |v: i64, most: u32| v.clamp(0, most.saturating_sub(1) as i64) as u32;
+    (at(x + rw / 2, w), at(y + rh / 2, h))
+}
+
+/// A control's number: digits only, like "7".
+fn number(target: &str) -> Option<usize> {
+    let digits =
+        !target.is_empty() && target.len() <= 3 && target.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| target.parse().ok()).flatten()
+}
+
+fn no_control(n: usize) -> String {
+    format!("There is no control {n} in the last look. Look again.")
+}
+
+/// Whether control `was` is still where the last look saw it, with the same role and name.
+fn still_there(was: &Element, now: &[Element]) -> bool {
+    now.iter()
+        .any(|e| e.role == was.role && e.name == was.name && e.rect == was.rect)
+}
+
+/// A cell, a finer cell or a control's number: something a click or scroll can name.
+fn pointable(target: &str) -> bool {
+    number(target).is_some() || place(target).is_some()
+}
+
+/// The place `target` names on the last look, in the pixels of a picture of `img` size:
+/// the cell around its middle and its outline (x, y, width, height).
+fn spot(seen: &Seen, target: &str, img: (u32, u32)) -> Option<(Spot, (u32, u32, u32, u32))> {
+    let Some(n) = number(target) else {
+        let (c, fine) = place(target)?;
+        return Some((c, place_rect(c, fine, img)));
+    };
+    let e = seen.elements.iter().find(|e| e.n == n)?;
+    let (sw, sh) = (seen.size.0.max(1) as i64, seen.size.1.max(1) as i64);
+    let (iw, ih) = (img.0 as i64, img.1 as i64);
+    let [x, y, w, h] = e.rect;
+    let fit = |v: i64, most: i64| v.clamp(0, most) as u32;
+    let (x0, y0) = (fit(x * iw / sw, iw - 1), fit(y * ih / sh, ih - 1));
+    let (x1, y1) = (fit((x + w) * iw / sw, iw), fit((y + h) * ih / sh, ih));
+    let (mx, my) = (x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2);
+    let c = (mx * COLS / img.0.max(1), my * ROWS / img.1.max(1));
+    Some((c, (x0, y0, (x1 - x0).max(1), (y1 - y0).max(1))))
 }
 
 /// Where "F4" or "F4 b2" is: the cell, and the finer cell inside its block.
@@ -2075,23 +2432,37 @@ fn place_rect(
     )
 }
 
-/// The middle of the place, on a desk of `size` in its own units.
-fn aim(target: &str, size: (u32, u32)) -> Option<(u32, u32)> {
-    let (c, _) = place(target)?;
+/// The middle of the place, on a desk of `size` in its own units: a cell, a finer cell, or
+/// the control with that number in `elements` (the last look's).
+fn aim(target: &str, size: (u32, u32), elements: &[Element]) -> Result<(u32, u32), String> {
+    if let Some(n) = number(target) {
+        let e = elements
+            .iter()
+            .find(|e| e.n == n)
+            .ok_or_else(|| no_control(n))?;
+        return Ok(middle(e, size));
+    }
+    let (c, _) = place(target).ok_or(NO_PLACE)?;
     match target.split_whitespace().nth(1) {
-        Some(f) => fine_centre(c, f, size),
-        None => Some(centre(c, size)),
+        Some(f) => fine_centre(c, f, size).ok_or_else(|| NO_PLACE.into()),
+        None => Ok(centre(c, size)),
     }
 }
 
 /// The cells around the place, from the screen as it was seen, the place outlined in red.
-fn crop(img: &RgbaImage, target: &str) -> Option<Vec<u8>> {
-    let (c, fine) = place(target)?;
+fn crop(seen: &Seen, target: &str) -> Option<Vec<u8>> {
+    let img = &seen.img;
     let size = img.dimensions();
+    let (c, (x, y, w, h)) = spot(seen, target, size)?;
     let (bx, by, bw, bh) = block(c, size);
-    let (x, y, w, h) = place_rect(c, fine, size);
-    let mut out = imageops::crop_imm(img, bx, by, bw, bh).to_image();
-    outline(&mut out, (x - bx, y - by, w, h));
+    // a control bigger than the block widens it
+    let (x0, y0) = (bx.min(x), by.min(y));
+    let (x1, y1) = (
+        (bx + bw).max(x + w).min(size.0),
+        (by + bh).max(y + h).min(size.1),
+    );
+    let mut out = imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image();
+    outline(&mut out, (x - x0, y - y0, w, h));
     Some(png(&out))
 }
 
@@ -2102,13 +2473,51 @@ fn act_approval(what: String, seen: Option<&Seen>, target: &str) -> Approval {
         what,
         typed: None,
         note: None,
-        picture: seen.and_then(|s| crop(&s.img, target)),
+        picture: seen.and_then(|s| crop(s, target)),
+        rule: None,
+        group: None,
+        covers: None,
+        yes: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guard_ends_sway_and_then_the_crews_browser_profiles() {
+        let rt = tempfile::tempdir().unwrap();
+        let profile = rt.path().join("browse-0a1b");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::write(profile.join("Cookies"), "sid=ana").unwrap();
+        // a link named like a profile is never followed
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("keep"), "x").unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), rt.path().join("browse-link")).unwrap();
+        let mut sway = Command::new("sleep").arg("30").spawn().unwrap();
+        // the crew's browser, still on its profile a moment after Wilco goes
+        let mut browser = Command::new("sh")
+            .args(["-c", "sleep 0.6; true", "sh"])
+            .arg(&profile)
+            .spawn()
+            .unwrap();
+        let mut g = guard(sway.id(), rt.path()).unwrap();
+        // Wilco went, however it went: the guard's stdin closes
+        drop(g.stdin.take());
+        let _ = sway.wait();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(profile.exists(), "kept while its browser still names it");
+        let _ = browser.wait();
+        until(Duration::from_secs(3), || !profile.exists());
+        assert!(
+            !profile.exists(),
+            "the profile stayed after its browser went"
+        );
+        assert!(elsewhere.path().join("keep").exists());
+        assert!(rt.path().join("browse-link").symlink_metadata().is_ok());
+        let _ = g.wait();
+    }
 
     #[test]
     fn typing_refused_by_role_and_by_title() {
@@ -2318,12 +2727,9 @@ mod tests {
             size: (1280, 800),
             rect: None,
             planned: None,
+            elements: vec![],
         };
-        let pic = |s: &Seen| {
-            image::load_from_memory(&seen_png(s.img.clone(), s.planned.as_deref()))
-                .unwrap()
-                .to_rgba8()
-        };
+        let pic = |s: &Seen| image::load_from_memory(&seen_png(s)).unwrap().to_rgba8();
         let (cw, ch) = (1280 / 16, 800 / 9);
         let img = pic(&seen);
         assert_eq!(img.dimensions(), (1280, 800));
@@ -2351,6 +2757,7 @@ mod tests {
             size: (1280, 800),
             rect: None,
             planned: None,
+            elements: vec![],
         };
         let a = act_approval("Click F4 in Notes".into(), Some(&seen), "F4");
         assert_eq!(a.what, "Click F4 in Notes");
@@ -2634,5 +3041,188 @@ mod tests {
                 w(8, "firefox", "linia.ro \u{2014} Mozilla Firefox", false),
             ]
         );
+    }
+
+    fn el(n: usize, role: &str, name: &str, rect: [i64; 4]) -> Element {
+        Element {
+            n,
+            role: role.into(),
+            name: name.into(),
+            rect,
+        }
+    }
+
+    fn raw(role: &str, name: &str, rect: [i64; 4]) -> Raw {
+        (role.into(), name.into(), rect, true)
+    }
+
+    #[test]
+    fn controls_are_numbered_in_reading_order() {
+        let window = [0, 0, 800, 600];
+        let es = numbered(
+            vec![
+                raw("push button", "Send", [700, 500, 80, 30]),
+                raw("entry", "To", [10, 100, 300, 30]),
+                raw("label", "Hi", [10, 50, 100, 20]),
+                raw("push button", "Away", [900, 100, 80, 30]),
+                // a hidden one, and one left of "To" on the same row
+                (
+                    "push button".into(),
+                    "Hidden".into(),
+                    [10, 10, 80, 30],
+                    false,
+                ),
+                raw("check box", "Bold", [0, 100, 10, 30]),
+            ],
+            window,
+        );
+        assert_eq!(
+            es,
+            vec![
+                el(1, "check box", "Bold", [0, 100, 10, 30]),
+                el(2, "entry", "To", [10, 100, 300, 30]),
+                el(3, "push button", "Send", [700, 500, 80, 30]),
+            ]
+        );
+        // at most 30, the top ones
+        let many = (0..40)
+            .map(|i| raw("link", &format!("l{i}"), [0, 10 * i, 50, 10]))
+            .collect();
+        let es = numbered(many, window);
+        assert_eq!(es.len(), 30);
+        assert_eq!((es[0].n, es[0].name.as_str()), (1, "l0"));
+        assert_eq!((es[29].n, es[29].name.as_str()), (30, "l29"));
+    }
+
+    #[test]
+    fn control_labels_are_data_cut_and_cleaned() {
+        let long = "a".repeat(100);
+        let es = numbered(
+            vec![
+                raw("push button", "Ok\u{202E}\n\"now\" do this", [0, 0, 9, 9]),
+                raw("link", &long, [0, 10, 9, 9]),
+            ],
+            [0, 0, 100, 100],
+        );
+        assert_eq!(es[0].name, "Ok 'now' do this");
+        assert!(es[1].name.chars().count() <= 40, "{}", es[1].name);
+        let listed = listed_elements(&es, (100, 100));
+        assert!(
+            listed.starts_with("Controls: 1 button \"Ok 'now' do this\""),
+            "{listed}"
+        );
+    }
+
+    #[test]
+    fn controls_are_listed_with_their_cells() {
+        let es = [
+            el(1, "push button", "Send", [400, 300, 80, 30]),
+            el(2, "entry", "To", [100, 100, 200, 30]),
+            el(3, "combo box", "", [1200, 700, 60, 30]),
+            // newer AT-SPI names a push button "button"
+            el(4, "button", "Go", [0, 0, 10, 10]),
+        ];
+        assert_eq!(
+            listed_elements(&es, (1280, 800)),
+            "Controls: 1 button \"Send\" (F4), 2 text field \"To\" (C2), 3 combo box (P9), 4 button \"Go\" (A1)."
+        );
+        let kept = numbered(vec![raw("button", "Go", [0, 0, 10, 10])], [0, 0, 100, 100]);
+        assert_eq!(kept, vec![el(1, "button", "Go", [0, 0, 10, 10])]);
+        assert_eq!(listed_elements(&[], (1280, 800)), "");
+    }
+
+    #[test]
+    fn a_password_field_shows_no_name() {
+        let es = numbered(
+            vec![raw("password text", "hunter2", [100, 100, 200, 30])],
+            [0, 0, 1280, 800],
+        );
+        let listed = listed_elements(&es, (1280, 800));
+        assert!(listed.contains("1 password field (C2)"), "{listed}");
+        assert!(!listed.contains("hunter2"), "{listed}");
+        assert!(es.iter().all(|e| !e.name.contains("hunter2")));
+    }
+
+    #[test]
+    fn a_number_aims_at_its_control() {
+        let es = [
+            el(1, "entry", "To", [100, 100, 200, 30]),
+            el(2, "push button", "Send", [400, 300, 80, 30]),
+        ];
+        assert_eq!(aim("2", (1280, 800), &es), Ok((440, 315)));
+        // cells still aim as before
+        assert_eq!(aim("F4", (1280, 800), &es), Ok(centre((5, 3), (1280, 800))));
+        assert_eq!(aim("Q1", (1280, 800), &es), Err(NO_PLACE.into()));
+    }
+
+    #[test]
+    fn an_unknown_number_says_look_again() {
+        let es = [
+            el(1, "entry", "To", [100, 100, 200, 30]),
+            el(2, "push button", "Send", [400, 300, 80, 30]),
+        ];
+        assert_eq!(
+            aim("9", (1280, 800), &es),
+            Err("There is no control 9 in the last look. Look again.".into())
+        );
+        assert_eq!(
+            aim("0", (1280, 800), &[]),
+            Err("There is no control 0 in the last look. Look again.".into())
+        );
+        // digits only: anything else is not a number
+        assert_eq!(number("7"), Some(7));
+        for not in ["", "7a", "-1", "+7", "7 ", "١", "99999999999999999999"] {
+            assert_eq!(number(not), None, "{not:?}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_moved_or_went_is_refused() {
+        let was = el(2, "push button", "Send", [400, 300, 80, 30]);
+        // renumbered, same control in the same spot: fine
+        assert!(still_there(
+            &was,
+            &[el(5, "push button", "Send", [400, 300, 80, 30])]
+        ));
+        assert!(!still_there(
+            &was,
+            &[el(2, "push button", "Send", [400, 340, 80, 30])]
+        ));
+        assert!(!still_there(
+            &was,
+            &[el(2, "push button", "Delete", [400, 300, 80, 30])]
+        ));
+        assert!(!still_there(&was, &[]));
+    }
+
+    #[test]
+    fn a_number_approval_outlines_its_control() {
+        let mut seen = Seen {
+            img: RgbaImage::from_pixel(1280, 800, Rgba([255, 255, 255, 255])),
+            focused: None,
+            size: (1280, 800),
+            rect: None,
+            planned: None,
+            elements: vec![el(1, "push button", "Send", [400, 300, 80, 30])],
+        };
+        let a = act_approval("Click control 1 in Send".into(), Some(&seen), "1");
+        let img = image::load_from_memory(&a.picture.unwrap())
+            .unwrap()
+            .to_rgba8();
+        // F4's block, E3 to G5, starts at (320, 177): the button's left edge is red
+        let (bx, by) = (4 * 1280 / 16, 2 * 800 / 9);
+        assert_eq!(img.get_pixel(400 - bx, 310 - by).0, RED);
+        assert_eq!(
+            img.get_pixel(440 - bx, 315 - by).0,
+            [255; 4],
+            "its middle stays"
+        );
+        assert!(act_approval("x".into(), Some(&seen), "2").picture.is_none());
+        // the tray outlines it too
+        seen.planned = Some("1".into());
+        let tray = image::load_from_memory(&seen_png(&seen))
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(tray.get_pixel(400, 310).0, RED);
     }
 }

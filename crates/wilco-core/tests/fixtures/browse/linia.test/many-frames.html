@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Many frames</title>
+<h1>Many frames</h1>
+<script>
+  for (let n = 0; n < 8; n++) {
+    const f = document.createElement("iframe");
+    f.src = `http://other.test/frame.html?${n}`;
+    f.width = 200;
+    f.height = 60;
+    document.body.append(f);
+  }
+</script>

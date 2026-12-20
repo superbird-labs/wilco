@@ -6,10 +6,17 @@ import { el, short, mb, afterLine } from '../now.js';
 import { NAME } from '../roles.js';
 import { wing } from '../look/wing.js';
 import { ic } from '../look/icons.js';
-import { crewOf } from '../look/crew.js';
+import { crewOf, setLooks } from '../look/crew.js';
+import { FIT } from '../more.js';
 
 const ROLE = { ...NAME, draw: 'Draws' };
-const KINDS = { text: ['talk', 'talk-spoken', 'quick', 'talk-careful', 'work'], pictures: ['see'], voice: ['listen', 'voice', 'voice-to-voice'], drawing: ['draw'] };
+/* what a model does, in this order; the Library's filters (talk see hear speak draw) match these */
+const DOES = { talk: 'Talks', see: 'Sees', hear: 'Hears', speak: 'Speaks', draw: 'Draws' };
+export const doesOf = m => {
+  const c = m.can ?? {};
+  const on = { talk: c.talk || c.both, see: c.see || m.inputs?.includes('image'), hear: c.listen || c.both, speak: c.voice || c.both, draw: m.roles?.includes('draw') };
+  return Object.keys(DOES).filter(k => on[k]).map(k => DOES[k]);
+};
 const LOADING = ['Loading', 'Waking', 'Starting'];
 const pct = p => `${Math.round((p || 0) * 100)}%`;
 const gb1 = b => ((b ?? 0) / 2 ** 30).toFixed(1);
@@ -23,6 +30,14 @@ export const quantOf = id => QUANT.exec(id)?.[1] ?? '';
 export function fileLine(id, size) {
   const params = /(?:^|-)(E?\d+(?:\.\d+)?[BM](?:-A\d+(?:\.\d+)?B)?)(?=-|_|$)/i.exec(id)?.[1];
   return [params, quantOf(id), mb(size)].filter(Boolean).join(', ');
+}
+
+/* the card's file line: the size never splits across lines */
+function fileEl(m) {
+  const full = fileLine(m.id, m.size), size = mb(m.size);
+  const p = el('p', 'file', full.endsWith(size) ? full.slice(0, full.length - size.length) : full);
+  if (full.endsWith(size)) p.append(el('span', 'size', size));
+  return p;
 }
 
 /* test flight speeds, kept per model on this computer */
@@ -74,6 +89,13 @@ export function fitOf(size, memory) {
   // shortcut: the model's files only, not its context memory
   const word = !ram ? '' : !card ? 'On the processor' : size <= card ? 'On the card' : size <= card + ram ? 'Split with memory' : 'Too big for this computer';
   return { g, r, word, card, ram };
+}
+/* the bars drawn from the same fit word the card shows, so they cannot disagree */
+export function barsOf(m, memory) {
+  const card = memory?.gpu_total ?? 0, ram = memory?.ram_total ?? 0;
+  const g = m.fit === 'TooBig' ? card : Math.min(m.size, card);
+  const r = m.fit === 'Fast' ? 0 : m.fit === 'TooBig' ? ram : m.size - g;
+  return { g, r, card, ram };
 }
 /* two hairlines: what it takes of the card, and of the memory */
 export function fitBars({ g, r, card, ram }) {
@@ -270,7 +292,7 @@ export function drawGauge(h, { R = 150, sw = 22, fpx = 36, W = 420 } = {}) {
 }
 
 /* the Models page: the board, the dossier at #models/<id>; `remove(id, button)` takes one off the list */
-export function setupCrew({ root, invoke, Channel, remove }) {
+export function setupCrew({ root, invoke, Channel, remove, look }) {
   const $ = s => root.querySelector(s);
   let models = [], now = null, kind = 'all', open = null, flight = null, drawn = '';
   // a pressed Load now or Wake stays pressed until the model's state moves
@@ -287,11 +309,6 @@ export function setupCrew({ root, invoke, Channel, remove }) {
     if (s === 'Ready' || s === 'Unloading') return ['in-memory', 'In memory'];
     return ['asleep', 'Asleep'];
   }
-  const kindsOf = m => {
-    const k = Object.keys(KINDS).filter(k => m.roles.some(r => KINDS[k].includes(r)));
-    if (m.inputs?.includes('image') && !k.includes('pictures')) k.push('pictures');
-    return k.length ? k : ['text'];
-  };
   const jobs = m => m.roles.map(r => ROLE[r]).filter(Boolean);
   const btn = (cls, label, on) => {
     const b = el('button', `b-btn ${cls}`, label);
@@ -327,15 +344,21 @@ export function setupCrew({ root, invoke, Channel, remove }) {
       por.append(i);
     } else por.append(wing());
     por.append(el('span', 'state'));
+    // the portrait opens Make it yours (and not the dossier)
+    por.tabIndex = 0;
+    por.setAttribute('role', 'button');
+    por.setAttribute('aria-label', `Make ${nameOf(m.id)} yours`);
+    por.addEventListener('click', e => { e.stopPropagation(); look?.(m.id, por); });
+    por.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); look?.(m.id, por); } });
     const go = el('div', 'go');
     go.append(btn('b-primary wake', 'Wake', e => act('load', m, e.currentTarget, 'Waking…')), btn('details', 'Details', () => dossierOf(m.id)));
     const info = el('div', 'info');
-    const j = jobs(m), f2 = fit(m.size);
-    info.append(el('h3', '', nameOf(m.id)), el('p', 'file', fileLine(m.id, m.size)), el('p', 'who', crewOf(m.id).line),
+    const j = jobs(m), does = doesOf(m);
+    info.append(el('h3', '', nameOf(m.id)), ...(does.length ? [el('p', 'does', does.join(', '))] : []), fileEl(m), el('p', 'who', crewOf(m.id).line),
       el('p', j.length ? 'roles' : 'roles none', j.join(', ') || 'No job yet'));
-    if (f2.word) {
+    if (FIT[m.fit]) {
       const row = el('div', 'fitrow');
-      row.append(fitBars(f2), f2.word);
+      row.append(fitBars(barsOf(m, now?.memory)), FIT[m.fit]);
       info.append(row);
     }
     a.append(por, go, info);
@@ -357,7 +380,7 @@ export function setupCrew({ root, invoke, Channel, remove }) {
   }
   function drawBoard() {
     const q = $('#crew-search').value.trim().toLowerCase();
-    const shown = models.filter(m => (kind === 'all' || kindsOf(m).includes(kind)) && m.id.toLowerCase().includes(q));
+    const shown = models.filter(m => (kind === 'all' || doesOf(m).includes(DOES[kind])) && m.id.toLowerCase().includes(q));
     // the cards are made again only when who is shown, or the machine's size, changes
     const key = JSON.stringify([shown.map(m => m.id), now?.memory?.gpu_total, now?.memory?.ram_total]);
     const crew = $('.crew-page .crew');
@@ -374,6 +397,8 @@ export function setupCrew({ root, invoke, Channel, remove }) {
     drawBoard();
   });
   $('#crew-search').addEventListener('input', drawBoard);
+  $('.dos .big').addEventListener('click', () => { if (open) look?.(open, $('.dos .big')); });
+  $('.dos .big').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && open) { e.preventDefault(); look?.(open, $('.dos .big')); } });
   for (const b of root.querySelectorAll('.crew-page header .seg button')) b.addEventListener('click', () => {
     $('.crew-page').dataset.show = b.dataset.show;
     for (const x of root.querySelectorAll('.crew-page header .seg button')) x.setAttribute('aria-pressed', String(x === b));
@@ -387,6 +412,9 @@ export function setupCrew({ root, invoke, Channel, remove }) {
     const f = crewOf(m.id).face, big = $('.dos .big');
     big.replaceChildren();
     big.classList.toggle('none', !f);
+    big.tabIndex = 0;
+    big.setAttribute('role', 'button');
+    big.setAttribute('aria-label', `Make ${nameOf(m.id)} yours`);
     if (f) big.style.setProperty('--pic', `url("${f}")`);
     else big.append(wing());
     const h = $('#dossier-h');
@@ -468,18 +496,22 @@ export function setupCrew({ root, invoke, Channel, remove }) {
     }
     // the tool check, run once the flight lands
     const uses = fl.querySelector('.uses');
-    const said = mine?.uses == null ? mine?.unchecked && `Could not check tools: ${mine.unchecked}` : `Uses tools: ${mine.uses ? 'yes' : 'no'}`;
+    const said = mine?.checking ? 'Checking tools…' : mine?.stopped ? 'Tool check stopped.' : mine?.uses == null ? mine?.unchecked && `Could not check tools: ${mine.unchecked}` : `Uses tools: ${mine.uses ? 'yes' : 'no'}`;
     uses.hidden = mine?.state !== 'done' || !said;
     uses.textContent = said || '';
     const fly = $('#fly');
-    if (mine?.state === 'flying') {
+    if (mine?.state === 'flying' || mine?.checking) {
       fly.replaceChildren(ic('stop'), 'Stop');
       fly.disabled = false;
       fly.title = '';
     } else fly.replaceChildren('Test flight');
   }
   $('#fly').addEventListener('click', () => {
-    if (flight?.state === 'flying' && flight.id === open) return invoke('stop').catch(tell);
+    if ((flight?.state === 'flying' || flight?.checking) && flight.id === open) {
+      // a check that ends on Stop says so, whatever error it ends with
+      if (flight.checking) flight.stopped = true;
+      return invoke('stop').catch(tell);
+    }
     const on = new Channel(), f = { id: open, state: 'flying', text: '', speed: null, tokens: null, pieces: 0, t0: performance.now(), first: 0, last: 0 };
     flight = f;
     on.onmessage = ev => {
@@ -495,25 +527,44 @@ export function setupCrew({ root, invoke, Channel, remove }) {
         if (f.id === open) drawDossier();
       }
       else if (ev.kind === 'Failed') Object.assign(f, { state: 'failed', error: ev.text });
+      if (ev.kind === 'Done') {
+        f.checking = true;
+        invoke('tool_check', { id: f.id }).then(y => { f.uses = y; }, e => { f.unchecked = String(e); }).then(() => { f.checking = false; if (flight === f) drawFlight(); });
+      }
       drawFlight();
-      if (ev.kind === 'Done') invoke('tool_check', { id: f.id }).then(y => { f.uses = y; }, e => { f.unchecked = String(e); }).then(() => { if (flight === f) drawFlight(); });
       if (f.state !== 'flying') drawLive();
     };
     invoke('test_flight', { id: open, on }).catch(e => on.onmessage({ kind: 'Failed', text: String(e) }));
     drawFlight();
   });
 
+  /* the person's own names, faces and lines; the cards are made again when they change */
+  let lookKey = '';
+  async function loadLooks() {
+    const got = await invoke('looks').then(v => ({ v }), () => null);
+    if (!got) return;  // unreadable: the old looks stay
+    const l = got.v;
+    const k = JSON.stringify(l);
+    if (k === lookKey) return;
+    lookKey = k;
+    setLooks(l);
+    drawn = '';
+  }
   async function refresh() {
+    await loadLooks();
     models = await invoke('models').catch(() => []);
     drawBoard();
     drawDossier();
   }
   return {
     refresh,
+    /* read again (the panel may have changed them) and redraw */
+    async looks() { await loadLooks(); drawBoard(); drawDossier(); },
     tell,
     models: () => models,
-    fitLine(size) {
-      const f = fit(size);
+    /* `word`: the backend's fit word, so the bars never disagree with it */
+    fitLine(size, word) {
+      const f = word ? barsOf({ size, fit: word }, now?.memory) : fit(size);
       return f.ram ? [fitBars(f), f.r ? (f.g ? `${mb(f.g)} card, ${mb(f.r)} memory` : `${mb(f.r)} memory`) : `${mb(f.g)} card`] : [];
     },
     /* `id`: the dossier to show, or none for the board */

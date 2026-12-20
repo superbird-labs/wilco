@@ -6,7 +6,7 @@ import { crewOf } from './look/crew.js';
 import { wing } from './look/wing.js';
 import { ic } from './look/icons.js';
 
-const FIT = { Fast: 'Runs on the graphics card', Slower: 'Runs, split with memory', TooBig: 'Too big for this computer' };
+export const FIT = { Fast: 'Runs on the graphics card', Slower: 'Runs, split with memory', TooBig: 'Too big for this computer' };
 const gb = b => `${(b / 2 ** 30).toFixed(1)} GB`;
 const button = (label, on, icon) => {
   const b = el('button', 'b-btn b-secondary', label);
@@ -33,18 +33,30 @@ export async function afterRestart(invoke) {
 /* how long is left, as people say it: "about 1 min 45 s" */
 const left = s => (s < 60 ? `${Math.ceil(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`);
 
+const WAIT = 'A download is running. Wait for it, or stop it.';
+const NO_SUM = 'The host publishes no checksum for this file, so Wilco cannot check it arrived whole.';
+const SOURCES = { hf: 'Hugging Face', modelscope: 'ModelScope' };
+
 /* `list` gets the found models; `form` holds the search box; `onAdded` runs once a download is in the engine;
    `aboard(name)` says a model is on disk already; `fitLine(size)` draws how it would sit on the card and in memory */
 export function setupMore({ list, form, invoke, Channel, onAdded = () => {}, aboard = () => false, fitLine = () => [] }) {
   const find = form.querySelector('input');
-  let found = [], plans = {}, fetching = null;
+  const page = form.closest('.add-page') ?? form;
+  const linkForm = page.querySelector('form.link'), computer = page.querySelector('#from-computer');
+  let found = [], plans = {}, fetching = null, from = 'hf';
+
+  /* a found model, a link or a file from this computer: where it lives, its name, and how it would fit */
+  const keyOf = f => (f.kind ? f.repo : `${from}:${f.repo}`);
+  const planOf = f => (f.kind === 'link' ? { quant: '', size: f.link.size, fit: f.link.fit } : f.kind === 'file' ? { quant: '', size: f.local.size, fit: f.local.fit } : plans[keyOf(f)]);
+  const hostOf = u => { try { return new URL(u).host; } catch { return ''; } };
 
   function row(f) {
     const li = el('li', 'row');
     li.dataset.repo = f.repo;
-    const [who, name] = f.repo.split('/');
-    const plan = plans[f.repo];
-    const dl = fetching && fetching.repo === f.repo ? fetching : null;
+    const [who, name] = f.kind === 'link' ? [hostOf(f.link.url), f.link.name.replace(/\.gguf$/i, '')]
+      : f.kind === 'file' ? ['this computer', f.local.name.replace(/\.gguf$/i, '')] : f.repo.split('/');
+    const plan = planOf(f);
+    const dl = fetching && fetching.repo === keyOf(f) ? fetching : null;
     li.dataset.state = dl ? dl.kind : '';
     const going = dl?.kind === 'Progress';
     if (going) li.classList.add('dl', 'card');
@@ -59,7 +71,7 @@ export function setupMore({ list, form, invoke, Channel, onAdded = () => {}, abo
     fit.append(el('b', '', plan ? plan.error || FIT[plan.fit] : ''));
     if (plan && !plan.error) {
       const ln = el('div', 'ln');
-      const [bars, words] = fitLine(plan.size);
+      const [bars, words] = fitLine(plan.size, plan.fit);
       if (bars) ln.append(bars, el('small', '', words));
       fit.append(ln);
     }
@@ -73,16 +85,31 @@ export function setupMore({ list, form, invoke, Channel, onAdded = () => {}, abo
     const acts = el('div', 'acts');
     if (going) {
       acts.append(button('Stop', () => invoke('stop_download'), 'stop'));
+    } else if (f.kind === 'file' && plan.fit !== 'TooBig') {
+      // a copy leaves the original where it is; "Use where it is" links to it
+      const busy = fetching && fetching.kind === 'Progress';
+      for (const [label, symlink] of [['Copy into models', false], ['Use where it is', true]]) {
+        const b = button(label, () => get(f, { symlink }));
+        b.disabled = !!busy;
+        acts.append(b);
+      }
+      if (busy) acts.append(el('p', 'why', WAIT));
     } else if (aboard(name.replace(/-GGUF$/i, ''))) {
       const st = el('span', 'st');
       st.append(face ? Object.assign(el('img', 'av'), { src: face, alt: '' }) : wing(), 'Aboard');
       acts.append(st);
-    } else if (plan?.fit !== 'TooBig') {
-      const b = button('Download', () => get(f.repo), 'download');
-      b.disabled = !plan || !!plan.error || (fetching && fetching.kind === 'Progress');
+    } else if (plan?.fit !== 'TooBig' && !plan?.error) {
+      const b = button('Download', () => get(f), 'download');
+      const busy = fetching && fetching.kind === 'Progress';
+      b.disabled = !plan || !!busy;
       acts.append(b);
+      // a button that cannot be pressed says why, in one line
+      if (!plan) acts.append(el('p', 'why', 'Checking how it fits…'));
+      else if (busy) acts.append(el('p', 'why', WAIT));
     }
     const meta = el('p', 'meta', bits.filter(Boolean).join(', '));
+    // a link with no published checksum is said so before the yes
+    const warn = f.kind === 'link' && !f.link.sha256 ? el('p', 'warn', NO_SUM) : null;
     if (going) {
       // coming aboard: what is done, how fast, and how long is left
       const status = el('p', 'status');
@@ -90,7 +117,7 @@ export function setupMore({ list, form, invoke, Channel, onAdded = () => {}, abo
       status.append(el('span', 'radio', 'Downloading.'), ' ', el('span', 'live', dl.text), rate);
       top.append(meta);
       li.append(pf, top, bar, status, acts);
-    } else li.append(pf, top, meta, fit, acts);
+    } else li.append(pf, top, meta, ...(warn ? [warn] : []), fit, acts);
     return li;
   }
 
@@ -106,9 +133,9 @@ export function setupMore({ list, form, invoke, Channel, onAdded = () => {}, abo
     list.replaceChildren(...dl, head(), ...rows.filter(r => !dl.includes(r)));
   };
 
-  function get(repo) {
-    const on = new Channel();
-    fetching = { repo, kind: 'Progress', done: 0, total: plans[repo]?.size || 0, text: 'Starting' };
+  function get(f, opts = {}) {
+    const on = new Channel(), repo = keyOf(f);
+    fetching = { repo, kind: 'Progress', done: 0, total: planOf(f)?.size || 0, text: 'Starting' };
     on.onmessage = async ev => {
       if (ev.kind === 'Progress') {
         // the speed, smoothed over the pieces so far
@@ -127,15 +154,23 @@ export function setupMore({ list, form, invoke, Channel, onAdded = () => {}, abo
       }
       draw();
     };
-    invoke('download', { repo, on }).catch(e => on.onmessage({ kind: 'Failed', text: String(e) }));
+    // the size sent is the one the person saw: the app checks it again before fetching
+    const call = f.kind === 'link' ? invoke('download_link', { url: f.typed, size: f.link.size, on })
+      : f.kind === 'file' ? invoke('add_file', { path: f.local.path, symlink: opts.symlink, on })
+      : invoke('download', { repo: f.repo, from, on });
+    call.catch(e => on.onmessage({ kind: 'Failed', text: String(e) }));
     draw();
   }
 
   async function search(query) {
-    list.replaceChildren(el('li', 'note', 'Looking on Hugging Face…'));
+    list.replaceChildren(el('li', 'note', `Looking on ${SOURCES[from]}…`));
+    const asked = from;
     try {
-      found = await invoke('search', { query }) || [];
+      const reply = await invoke('search', { query, from });
+      if (asked !== from) return;
+      found = reply || [];
     } catch (e) {
+      if (asked !== from) return;
       found = [];
       return list.replaceChildren(el('li', 'note', String(e)));
     }
@@ -144,13 +179,66 @@ export function setupMore({ list, form, invoke, Channel, onAdded = () => {}, abo
     if (!found.length) return list.replaceChildren(el('li', 'note', 'Nothing found. Try another name.'));
     draw();
     for (const f of found) {
-      if (plans[f.repo] && !plans[f.repo].error) continue;
-      invoke('plan', { repo: f.repo })
-        .then(p => { plans[f.repo] = p; }, e => { plans[f.repo] = { error: String(e) }; })
-        .finally(draw);
+      const k = keyOf(f);
+      if (plans[k] && !plans[k].error) continue;
+      invoke('plan', { repo: f.repo, from })
+        .then(p => { plans[k] = p; }, e => { plans[k] = { error: String(e) }; })
+        .finally(() => { if (asked === from) draw(); });
     }
   }
 
   form.addEventListener('submit', e => { e.preventDefault(); search(find.value.trim() || null); });
+
+  // where to look: Hugging Face or ModelScope
+  const label = form.querySelector('.hidden');
+  for (const b of page.querySelectorAll('.from button')) b.addEventListener('click', () => {
+    if (b.dataset.from === from) return;
+    from = b.dataset.from;
+    for (const x of page.querySelectorAll('.from button')) x.setAttribute('aria-pressed', String(x === b));
+    find.placeholder = `Find a model on ${SOURCES[from]}`;
+    if (label) label.textContent = find.placeholder;
+    list.setAttribute('aria-label', `Found on ${SOURCES[from]}`);
+    const hint = form.querySelector('.hint');
+    if (hint) hint.textContent = '';
+    search(find.value.trim() || null);
+  });
+
+  // a link: its size, fit and checksum are shown before anything is fetched
+  const show = f => {
+    found = [f];
+    const hint = form.querySelector('.hint');
+    if (hint) hint.textContent = '';
+    draw();
+  };
+  linkForm?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const url = linkForm.querySelector('#link').value.trim();
+    const go = linkForm.querySelector('button[type="submit"]');
+    if (!url) return;
+    go.disabled = true;
+    list.replaceChildren(el('li', 'note', 'Looking at the link…'));
+    try {
+      const link = await invoke('probe_link', { url });
+      // the typed link is what is sent back: its final address may carry no file name
+      show({ kind: 'link', repo: `link:${link.name}`, typed: url, link });
+    } catch (err) {
+      found = [];
+      list.replaceChildren(el('li', 'note', String(err)));
+    } finally {
+      go.disabled = false;
+    }
+  });
+  computer?.addEventListener('click', async () => {
+    computer.disabled = true;
+    try {
+      const local = await invoke('pick_model_file');
+      if (local) show({ kind: 'file', repo: `file:${local.name}`, local });
+    } catch (err) {
+      found = [];
+      list.replaceChildren(el('li', 'note', String(err)));
+    } finally {
+      computer.disabled = false;
+    }
+  });
   return { search };
 }

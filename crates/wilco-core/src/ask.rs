@@ -21,7 +21,7 @@ pub enum Piece {
     Words(String),
     Done(Speed),
     Failed(String),
-    /// A tool step began; `tool` is doc, globe, monitor, eye or check.
+    /// A tool step began; `tool` is doc, monitor, compass, eye or check.
     Step {
         id: String,
         tool: String,
@@ -45,7 +45,44 @@ pub enum Piece {
         typed: Option<String>,
         note: Option<String>,
         picture: Option<String>,
+        /// Why it asked (the workshop's rule line) and the rule's group.
+        rule: Option<String>,
+        group: Option<String>,
+        /// The tool that asks (`write_file`, `run`…), so a page names the act from it.
+        tool: Option<String>,
+        /// The yes button's own words on an always-ask card ("Send it"); omitted when `None`.
+        yes: Option<String>,
     },
+    /// The model is asked again: drop the words and thinking this turn showed.
+    Retry,
+    /// Step `id` saved a PDF the person may read in Documents (Read it); `path` is for the panel,
+    /// never the model.
+    ReadIt {
+        id: String,
+        path: String,
+    },
+    /// The person said yes to step `id`: it runs now, nothing waits for them. For a card shown in
+    /// the middle of a step (`<step>.<k>`), sent whatever the answer: that card no longer waits.
+    Answered {
+        id: String,
+    },
+    /// Call `index`'s argument text added since its last draft (the page appends); `cut`: the
+    /// drafts stop here, though the call goes on.
+    CallDraft {
+        index: u64,
+        name: String,
+        args: String,
+        cut: bool,
+    },
+    /// The workshop: model turn `n` of `of`, `secs` of `of_secs` gone, `used` percent of the context.
+    Turn {
+        n: usize,
+        of: usize,
+        secs: u64,
+        of_secs: u64,
+        used: u8,
+    },
+    Shop(crate::workshop::event::Event),
 }
 
 /// `{kind, text}` for most; `Done` is flat: `{kind:"Done", tokens?, per_second?}`.
@@ -65,6 +102,12 @@ impl Serialize for Piece {
             Piece::Failed(t) => {
                 m.serialize_entry("kind", "Failed")?;
                 m.serialize_entry("text", t)?;
+            }
+            Piece::Retry => m.serialize_entry("kind", "Retry")?,
+            Piece::ReadIt { id, path } => {
+                m.serialize_entry("kind", "ReadIt")?;
+                m.serialize_entry("id", id)?;
+                m.serialize_entry("path", path)?;
             }
             Piece::Done(sp) => {
                 m.serialize_entry("kind", "Done")?;
@@ -104,6 +147,10 @@ impl Serialize for Piece {
                 typed,
                 note,
                 picture,
+                rule,
+                group,
+                tool,
+                yes,
             } => {
                 m.serialize_entry("kind", "Approve")?;
                 m.serialize_entry("id", id)?;
@@ -111,6 +158,46 @@ impl Serialize for Piece {
                 opt(&mut m, "typed", typed)?;
                 opt(&mut m, "note", note)?;
                 opt(&mut m, "picture", picture)?;
+                opt(&mut m, "rule", rule)?;
+                opt(&mut m, "group", group)?;
+                opt(&mut m, "tool", tool)?;
+                opt(&mut m, "yes", yes)?;
+            }
+            Piece::Answered { id } => {
+                m.serialize_entry("kind", "Answered")?;
+                m.serialize_entry("id", id)?;
+            }
+            Piece::CallDraft {
+                index,
+                name,
+                args,
+                cut,
+            } => {
+                m.serialize_entry("kind", "CallDraft")?;
+                m.serialize_entry("index", index)?;
+                m.serialize_entry("name", name)?;
+                m.serialize_entry("args", args)?;
+                if *cut {
+                    m.serialize_entry("cut", cut)?;
+                }
+            }
+            Piece::Turn {
+                n,
+                of,
+                secs,
+                of_secs,
+                used,
+            } => {
+                m.serialize_entry("kind", "Turn")?;
+                m.serialize_entry("n", n)?;
+                m.serialize_entry("of", of)?;
+                m.serialize_entry("secs", secs)?;
+                m.serialize_entry("of_secs", of_secs)?;
+                m.serialize_entry("used", used)?;
+            }
+            Piece::Shop(e) => {
+                m.serialize_entry("kind", "Shop")?;
+                m.serialize_entry("e", e)?;
             }
         }
         m.end()
@@ -492,9 +579,27 @@ mod tests {
                 what: "Click".into(),
                 typed: None,
                 note: None,
-                picture: None
+                picture: None,
+                rule: None,
+                group: None,
+                tool: None,
+                yes: None,
             }),
             json!({"kind":"Approve","id":"s2","what":"Click"})
+        );
+        assert_eq!(
+            j(Piece::Approve {
+                id: "s2".into(),
+                what: "Write src/a.rs".into(),
+                typed: None,
+                note: None,
+                picture: None,
+                rule: None,
+                group: None,
+                tool: Some("write_file".into()),
+                yes: None,
+            }),
+            json!({"kind":"Approve","id":"s2","what":"Write src/a.rs","tool":"write_file"})
         );
         assert_eq!(
             j(Piece::Approve {
@@ -502,9 +607,89 @@ mod tests {
                 what: "Type".into(),
                 typed: Some("hi".into()),
                 note: Some("n".into()),
-                picture: Some("data:image/png;base64,AA".into())
+                picture: Some("data:image/png;base64,AA".into()),
+                rule: Some("Asked because deletes are on the risky list.".into()),
+                group: Some("deletes".into()),
+                tool: None,
+                yes: None,
             }),
-            json!({"kind":"Approve","id":"s2","what":"Type","typed":"hi","note":"n","picture":"data:image/png;base64,AA"})
+            json!({"kind":"Approve","id":"s2","what":"Type","typed":"hi","note":"n","picture":"data:image/png;base64,AA",
+                "rule":"Asked because deletes are on the risky list.","group":"deletes"})
+        );
+    }
+
+    #[test]
+    fn approve_with_yes_serializes_flat() {
+        use serde_json::json;
+        let j = |p: Piece| serde_json::to_value(&p).unwrap();
+        let a = |yes: Option<&str>| Piece::Approve {
+            id: "step2.1".into(),
+            what: "The page wants to go to other.test, which is not on this job's list.".into(),
+            typed: None,
+            note: None,
+            picture: None,
+            rule: None,
+            group: Some("always".into()),
+            tool: Some("browse".into()),
+            yes: yes.map(Into::into),
+        };
+        assert_eq!(
+            j(a(Some("Go there"))),
+            json!({"kind":"Approve","id":"step2.1",
+                "what":"The page wants to go to other.test, which is not on this job's list.",
+                "group":"always","tool":"browse","yes":"Go there"})
+        );
+        assert!(j(a(None)).get("yes").is_none());
+    }
+
+    #[test]
+    fn new_pieces_serialize_flat() {
+        use crate::workshop::event::Event;
+        use serde_json::json;
+        let j = |p: Piece| serde_json::to_value(p).unwrap();
+        assert_eq!(
+            j(Piece::CallDraft {
+                index: 0,
+                name: "write_file".into(),
+                args: "{\"path\":\"src/ma".into(),
+                cut: false
+            }),
+            json!({"kind":"CallDraft","index":0,"name":"write_file","args":"{\"path\":\"src/ma"})
+        );
+        assert_eq!(
+            j(Piece::CallDraft {
+                index: 1,
+                name: "write_file".into(),
+                args: "x".into(),
+                cut: true
+            }),
+            json!({"kind":"CallDraft","index":1,"name":"write_file","args":"x","cut":true})
+        );
+        assert_eq!(
+            j(Piece::Turn {
+                n: 3,
+                of: 60,
+                secs: 42,
+                of_secs: 1800,
+                used: 17
+            }),
+            json!({"kind":"Turn","n":3,"of":60,"secs":42,"of_secs":1800,"used":17})
+        );
+        assert_eq!(
+            j(Piece::Shop(Event::Out {
+                who: "model".into(),
+                text: "ok\n".into()
+            })),
+            json!({"kind":"Shop","e":{"type":"out","who":"model","text":"ok\n"}})
+        );
+        assert_eq!(
+            j(Piece::Shop(Event::CmdEnd {
+                who: "you".into(),
+                exit: Some(0),
+                ms: 12,
+                why: None
+            })),
+            json!({"kind":"Shop","e":{"type":"cmd_end","who":"you","exit":0,"ms":12,"why":null}})
         );
     }
     #[test]
@@ -517,6 +702,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Piece::Words("a".into())).unwrap(),
             serde_json::json!({"kind": "Words", "text": "a"})
+        );
+        assert_eq!(
+            serde_json::to_value(Piece::Retry).unwrap(),
+            serde_json::json!({"kind": "Retry"})
         );
     }
 

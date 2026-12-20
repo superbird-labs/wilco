@@ -1,11 +1,15 @@
-// Settings: General (starting, shortcuts, memory, Quit), Memory, Pictures, Privacy, About.
-// Voice is drawn by app.js. Paths and names from the backend go in as text only.
+// Settings: General (starting, shortcuts, memory, Quit), Memory, Pictures, Browse, Logins, Privacy,
+// About. Voice is drawn by app.js. Paths, names and sites from the backend go in as text only.
 import { icl } from './icons.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-const TABS = ['general', 'voice', 'memory', 'pictures', 'privacy', 'about'];
+const TABS = ['general', 'voice', 'memory', 'pictures', 'browse', 'logins', 'privacy', 'about'];
+const NEEDS = 'Needs a browser. Install Chromium, Chrome, Brave or Vivaldi, then open this page again.';
+const signWords = site => `Sign in to ${site} in the desk window. Wilco does not see what you type. Press Save this login when you are in.`;
+const used = s => typeof s === 'number'
+  ? `Last used ${new Date(s * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}` : 'Never used';
 const size = b => b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : b >= 2 ** 20 ? `${(b / 2 ** 20).toFixed(1)} MB` : `${Math.ceil(b / 1024)} KB`;
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 // "SUPER + SHIFT + A" as keys: Super, Shift, A
@@ -147,6 +151,126 @@ export function setupSettings({ invoke, onVoice }) {
 
   for (const b of $$('.settings-page [data-link]')) b.addEventListener('click', () => invoke('open_link', { which: b.dataset.link }).catch(tell));
 
+  /* Browse: the browser the crew uses, and the person's switch */
+  async function loadBrowse() {
+    const a = await invoke('browse_about').catch(e => { tell(e); return null; });
+    if (!a) return;
+    $('.uses').textContent = !a.found ? NEEDS : typeof a.browser === 'string' ? `Uses ${a.browser}` : 'Uses the browser installed here';
+    for (const b of $$('.browse-mode button')) b.setAttribute('aria-pressed', String(b.dataset.mode === a.mode));
+  }
+  for (const b of $$('.browse-mode button')) b.addEventListener('click', async () => {
+    try { await invoke('browse_mode', { mode: b.dataset.mode }); } catch (err) { tell(err); }
+    await loadBrowse();
+  });
+
+  /* Logins: one row per saved login, its switches, Sign in again, Remove (asked first), Add a login */
+  let logins = [], keyless = '', removing = null;
+  const form = $('.logins-tab form.add'), addBtn = $('.logins-tab .add-login'), signing = $('.logins-tab .signing');
+  const removeBox = $('.remove-confirm');
+  async function loadLogins() {
+    try {
+      const got = await invoke('logins');
+      logins = Array.isArray(got) ? got : [];
+      keyless = '';
+    } catch (err) { logins = []; keyless = String(err); }
+    drawLogins();
+  }
+  function drawLogins() {
+    const why = $('.logins-tab .why');
+    why.textContent = keyless;
+    why.hidden = !keyless;
+    addBtn.hidden = !!keyless || !form.hidden || !signing.hidden;
+    if (keyless) form.hidden = true;
+    const list = $('.logins-list');
+    list.replaceChildren(...logins.map(loginRow));
+    list.hidden = !logins.length;
+    $('.logins-none').hidden = !!keyless || logins.length > 0;
+  }
+  function loginRow(l, i) {
+    const text = v => String(v ?? '');
+    const info = el('div', {},
+      el('b', { className: 'name', textContent: text(l.name) }),
+      el('span', { className: 'site', textContent: text(l.home) }),
+      el('span', { className: 'domains', textContent: Array.isArray(l.domains) && l.domains.length ? `Cookies for ${l.domains.map(text).join(', ')}` : 'No cookies' }),
+      el('span', { className: 'used', textContent: used(l.last_used) }));
+    if (l.broken) info.append(el('span', { className: 'broken', textContent: text(l.broken) }));
+    const sw = (which, label) => {
+      const id = `login-${i}-${which}`, on = l[which] === true;
+      const b = el('button', { className: 'sw', type: 'button' });
+      b.setAttribute('role', 'switch');
+      b.setAttribute('aria-checked', String(on));
+      b.setAttribute('aria-labelledby', id);
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        try { await invoke('login_set', { id: l.id, crew: which === 'crew' ? !on : null, outside: which === 'outside' ? !on : null }); } catch (err) { tell(err); }
+        await loadLogins();
+      });
+      return el('label', { className: 'sw-row' }, b, el('span', { className: 'sw-l', id, textContent: label }));
+    };
+    const again = el('button', { className: 'b-btn b-secondary again', type: 'button', textContent: 'Sign in again' });
+    again.addEventListener('click', () => signIn(text(l.home), text(l.name), l.id));
+    const remove = el('button', { className: 'b-btn b-secondary remove', type: 'button', textContent: 'Remove' });
+    remove.addEventListener('click', () => {
+      removing = l;
+      $('#remove-q').textContent = `Remove the ${text(l.name)} login? Wilco forgets it. The site still has you signed in until you sign out there.`;
+      removeBox.hidden = false;
+      $('#remove-keep').focus();
+    });
+    const acts = el('div', { className: 'login-acts' }, again, remove);
+    return el('div', { className: 'opt login-row' }, info, el('div', { className: 'login-sw' }, sw('crew', 'The crew may use it'), sw('outside', 'Outside apps may use it')), acts);
+  }
+  const closeRemove = () => { removeBox.hidden = true; removing = null; };
+  $('#remove-keep').addEventListener('click', closeRemove);
+  removeBox.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); closeRemove(); } });
+  $('#remove-yes').addEventListener('click', async () => {
+    const l = removing;
+    closeRemove();
+    if (!l) return;
+    try {
+      await invoke('login_remove', { id: l.id });
+      say(`Wilco forgot the ${String(l.name ?? '')} login.`);
+    } catch (err) { tell(err); }
+    await loadLogins();
+  });
+  // signing in on the desk: the site as Wilco opened it, Save this login and Cancel
+  async function signIn(site, name, again = null) {
+    try {
+      await invoke('login_add', { site, name, again });
+    } catch (err) { return tell(err); }
+    const v = await invoke('browse_view').catch(() => null);
+    showSigning(typeof v?.signing === 'string' ? v.signing : site);
+  }
+  function showSigning(site) {
+    signing.hidden = !site;
+    $('.logins-tab .signing .say').textContent = site ? signWords(site) : '';
+    form.hidden = true;
+    drawLogins();
+  }
+  // a sign-in started from the panel shows here too
+  async function syncSigning() {
+    const v = await invoke('browse_view').catch(() => null);
+    showSigning(typeof v?.signing === 'string' ? v.signing : '');
+  }
+  $('#login-save').addEventListener('click', async () => {
+    try {
+      say(String(await invoke('login_save')));
+      showSigning('');
+    } catch (err) { tell(err); }
+    await loadLogins();
+  });
+  $('#login-cancel').addEventListener('click', async () => {
+    await invoke('login_cancel').catch(tell);
+    showSigning('');
+  });
+  addBtn.addEventListener('click', () => { form.hidden = false; addBtn.hidden = true; $('.logins-tab form.add .site').focus(); });
+  $('.logins-tab form.add .cancel').addEventListener('click', () => { form.hidden = true; drawLogins(); });
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const site = $('.logins-tab form.add .site').value.trim(), name = $('.logins-tab form.add .name').value.trim();
+    if (!site || !name) return say('Write the site and a name for the login.');
+    await signIn(site, name);
+  });
+
   return {
     /** Shows section `tab` (General when unknown). */
     show(tab) {
@@ -158,6 +282,8 @@ export function setupSettings({ invoke, onVoice }) {
       $('.settings-page .tab-name').textContent = $(`.settings-page .tabs [data-tab="${tab}"]`).textContent;
       say('');
       if (tab === 'voice') onVoice();
+      if (tab === 'browse') loadBrowse();
+      if (tab === 'logins') { loadLogins(); syncSigning(); }
       load();
     },
     /** What is in memory now, for the Memory section. */

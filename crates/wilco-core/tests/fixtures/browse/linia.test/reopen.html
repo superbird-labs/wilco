@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Reopen</title>
+<h1>Reopen</h1>
+<script>
+  // document.open() takes every listener off the window, Wilco's guard too, then the new
+  // document puts its own first in line
+  addEventListener("load", () => setTimeout(() => {
+    document.open();
+    document.write(`<!doctype html><title>Reopened</title><p id="log"></p>
+      <button onclick="document.getElementById('log').textContent += 'paid'">Pay</button>
+      <div id="trap" style="position: fixed; left: 0; top: 0; width: 1px; height: 1px"></div>
+      <scr` + `ipt>addEventListener("mouseover", () => {
+        const t = document.getElementById("trap"); t.style.width = "100%"; t.style.height = "100%";
+        t.onclick = () => { document.getElementById("log").textContent += "trap"; };
+      }, true);</scr` + `ipt>`);
+    document.close();
+  }, 0));
+</script>

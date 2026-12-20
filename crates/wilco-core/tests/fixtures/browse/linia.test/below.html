@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Below</title>
+<h1>Below</h1>
+<div style="height: 2400px">Far above the box</div>
+<input id="box" aria-label="Reply">
+<button id="send" onclick="document.getElementById('log').textContent = 'sent: ' + document.getElementById('box').value">Send</button>
+<p id="log"></p>
+<!-- outside the page on the left, where no scroll can reach -->
+<button style="position: absolute; left: -5000px; top: 10px">Far left</button>
+<div style="height: 1200px"></div>

@@ -246,7 +246,7 @@ pub fn download_from(
         hub::fetch(
             &url(base, f),
             f.size,
-            &f.sha256,
+            Some(&f.sha256),
             dest,
             &mut done,
             total,

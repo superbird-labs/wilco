@@ -234,6 +234,23 @@ pub fn download_from(
     on: &mut dyn FnMut(u64, u64),
     stop: &AtomicBool,
 ) -> Result<PathBuf, String> {
+    download_at(
+        &|p| format!("{base}/{}/resolve/main/{p}", pick.repo),
+        pick,
+        models_dir,
+        on,
+        stop,
+    )
+}
+
+/// [`download_from`] for any host: `file_url` turns a `HubFile.path` into its address.
+pub fn download_at(
+    file_url: &dyn Fn(&str) -> String,
+    pick: &Pick,
+    models_dir: &Path,
+    on: &mut dyn FnMut(u64, u64),
+    stop: &AtomicBool,
+) -> Result<PathBuf, String> {
     check_dir(models_dir)?;
     let name = base_name(&pick.repo);
     let named = |n: &str| !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\\']);
@@ -264,9 +281,15 @@ pub fn download_from(
             on(done, pick.size);
             continue;
         }
-        let url = format!("{base}/{}/resolve/main/{}", pick.repo, f.path);
         fetch(
-            &url, f.size, &f.sha256, &dest, &mut done, pick.size, on, stop,
+            &file_url(&f.path),
+            f.size,
+            Some(&f.sha256),
+            &dest,
+            &mut done,
+            pick.size,
+            on,
+            stop,
         )?;
     }
     Ok(dir.join(base_name(&pick.files[0].path)))
@@ -274,11 +297,11 @@ pub fn download_from(
 
 /// How long a download may send nothing before it is given up (the part is kept).
 #[cfg(not(test))]
-const STALL: std::time::Duration = std::time::Duration::from_secs(60);
+pub(crate) const STALL: std::time::Duration = std::time::Duration::from_secs(60);
 #[cfg(test)]
-const STALL: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const STALL: std::time::Duration = std::time::Duration::from_secs(1);
 
-fn fetcher() -> ureq::Agent {
+pub(crate) fn fetcher() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout_read(STALL)
@@ -315,18 +338,43 @@ impl Drop for Claim {
 /// Fetches `url` to `dest` through `<dest>.part`, carrying on from a part an
 /// earlier try left behind. The part becomes `dest` only when its SHA-256
 /// matches; a damaged one is removed, a stopped or broken-off one is kept for
-/// the next try. `done` counts bytes of a larger download of `total`.
+/// the next try. `None` means the host published no checksum: the bytes are
+/// kept unchecked. `done` counts bytes of a larger download of `total`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fetch(
     url: &str,
     size: u64,
-    sha256: &str,
+    sha256: Option<&str>,
     dest: &Path,
     done: &mut u64,
     total: u64,
     on: &mut dyn FnMut(u64, u64),
     stop: &AtomicBool,
 ) -> Result<(), String> {
+    fetch_with(None, url, size, sha256, dest, done, total, on, stop)
+}
+
+/// [`fetch`] through the given agent (a link's pinned, redirect-free one);
+/// whatever agent it is, a redirect that is still unfollowed is an error.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fetch_with(
+    agent: Option<&ureq::Agent>,
+    url: &str,
+    size: u64,
+    sha256: Option<&str>,
+    dest: &Path,
+    done: &mut u64,
+    total: u64,
+    on: &mut dyn FnMut(u64, u64),
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let agent = || agent.cloned().unwrap_or_else(fetcher);
+    let sent_away = |part: &Path, have: u64| {
+        if have == 0 {
+            let _ = std::fs::remove_file(part);
+        }
+        "The download was sent somewhere else, so Wilco stopped.".to_string()
+    };
     let _one = claim(dest);
     // fetched whole by the one this waited for (it is renamed into place only once checked)
     if std::fs::metadata(dest).is_ok_and(|m| m.len() == size) {
@@ -337,6 +385,10 @@ pub(crate) fn fetch(
     let mut part = dest.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
+    if sha256.is_none() {
+        // unverified bytes are never carried on from or promoted
+        let _ = std::fs::remove_file(&part);
+    }
     let mut have = std::fs::metadata(&part).map_or(0, |m| m.len());
     if have > size {
         let _ = std::fs::remove_file(&part);
@@ -355,13 +407,16 @@ pub(crate) fn fetch(
     *done += have;
     on(*done, total);
     if have < size {
-        let mut req = fetcher().get(url);
+        let mut req = agent().get(url);
         if have > 0 {
             req = req.set("Range", &format!("bytes={have}-"));
         }
         let mut resp = req
             .call()
             .map_err(|e| format!("The download failed: {e}"))?;
+        if (300..400).contains(&resp.status()) {
+            return Err(sent_away(&part, have));
+        }
         let starts = resp
             .header("Content-Range")
             .and_then(|r| r.strip_prefix("bytes "))
@@ -371,17 +426,22 @@ pub(crate) fn fetch(
             if resp.status() == 206 {
                 // a piece from somewhere else: close it, then ask for the whole file instead
                 drop(resp);
-                resp = fetcher()
+                resp = agent()
                     .get(url)
                     .call()
                     .map_err(|e| format!("The download failed: {e}"))?;
+                if (300..400).contains(&resp.status()) {
+                    return Err(sent_away(&part, 0));
+                }
             }
             // the whole file comes again: start the part over
             out.set_len(0).map_err(|e| e.to_string())?;
             hash = Sha256::new();
             *done -= have;
+            have = 0;
         }
-        let mut body = resp.into_reader();
+        // never read past the size: a hostile host cannot fill the disk
+        let mut body = resp.into_reader().take(size - have);
         let (mut buf, mut since) = (vec![0u8; 1 << 16], 0u64);
         loop {
             if stop.load(Ordering::SeqCst) {
@@ -407,10 +467,17 @@ pub(crate) fn fetch(
                 since = 0;
             }
         }
+        // nothing checks an unchecked body, so one longer than its size is refused
+        if sha256.is_none() && body.get_mut().read(&mut [0u8; 1]).is_ok_and(|n| n > 0) {
+            let _ = std::fs::remove_file(&part);
+            let name = dest.file_name().unwrap_or_default().to_string_lossy();
+            return Err(format!("The download of {name} was damaged. Try again."));
+        }
     }
     let got: String = hash.finalize().iter().map(|x| format!("{x:02x}")).collect();
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
-    if got != sha256 {
+    let whole = out.metadata().map_err(|e| e.to_string())?.len() == size;
+    if !whole || sha256.is_some_and(|s| got != s) {
         let _ = std::fs::remove_file(&part);
         return Err(format!("The download of {name} was damaged. Try again."));
     }
@@ -457,7 +524,7 @@ mod tests {
             fetch(
                 "http://127.0.0.1:9/nothing",
                 4,
-                "x",
+                Some("x"),
                 &dest2,
                 &mut done,
                 4,
@@ -589,6 +656,126 @@ mod tests {
             }
         });
         base
+    }
+
+    fn fetch_to(
+        base: &str,
+        sha256: Option<&str>,
+        dest: &Path,
+        body_len: u64,
+    ) -> Result<(), String> {
+        let mut done = 0;
+        fetch(
+            &format!("{base}/f.gguf"),
+            body_len,
+            sha256,
+            dest,
+            &mut done,
+            body_len,
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        )
+    }
+
+    #[test]
+    fn fetch_without_a_published_checksum_keeps_the_bytes() {
+        let b = fake::body(4096);
+        let hub = fake::Hub::start(b, None, true);
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("m.gguf");
+        fetch_to(&hub.base, None, &dest, 4096).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b);
+    }
+
+    #[test]
+    fn an_empty_checksum_is_still_damaged() {
+        let hub = fake::Hub::start(fake::body(4096), None, true);
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("m.gguf");
+        let err = fetch_to(&hub.base, Some(""), &dest, 4096).unwrap_err();
+        assert!(err.contains("damaged"), "{err}");
+        assert!(!dest.exists());
+        assert!(!d.path().join("m.gguf.part").exists());
+    }
+
+    #[test]
+    fn download_at_asks_the_given_address() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = l.incoming().next().unwrap().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd"
+            );
+        });
+        let mut p = small_pick("u/m", b"abcd");
+        p.files[0].path = "sub/small-Q4_K_M.gguf".into();
+        let d = tempfile::tempdir().unwrap();
+        let out = download_at(
+            &|p| format!("{base}/models/u/m/resolve/master/{p}"),
+            &p,
+            d.path(),
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(out.ends_with("m/small-Q4_K_M.gguf"));
+        let line = rx.recv().unwrap();
+        assert!(
+            line.starts_with("GET /models/u/m/resolve/master/sub/small-Q4_K_M.gguf "),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn an_unchecked_short_body_is_refused_and_leaves_nothing() {
+        let hub = fake::Hub::start(fake::body(2048), None, true);
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("m.gguf");
+        let err = fetch_to(&hub.base, None, &dest, 4096).unwrap_err();
+        assert!(err.contains("damaged"), "{err}");
+        assert!(!dest.exists());
+        assert!(!d.path().join("m.gguf.part").exists());
+    }
+
+    #[test]
+    fn a_body_longer_than_its_size_is_never_written_past_it() {
+        let b = fake::body(8192);
+        for sum in [None, Some(sha(&b[..4096]))] {
+            let hub = fake::Hub::start(b, None, true);
+            let d = tempfile::tempdir().unwrap();
+            let dest = d.path().join("m.gguf");
+            let r = fetch_to(&hub.base, sum.as_deref(), &dest, 4096);
+            if sum.is_none() {
+                let err = r.clone().unwrap_err();
+                assert!(err.contains("damaged"), "{err}");
+                assert!(!dest.exists());
+                assert!(!d.path().join("m.gguf.part").exists());
+            } else if r.is_ok() {
+                assert_eq!(std::fs::read(&dest).unwrap(), &b[..4096]);
+            }
+            let part = d.path().join("m.gguf.part");
+            for p in [&dest, &part] {
+                assert!(std::fs::metadata(p).map_or(0, |m| m.len()) <= 4096);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unchecked_stale_part_is_not_promoted() {
+        let b = fake::body(4096);
+        let hub = fake::Hub::start(b, None, true);
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("m.gguf");
+        std::fs::write(d.path().join("m.gguf.part"), vec![0xFFu8; 4096]).unwrap();
+        fetch_to(&hub.base, None, &dest, 4096).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b);
+        assert_eq!(hub.ranges(), vec![""]);
     }
 
     fn sha(b: &[u8]) -> String {

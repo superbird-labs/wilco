@@ -6,7 +6,9 @@ import { wing } from './look/wing.js';
 import { crewOf } from './look/crew.js';
 import { short, el } from './now.js';
 
-const ICON = { read: 'scan', load: 'cpu', wake: 'cpu', think: 'bulb', write: 'pen', listen: 'ear', draw: 'brush', doc: 'doc', globe: 'globe', monitor: 'monitor', eye: 'eye', check: 'check' };
+const ICON = { read: 'scan', load: 'cpu', wake: 'cpu', think: 'bulb', write: 'pen', listen: 'ear', draw: 'brush', doc: 'doc', globe: 'globe', monitor: 'monitor', compass: 'compass', eye: 'eye', check: 'check',
+  // the workshop's tools
+  folder: 'folder', fcode: 'fcode', search: 'search', pen: 'pen', trash: 'trash', term: 'term', branch: 'branch', commit: 'commit', shield: 'shield' };
 // what each step says while it runs, and once done; `name` is the emphasised word
 const SAYS = {
   read: () => ['Read your question'],
@@ -22,13 +24,24 @@ const DID = {
   doc: n => (n === 1 ? 'read 1 document' : `read ${n} documents`),
   globe: n => (n === 1 ? 'read a page' : `read ${n} pages`),
   monitor: n => `did ${n} ${n === 1 ? 'thing' : 'things'} on the computer`,
+  compass: n => `did ${n} ${n === 1 ? 'thing' : 'things'} in the browser`,
 };
-/** What a page fetch tells the person, each time before Wilco goes to the internet. */
-export const CONSENT = "Wilco will go to the internet once to get this page. The site sees this computer's address. Nothing you wrote here is sent.";
 // Enter this soon after the approval got the focus, or after another key, was meant for something else
-const ARM = 500;
-// a field holding words keeps the focus: the person is typing there
-const typing = () => { const f = document.activeElement; return !!f?.matches?.('textarea, input') && !!f.value; };
+export const ARM = 500;
+/** A click on `b` counts only when its press began on it ARM ms after `since()` (when its box appeared
+ *  or last moved), never one that landed as it came up under the pointer; a key press (detail 0) needs
+ *  the same wait. `onDown()` runs at the press, before the time is taken. Returns the check for a click. */
+export function pressed(b, since, onDown = () => {}) {
+  let down = 0;
+  b.addEventListener('pointerdown', () => { onDown(); down = Date.now(); });
+  return e => {
+    const at = e.detail === 0 ? Date.now() : down;
+    down = 0;
+    return at > 0 && at - since() >= ARM;
+  };
+}
+// a waiting approval is told to a screen reader here (the page's polite line); the keys never move to it
+const heard = text => { const h = document.getElementById('asking'); if (h) h.textContent = text; };
 
 // thoughts can run to many thousands of words: only the newest part is kept, so each piece stays cheap
 const THOUGHT = 2000;
@@ -90,7 +103,7 @@ export function makeTrail(ol, pill, records = null) {
     tile.dataset.i = s.fail ? 'x' : ICON[s.kind];
     tile.append(ic(tile.dataset.i));
     const t1 = text(s), time = el('time');
-    time.textContent = s.fail ? '' : running(s) ? (s.kind === 'load' && s.pct != null ? `${s.pct}%` : secs(Date.now() - s.t0)) : secs(s.t1 - s.t0);
+    time.textContent = s.fail ? '' : running(s) ? (s.kind === 'load' && s.pct != null ? `${s.pct}%` : secs((t.paused || Date.now()) - s.t0)) : secs(s.t1 - s.t0);
     li.append(tile, t1, time);
     if (s.thought != null) {
       // open while it thinks; afterwards a tap on the chevron opens it again
@@ -113,7 +126,8 @@ export function makeTrail(ol, pill, records = null) {
       bar.append(i);
       li.append(bar);
     }
-    if (s.ask) li.append(askBox(s));
+    for (const a of s.asked || []) li.append(askBox(a));
+    if (s.ask) li.append(askBox(s.ask));
     if (s.fix) {
       const fix = el('div', 'fix'), b = button(s.fix.icon, s.fix.label);
       b.addEventListener('click', () => s.fix.act(b));
@@ -131,15 +145,14 @@ export function makeTrail(ol, pill, records = null) {
     a.answer(yes);
   }
   // what is asked: model and computer words as text, the typed text in full, the picture only as a PNG data URL
-  function askBox(s) {
-    const a = s.ask, box = el('div', 'approve');
+  function askBox(a) {
+    const s = a.s, box = el('div', live(a) && a.always ? 'approve always' : 'approve');
     const what = el('p', 'what', a.what);
     what.title = a.what;   // the whole of it, when the line is cut
     box.append(what);
     if (a.typed != null) box.append(el('p', 'typed', a.typed));
     if (a.note) box.append(el('p', 'note', a.note));
-    // a link the model wants opened is a page fetch like any other: the same words before the yes
-    if (s.kind === 'globe') box.append(el('p', 'note', CONSENT));
+    if (a.rule) box.append(el('p', 'rule', a.rule));
     if (typeof a.picture === 'string' && a.picture.startsWith('data:image/png;base64,')) {
       const img = el('img');
       img.alt = '';
@@ -147,21 +160,15 @@ export function makeTrail(ol, pill, records = null) {
       box.append(img);
     }
     if (!live(a)) return box;
-    const yes = button('check', 'Do it', 'Enter'), no = button('close', 'Not this', 'Esc', 'q'), acts = el('div', 'fix');
+    // an always-ask card says its own yes ("Send it") and never takes Enter: a click, or Tab then Enter on it
+    const yes = button('check', a.yes, a.always ? '' : 'Enter'), no = button('close', 'Not this', 'Esc', 'q'), acts = el('div', 'fix');
     a.box = box;
-    // a click counts only when its press began on the button ARM ms after the box appeared or last
-    // moved (never one that landed as it came up under the pointer); a key press (detail 0) needs the same wait
-    const pressed = b => {
-      let down = 0;
-      b.addEventListener('pointerdown', () => { moved(a); down = Date.now(); });
-      return e => {
-        const at = e.detail === 0 ? Date.now() : down;
-        down = 0;
-        return at > 0 && at - Math.max(a.shown, a.moved) >= ARM;
-      };
-    };
-    const okYes = pressed(yes);
-    yes.addEventListener('click', e => { if (okYes(e)) say(a, true); });
+    const okYes = pressed(yes, () => Math.max(a.shown, a.moved), () => moved(a));
+    yes.addEventListener('click', e => {
+      if (okYes(e)) return say(a, true);
+      // too soon after it came or moved: the press is not a yes, and the box says so
+      if (!box.querySelector('.again')) acts.append(el('span', 'again', 'Click again'));
+    });
     no.addEventListener('click', () => say(a, false));
     // Enter says yes only on this approval itself, focused and laid out (not hidden), and only
     // once it has had the focus a while with no other key in between
@@ -169,7 +176,7 @@ export function makeTrail(ol, pill, records = null) {
     box.addEventListener('focus', () => { a.at = Date.now(); });
     box.addEventListener('keydown', e => {
       if (e.key !== 'Enter') { a.at = Date.now(); return; }
-      if (e.target !== box || e.repeat || Date.now() - a.at < ARM || !box.getClientRects().length) return;
+      if (a.always || e.target !== box || e.repeat || Date.now() - a.at < ARM || !box.getClientRects().length) return;
       e.preventDefault();
       say(a, true);
     });
@@ -187,13 +194,23 @@ export function makeTrail(ol, pill, records = null) {
     const refocus = ol.contains(document.activeElement) && document.activeElement.matches('.approve');
     ol.replaceChildren(...t.steps.map(row));
     moved(t.asked);
+    if (t.said && !live(t.asked)) { t.said = false; heard(''); }
     if (refocus) t.asking()?.focus();
   }
 
   // the running step's own time, counted only while it runs
   t.stopClock = () => { clearInterval(t.clock); t.clock = 0; if (ticking === t) ticking = null; };
+  /** The running steps' time stops (a yes waits) and goes on from there on resume. */
+  t.pause = () => { if (t.paused || t.done) return; t.stopClock(); t.paused = Date.now(); };
+  t.resume = () => {
+    if (!t.paused) return;
+    const d = Date.now() - t.paused;
+    t.paused = 0;
+    for (const s of t.steps.filter(running)) s.t0 += d;
+    if (!t.done) clock();
+  };
   function clock() {
-    if (t.clock || t.done) return;
+    if (t.clock || t.done || t.paused) return;
     ticking = t;
     t.clock = setInterval(() => {
       const s = t.steps.find(running), time = ol.querySelector('.st.now time');
@@ -227,26 +244,40 @@ export function makeTrail(ol, pill, records = null) {
     Object.assign(s, { fail: text, fix });
     paint();
   };
-  /** Step `key` waits for the person: `answer(true|false)` once; a newer approval makes this one inert. */
-  t.approve = (key, { what, typed, note, picture }, answer) => {
-    if (t.done) return;
-    if (!t.steps.some(x => x.key === key)) t.step('monitor', { key, text: what });
+  /** Step `key` ended with `fix` {label, icon, act} to press (a saved PDF to read); pressed once, it goes. */
+  t.offer = (key, fix) => {
     const s = t.steps.find(x => x.key === key);
-    s.ask = t.asked = { what, typed, note, picture, answer, s, at: Date.now(), shown: Date.now(), moved: 0 };
+    if (!s) return;
+    s.fix = { ...fix, act: b => { s.fix = null; paint(); fix.act(b); } };
+    paint();
+  };
+  /** Card `key` waits for the person: `answer(true|false)` once; a newer approval makes this one inert.
+   *  A card asked in the middle of a step (`<step>.<k>`) sits on that step, which runs on. */
+  t.approve = (key, { what, typed, note, rule, picture, group, yes }, answer, crew = 'Wilco') => {
+    if (t.done) return;
+    const of = t.steps.find(x => x.key === key) || t.steps.find(x => running(x) && key.startsWith(`${x.key}.`));
+    if (!of) t.step('monitor', { key, text: what });
+    const s = of || t.steps.find(x => x.key === key);
+    const always = group === 'always', label = typeof yes === 'string' && yes ? yes : 'Do it';
+    // a card answered before the step ran stays in view above one that comes while it runs
+    if (s.ask?.done) (s.asked ||= []).push(s.ask);
+    s.ask = t.asked = { id: key, what, typed, note, rule, picture, always, yes: label, answer, s, at: Date.now(), shown: Date.now(), moved: 0 };
     watching = () => moved(t.asked);
     paint();
-    if (!typing()) t.asking()?.focus();
+    // in view, but the keys stay where they are: Enter answers only once the person moved to it (click or Tab)
+    t.asking()?.scrollIntoView({ block: 'nearest' });
+    t.said = true;
+    heard(`${crew} asks: ${what}. ${label} or Not this is in the panel.`);
+  };
+  /** Step `key`'s approval was answered (anywhere): it no longer asks. */
+  t.answered = key => {
+    const a = t.asked;
+    if (!a || a.done || a.id !== key) return;
+    a.done = true;
+    paint();
   };
   /** The approval waiting now, if any (its box). */
   t.asking = () => ol.querySelector('.approve[tabindex]');
-  /** Gives the waiting approval the focus, armed afresh; false when none waits. */
-  t.focusAsk = () => {
-    const box = t.asking();
-    if (!box) return false;
-    t.asked.at = Date.now();
-    box.focus();
-    return true;
-  };
   /** Esc: the approval waiting now says no; false when none waits. */
   t.no = () => {
     if (!t.asked || !live(t.asked)) return false;
@@ -267,6 +298,14 @@ export function makeTrail(ol, pill, records = null) {
     s.thought = (s.thought + (words || '')).slice(-THOUGHT);
     const span = ol.querySelector('.st[data-kind="think"] .thought span:not(.caret)');
     if (span) span.textContent = s.thought;
+  };
+  /** The model is asked again: the thought it showed goes. */
+  t.unthink = () => {
+    const s = t.steps.find(x => x.kind === 'think');
+    if (!s || t.done) return;
+    s.thought = '';
+    const span = ol.querySelector('.st[data-kind="think"] .thought span:not(.caret)');
+    if (span) span.textContent = '';
   };
   /** The turn ended: a failure stays in view as its own row after the steps (with `fix` if any), else it folds. */
   t.end = (error, fix = null) => {

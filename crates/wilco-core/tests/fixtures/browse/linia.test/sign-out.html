@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Signed out · Linia</title>
+<p id="said">Signing out</p>
+<script>
+// the site drops its token: no other tab may put it back
+localStorage.removeItem('token');
+document.getElementById('said').textContent = 'Token removed';
+</script>

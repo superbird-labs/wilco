@@ -1,10 +1,14 @@
 //! `wilco`: every kind of AI on this computer, from the bar or the command line.
 mod app;
+mod browse;
+mod browse_cli;
 mod cmd;
 mod connect;
 mod desktop;
+mod library;
 mod listening;
 mod now;
+mod outside;
 mod panel;
 mod pictures;
 mod settings;
@@ -13,6 +17,7 @@ mod shelf;
 mod speaking;
 mod start;
 mod working;
+mod workshop;
 
 use cmd::Cmd;
 use std::io::Write;
@@ -204,7 +209,13 @@ fn main() -> ExitCode {
     let result = cmd::parse(&args).and_then(|c| {
         if matches!(
             c,
-            Cmd::Help | Cmd::Version | Cmd::Machine | Cmd::Models | Cmd::Key | Cmd::Connect(_)
+            Cmd::Help
+                | Cmd::Version
+                | Cmd::Machine
+                | Cmd::Models
+                | Cmd::Key
+                | Cmd::Connect(_)
+                | Cmd::Browse(_)
         ) {
             // print-only commands end quietly when the reader goes (`wilco models | head`);
             // serve and the app keep ignoring it, so a client hanging up never kills them
@@ -271,6 +282,7 @@ fn main() -> ExitCode {
                 );
             }
             Cmd::Serve => serve(config::load_or_create()?)?,
+            Cmd::Browse(a) => browse_cli::run(&a)?,
             Cmd::Listen(file) => listen(&file)?,
             Cmd::Speak { text, out } => speak(&text, out.as_deref())?,
             Cmd::Draw(prompt) => match pictures::draw_from_command_line(&prompt) {

@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flood · Linia</title>
+<button type="button" id="go">Again</button>
+<form id="f" method="post" action="/sent.html"><input type="hidden" name="n" value="1"></form>
+<script>
+  // a script that sends the same form five times, whatever the answer: from a plain
+  // button, or at once when the page is opened with ?auto (the page a send went to)
+  const flood = (every) => {
+    let n = 0;
+    const send = () => {
+      document.getElementById("f").submit();
+      if (++n >= 5) clearInterval(t);
+    };
+    const t = setInterval(send, every);
+  };
+  document.getElementById("go").addEventListener("click", () => flood(150));
+  if (location.search === "?auto") flood(40);
+</script>

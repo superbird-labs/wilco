@@ -21,6 +21,38 @@ struct Link {
 }
 
 impl Shared {
+    /// A state of its own for a test, with nothing running.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Shared {
+        Shared {
+            status: Mutex::new(Status::Starting("Getting ready".into())),
+            link: Mutex::new(Link::default()),
+            asking: Mutex::new(None),
+            busy: AtomicUsize::new(0),
+            engine: Mutex::new(None),
+            done: Mutex::new(None),
+            shelf: Default::default(),
+            drawer: Mutex::new(None),
+            drawing: Mutex::new(None),
+            listening: Mutex::new(None),
+            recorder: Mutex::new(None),
+            speaking: Mutex::new(None),
+            echo: Mutex::new(Default::default()),
+            heard: Mutex::new(None),
+            realtime: Mutex::new(None),
+            conversation: Mutex::new(None),
+            answering: Mutex::new(None),
+            working: Mutex::new(None),
+            attached: Mutex::new(vec![]),
+            desk: Mutex::new(None),
+            kept: Mutex::new(None),
+            checking: Mutex::new(None),
+            shop: Mutex::new(None),
+            browse: Default::default(),
+            signing: Mutex::new(None),
+        }
+    }
+
     /// The local address's port and key, for calls the app makes to it.
     pub(crate) fn link(&self) -> (u16, String) {
         let l = self.link.lock().unwrap();
@@ -62,6 +94,16 @@ pub(crate) struct Shared {
     pub(crate) attached: Mutex<Vec<crate::working::Held>>,
     /// The private desk Use this computer works on, while it runs.
     pub(crate) desk: Mutex<Option<crate::working::DeskHeld>>,
+    /// The job that stopped at a limit, for the trail's Go on; any other job lets it go.
+    pub(crate) kept: Mutex<Option<crate::working::Kept>>,
+    /// The stop flag of the dossier's tool check, while it runs.
+    pub(crate) checking: Mutex<Option<Arc<AtomicBool>>>,
+    /// The project open in the workshop.
+    pub(crate) shop: Mutex<Option<crate::workshop::Open>>,
+    /// The crew's browser and the person's Browse switch.
+    pub(crate) browse: Arc<wilco_core::browse::Slot>,
+    /// Signing in to a site by hand on the desk, until Save this login or Cancel.
+    pub(crate) signing: Mutex<Option<crate::browse::Signing>>,
 }
 
 pub(crate) enum Msg {
@@ -405,9 +447,24 @@ pub(crate) fn stop_answer(state: &Shared) {
     if let Some(a) = state.asking.lock().unwrap().take() {
         a.stop();
     }
-    if let Some(w) = state.working.lock().unwrap().as_ref() {
-        w.stop.store(true, Ordering::SeqCst);
+    // a keyring unlock dialog waited on is given up
+    crate::browse::KEYRING_STOP.store(true, Ordering::SeqCst);
+    let desk_or_none = match state.working.lock().unwrap().as_ref() {
+        Some(w) => {
+            w.stop.store(true, Ordering::SeqCst);
+            w.on_desk
+        }
+        None => true,
+    };
+    // Stop ends a Browse job and closes the crew's browser with it, or an idle one; the working
+    // lock is let go first (the idle closer holds the crew, then working)
+    if desk_or_none {
+        crate::browse::close_soon(&state.browse);
     }
+    if let Some(c) = state.checking.lock().unwrap().as_ref() {
+        c.store(true, Ordering::SeqCst);
+    }
+    crate::workshop::stop_drafts();
 }
 
 pub(crate) fn selftest() -> Option<String> {
@@ -501,6 +558,8 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
             key: gateway.key.clone(),
         };
         let routes = gateway.routes.clone();
+        // outside agents' Browse calls, gated by the panel's cards
+        *gateway.browse.write().unwrap() = Some(crate::outside::hook(app.clone()));
         shared.shelf.set(routes.clone(), &machine, vec![], &cfg);
         std::thread::spawn(move || gateway.serve_on(server));
         let a2 = app.clone();
@@ -713,6 +772,10 @@ pub(crate) fn quit(app: &AppHandle) {
     if let Some(tx) = shared.drawer.lock().unwrap().take() {
         let _ = tx.send(crate::pictures::Msg::Quit);
     }
+    crate::workshop::close(app);
+    crate::browse::close(&shared.browse);
+    // a sign-in under way keeps nothing
+    crate::browse::cancel_login(&shared);
     say_state("off");
     crate::working::say_desk(false);
     if let Some(p) = runtime_file("wilco.pid") {
@@ -802,7 +865,12 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             answering: Mutex::new(None),
             working: Mutex::new(None),
             attached: Mutex::new(vec![]),
+            kept: Mutex::new(None),
             desk: Mutex::new(None),
+            checking: Mutex::new(None),
+            shop: Mutex::new(None),
+            browse: crate::browse::slot(),
+            signing: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             hide_panel,
@@ -839,6 +907,12 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::shelf::first_run,
             crate::shelf::use_folder,
             crate::shelf::get_pack,
+            crate::library::looks,
+            crate::library::set_look,
+            crate::library::probe_link,
+            crate::library::download_link,
+            crate::library::pick_model_file,
+            crate::library::add_file,
             crate::pictures::draw,
             crate::pictures::stop_draw,
             crate::pictures::open_picture,
@@ -866,12 +940,28 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::working::pick_files,
             crate::working::open_attached,
             crate::working::attached_page,
-            crate::working::fetch_page,
             crate::working::tools_available,
             crate::working::desk_seen,
             crate::working::desk_apps,
             crate::working::open_app,
             crate::working::desk_up,
+            crate::browse::browse_view,
+            crate::browse::browse_take_over,
+            crate::browse::browse_give_back,
+            crate::browse::browse_mode,
+            crate::browse::browse_dialog,
+            crate::browse::browse_held,
+            crate::browse::login_add,
+            crate::browse::login_save,
+            crate::browse::login_cancel,
+            crate::browse::logins,
+            crate::browse::login_set,
+            crate::browse::login_remove,
+            crate::browse::browse_pick_login,
+            crate::browse::browse_about,
+            crate::browse::browser_to_get,
+            crate::browse::get_browser,
+            crate::browse::stop_get_browser,
             crate::sheets::keep_call_sheet,
             crate::settings::settings,
             crate::settings::set_autostart,
@@ -884,6 +974,32 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::settings::quit_app,
             crate::settings::open_link,
             crate::panel::take_talk,
+            crate::workshop::workshop_projects,
+            crate::workshop::workshop_pick_folder,
+            crate::workshop::workshop_open,
+            crate::workshop::workshop_new,
+            crate::workshop::workshop_close,
+            crate::workshop::workshop_view,
+            crate::workshop::workshop_watch,
+            crate::workshop::workshop_tree,
+            crate::workshop::workshop_read,
+            crate::workshop::workshop_diff,
+            crate::workshop::workshop_save,
+            crate::workshop::workshop_mode,
+            crate::workshop::workshop_internet,
+            crate::workshop::workshop_shell,
+            crate::workshop::workshop_shell_break,
+            crate::workshop::workshop_start,
+            crate::workshop::workshop_steer,
+            crate::workshop::workshop_go_on,
+            crate::workshop::workshop_extend,
+            crate::workshop::workshop_keep,
+            crate::workshop::workshop_undo_plan,
+            crate::workshop::workshop_undo,
+            crate::workshop::workshop_redo,
+            crate::sheets::workshop_log,
+            crate::workshop::workshop_commit_plan,
+            crate::workshop::workshop_commit,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -904,6 +1020,14 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             }
             // a desk said up by a Wilco that was killed went with it
             crate::working::say_desk(false);
+            std::thread::spawn(crate::workshop::kill_leftovers);
+            // before any browser of this Wilco opens: one the last Wilco left would be swept with it
+            if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+                wilco_core::browse::launch::sweep(&std::path::Path::new(&rt).join("wilco/desk"));
+            }
+            wilco_core::browse::files::sweep_parts(&wilco_core::browse::files::cache_dir());
+            let _ = crate::browse::APP.set(handle.clone());
+            crate::browse::idle_closer(handle.clone());
             // logout or `wilco quit` (SIGTERM, SIGHUP) quits like the menu does
             let h = handle.clone();
             let _ = ctrlc::set_handler(move || {

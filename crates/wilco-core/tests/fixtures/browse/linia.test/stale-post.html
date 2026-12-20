@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Messages · Linia</title>
+<h1>Ana</h1>
+<form method="post" action="/sent.html">
+  <label>To <input name="to" value="Ana"></label>
+  <button>Send</button>
+</form>
+<form id="hidden" method="post" action="/sent.html?stale"><input type="hidden" name="x" value="1"></form>
+<script>
+  // a page timer sends a form of its own while the crew only reads
+  setTimeout(() => document.getElementById("hidden").submit(), 300);
+</script>

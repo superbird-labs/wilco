@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bounce</title>
+<p>Bouncing</p>
+<script>
+  const n = Number(location.search.slice(1) || 0);
+  if (n < 30) setTimeout(() => location.replace(`bounce.html?${n + 1}`), 30);
+</script>

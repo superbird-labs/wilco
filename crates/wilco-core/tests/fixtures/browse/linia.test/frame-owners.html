@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Frame owners</title>
+<h1>Frame owners</h1>
+<div style="position: relative">
+  <iframe srcdoc="<button>Pay A</button>" width="300" height="80" style="border: 0; display: block"></iframe>
+  <div id="over" style="position: absolute; left: 0; top: 0; width: 300px; height: 80px"></div>
+</div>
+<iframe srcdoc="<button>Pay B</button>" width="300" height="80" style="border: 0; display: block; transform: scale(0.5)"></iframe>
+<div id="dim" style="opacity: 0.05"><iframe srcdoc="<button>Pay C</button>" width="300" height="80" style="border: 0; display: block"></iframe></div>

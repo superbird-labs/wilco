@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Settings · Linia</title>
+<h1>Settings</h1>
+<label>New password <input type="password" name="pw"></label>
+<label>PIN <input type="text" name="pin" id="pin" style="-webkit-text-security: disc"></label>
+<script>
+  // a page that lies to anything sharing its world: the PIN box says it is plain text
+  window.__sw = { control: () => ({ tag: "input", kind: "text", masked: false }) };
+  const real = Element.prototype.getAttribute;
+  Element.prototype.getAttribute = function (n) { return n === "type" ? "text" : real.call(this, n); };
+  const style = window.getComputedStyle;
+  window.getComputedStyle = function (e) {
+    const s = style(e);
+    return new Proxy(s, { get: (t, k) => (String(k).includes("extSecurity") ? "none" : t[k]) });
+  };
+</script>

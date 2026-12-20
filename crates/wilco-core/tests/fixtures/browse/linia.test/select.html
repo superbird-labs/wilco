@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Select</title>
+<h1>Pick</h1>
+<select aria-label="Month" onchange="document.getElementById('log').textContent = 'month ' + this.value">
+  <option>September</option>
+  <option>October</option>
+  <option>November</option>
+  <option disabled>December</option>
+</select>
+<div role="listbox" aria-label="Year">
+  <div role="option" aria-selected="true">2025</div>
+  <div role="option" aria-selected="false">2026</div>
+  <div role="option" aria-disabled="true">2024</div>
+</div>
+<select aria-label="Day" disabled><option>Monday</option></select>
+<p id="log"></p>
+<script>
+  for (const o of document.querySelectorAll("[role=option]")) {
+    o.addEventListener("click", () => {
+      for (const p of document.querySelectorAll("[role=option]")) p.setAttribute("aria-selected", p === o);
+      document.getElementById("log").textContent = "year " + o.textContent;
+    });
+  }
+</script>

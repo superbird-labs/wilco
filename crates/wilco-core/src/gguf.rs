@@ -303,7 +303,7 @@ pub(crate) mod tests {
         out.extend_from_slice(&val.to_le_bytes());
     }
 
-    fn synthetic_gguf() -> Vec<u8> {
+    pub(crate) fn synthetic_gguf() -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"GGUF");
         out.extend_from_slice(&3u32.to_le_bytes()); // version

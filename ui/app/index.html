@@ -15,8 +15,9 @@
     <a class="nav" href="#today" data-page="today" data-ic="home">Today</a>
     <a class="nav" href="#sessions" data-page="sessions" data-ic="history">Sessions<span class="n"></span></a>
     <a class="nav" href="#pictures" data-page="pictures" data-ic="img">Pictures<span class="n"></span></a>
+    <a class="nav" href="#workshop" data-page="workshop" data-ic="term">Workshop</a>
     <p class="group">Your machine</p>
-    <a class="nav" href="#models" data-page="models" data-ic="boxes">Models<span class="n"></span></a>
+    <a class="nav" href="#models" data-page="models" data-ic="boxes">Library<span class="n"></span></a>
     <a class="nav" href="#roles" data-page="roles" data-ic="users">Roles</a>
     <a class="nav" id="computer" href="#computer" data-page="computer" data-ic="cpu">This computer</a>
     <div class="foot">
@@ -90,6 +91,25 @@
       </div>
     </section>
 
+    <section class="page workshop-page" aria-labelledby="workshop-h">
+      <header class="top"><h1 id="workshop-h">Workshop</h1><span class="muted">Give the crew a folder and a job</span></header>
+      <div class="scroll start">
+        <div class="banner scene-roles"></div>
+        <h2 class="echo" data-t="The workshop.">The workshop.</h2>
+        <p class="lead">The crew reads, edits, runs and tests inside one folder. Nothing outside it, and every job can be undone.</p>
+        <p class="said" aria-live="polite"></p>
+        <div class="cols2">
+          <div class="sec">
+            <h4>Projects<span>The mode you chose is kept with each one</span></h4>
+            <div class="projects" role="group" aria-label="Projects"></div>
+            <div class="row2"><button class="b-btn b-secondary" type="button" data-ic="fopen">Open a folder</button><button class="b-btn b-quiet" type="button" data-ic="fplus">New project</button></div>
+          </div>
+          <div class="jobc"></div>
+        </div>
+      </div>
+      <div class="work"></div>
+    </section>
+
     <section class="page roles-page" aria-labelledby="roles-h">
       <header class="top"><h1 id="roles-h">Roles</h1><span class="muted">Who does which job</span></header>
       <div class="scroll">
@@ -121,6 +141,8 @@
             <a href="#settings/voice" data-tab="voice" data-ic="vol">Voice</a>
             <a href="#settings/memory" data-tab="memory" data-ic="cpu">Memory</a>
             <a href="#settings/pictures" data-tab="pictures" data-ic="img">Pictures</a>
+            <a href="#settings/browse" data-tab="browse" data-ic="compass">Browse</a>
+            <a href="#settings/logins" data-tab="logins" data-icl="key">Logins</a>
             <a href="#settings/privacy" data-tab="privacy" data-icl="shield">Privacy</a>
             <a href="#settings/about" data-tab="about" data-icl="info">About</a>
           </nav>
@@ -177,6 +199,41 @@
             </div>
           </div>
 
+          <div class="tab browse-tab" data-tab="browse">
+            <h3>The crew's browser</h3>
+            <div class="box">
+              <div class="opt"><div><b>Browser</b><span class="uses"></span></div></div>
+              <div class="opt"><div><b id="bmode-l">What the crew asks before</b><span>Ask for everything asks before every action. Ask for risky asks only before what is on the risky list. Sending, a new site, a download, an upload and a saved login always ask.</span></div>
+                <div class="browse-mode" role="group" aria-labelledby="bmode-l"><button class="b-btn b-quiet" type="button" data-mode="everything">Ask for everything</button><button class="b-btn b-quiet" type="button" data-mode="risky">Ask for risky</button></div></div>
+            </div>
+            <p class="hint">Saved logins are under <a href="#settings/logins">Logins</a>.</p>
+          </div>
+
+          <div class="tab logins-tab" data-tab="logins">
+            <h3>Saved logins</h3>
+            <p class="hint">You sign in yourself in the desk window, and Wilco never sees what you type. What the site keeps is sealed under a key in your desktop keyring.</p>
+            <p class="why" hidden></p>
+            <div class="box logins-list" hidden></div>
+            <p class="hint logins-none" hidden>No saved logins yet.</p>
+            <div class="remove-confirm" role="alertdialog" aria-labelledby="remove-q" hidden>
+              <p id="remove-q"></p>
+              <button id="remove-yes" class="b-btn b-primary" type="button">Remove it</button>
+              <button id="remove-keep" class="b-btn b-quiet" type="button">Keep it</button>
+            </div>
+            <div class="signing" hidden>
+              <p class="say"></p>
+              <button id="login-save" class="b-btn b-primary" type="button" data-icl="check">Save this login</button>
+              <button id="login-cancel" class="b-btn b-quiet" type="button">Cancel</button>
+            </div>
+            <button class="b-btn b-secondary add-login" type="button" data-icl="plus">Add a login</button>
+            <form class="add" hidden>
+              <input class="site" type="text" aria-label="Site" placeholder="Site, such as linia.ro" autocomplete="off">
+              <input class="name" type="text" aria-label="Name" placeholder="Name, such as Linia (Ana)" autocomplete="off">
+              <button class="b-btn b-primary" type="submit">Sign in</button>
+              <button class="b-btn b-quiet cancel" type="button">Cancel</button>
+            </form>
+          </div>
+
           <div class="tab" data-tab="privacy">
             <h3>What is kept</h3>
             <p class="hint">Everything stays on this computer. Nothing you type, say or draw leaves it.</p>
@@ -211,7 +268,7 @@
       </div>
     </section>
     <section class="page crew-page" aria-labelledby="crew-h" data-show="board">
-      <header class="top"><h1 id="crew-h">Models</h1><span class="muted"></span><span class="grow"></span>
+      <header class="top"><h1 id="crew-h">Library</h1><span class="muted"></span><span class="grow"></span>
         <div class="seg" role="group" aria-label="Show the crew as">
           <button type="button" data-show="board" aria-pressed="true">Board</button>
           <button type="button" data-show="list" aria-pressed="false">List</button>
@@ -228,10 +285,11 @@
           <div class="tools">
             <div class="seg" role="group" aria-label="Which of the crew">
               <button type="button" data-kind="all" aria-pressed="true">All</button>
-              <button type="button" data-kind="text" aria-pressed="false">Text</button>
-              <button type="button" data-kind="pictures" aria-pressed="false">Pictures</button>
-              <button type="button" data-kind="voice" aria-pressed="false">Voice</button>
-              <button type="button" data-kind="drawing" aria-pressed="false">Drawing</button>
+              <button type="button" data-kind="talk" aria-pressed="false">Talk</button>
+              <button type="button" data-kind="see" aria-pressed="false">See</button>
+              <button type="button" data-kind="hear" aria-pressed="false">Hear</button>
+              <button type="button" data-kind="speak" aria-pressed="false">Speak</button>
+              <button type="button" data-kind="draw" aria-pressed="false">Draw</button>
             </div>
             <label class="search"><span class="hidden">Search the crew</span><input id="crew-search" type="search" placeholder="Search the crew" spellcheck="false" autocomplete="off" aria-keyshortcuts="/"><kbd>/</kbd></label>
           </div>
@@ -292,16 +350,41 @@
     </section>
 
     <section class="page add-page" aria-labelledby="add-h">
-      <header class="top"><h1 id="add-h">Add a model</h1><span class="muted">From Hugging Face</span><span class="grow"></span>
+      <header class="top"><h1 id="add-h">Add a model</h1><span class="grow"></span>
         <a class="b-btn b-quiet" href="#models" data-ic="close">Close</a></header>
       <div class="scroll">
         <div class="banner scene-addmodel"></div>
         <h2 class="echo" data-t="New recruit.">New recruit.</h2>
-        <p class="lead">Search for a model. Each result says how it would run here before you download it.</p>
+        <p class="lead">Search for a model, paste a link, or choose a file on this computer. Each says how it would run here before anything is fetched or copied.</p>
+        <div class="seg from" role="group" aria-label="Where to look">
+          <button type="button" data-from="hf" aria-pressed="true">Hugging Face</button>
+          <button type="button" data-from="modelscope" aria-pressed="false">ModelScope</button>
+        </div>
         <form class="find" autocomplete="off">
           <label class="search"><span class="hidden">Find a model on Hugging Face</span><input id="find" type="search" placeholder="Find a model on Hugging Face" spellcheck="false" aria-keyshortcuts="/"><span class="hint"></span></label>
         </form>
+        <div class="other">
+          <form class="link" autocomplete="off">
+            <label class="search"><span class="hidden">Link to a .gguf file</span><input id="link" type="url" placeholder="https:// link to a .gguf file" spellcheck="false"></label>
+            <button class="b-btn b-secondary" type="submit">Look</button>
+          </form>
+          <button id="from-computer" class="b-btn b-secondary" type="button">Add from this computer</button>
+        </div>
         <ul class="more" aria-label="Found on Hugging Face"></ul>
+      </div>
+    </section>
+    <div class="look-scrim" hidden></div>
+    <section class="look-edit" role="dialog" aria-modal="true" aria-labelledby="look-h" hidden>
+      <h2 id="look-h">Make it yours</h2>
+      <label class="fld"><span>Name</span><input id="look-name" maxlength="40" autocomplete="off" spellcheck="false"></label>
+      <label class="fld"><span>Character line</span><textarea id="look-line" maxlength="140" rows="2" spellcheck="false"></textarea></label>
+      <div class="cats seg" role="group" aria-label="Kinds of face"></div>
+      <div class="faces" role="group" aria-label="Choose a face"></div>
+      <p class="said" aria-live="polite"></p>
+      <div class="acts">
+        <button class="b-btn b-primary save" type="button">Save</button>
+        <button class="b-btn b-secondary back" type="button" hidden>Back to the original</button>
+        <button class="b-btn b-quiet close" type="button">Cancel</button>
       </div>
     </section>
   </main>

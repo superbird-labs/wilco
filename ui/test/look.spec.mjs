@@ -7,14 +7,15 @@ import http from 'node:http';
 import { chromium } from 'playwright-core';
 
 const LOOK = path.resolve(import.meta.dirname, '../dropdown/look');
-const { crewOf, CREW } = await import(path.join(LOOK, 'crew.js'));
+const { crewOf, CREW, pickOf, PICKS, setLooks, baseOf } = await import(path.join(LOOK, 'crew.js'));
+const { SET, CATEGORIES } = await import(path.join(LOOK, 'set.js'));
 
 test('crewOf maps known ids and falls back', () => {
   assert.ok(crewOf('MiniCPM5-15B-A2.5B').face.endsWith('crew-minicpm5.webp'));
   assert.ok(crewOf('qwen3.6-35b-a3b-fast').face.endsWith('crew-qwen36.webp'));
   assert.ok(crewOf('lfm3-omni-1b').face.endsWith('crew-omni.webp'), 'longest prefix wins');
   assert.ok(crewOf('LFM3-1.7B-x').face.endsWith('crew-lfm3.webp'));
-  assert.deepEqual(crewOf('my-own-model'), { name: '', face: null, small: null, line: '' });
+  assert.equal(crewOf('my-own-model').name, '');
   assert.equal(crewOf('qwen3.6-35b-a3b-fast').name, 'Qwen3.6');
   assert.ok(crewOf('qwen3.6-35b-a3b-fast').small.endsWith('face-qwen36.webp'));
   for (const k in CREW) {
@@ -23,6 +24,121 @@ test('crewOf maps known ids and falls back', () => {
     assert.ok(CREW[k].name, `${k} name`);
   }
   assert.equal(crewOf('gemma-4-26b-a4b').name, 'Gemma 4 26B');
+});
+
+test('pickOf is frozen', () => {
+  assert.equal(pickOf('Huge-400B'), 'shopkeeper');
+  assert.equal(pickOf('gemma-4-E2B-it-GGUF'), 'doctor');
+  assert.equal(pickOf('gemma-4-E2B-it-Q4_K_M'), 'doctor');
+  assert.equal(pickOf('Qwen3-Coder-30B-A3B-Instruct-Q4_K_M'), 'boots');
+  assert.equal(pickOf('Qwen3-Coder-30B-A3B-Instruct-GGUF'), 'boots');
+  assert.equal(pickOf('Mistral-Small-4-24B-Instruct-00001-of-00002'), 'night-train');
+  assert.equal(pickOf('my-own-model'), 'crow');
+  assert.equal(pickOf('unsloth/gemma-4-E2B-it-GGUF'), pickOf('gemma-4-E2B-it-Q4_K_M'), 'the owner prefix is not part of the key');
+  assert.equal(pickOf('unsloth/gemma-4-E2B-it-GGUF'), 'doctor');
+});
+
+test('UD and mxfp4 quants do not split one model into two faces', () => {
+  const base = pickOf('Qwen3.6-35B-A3B-GGUF');
+  for (const id of ['Qwen3.6-35B-A3B-UD-IQ4_XS', 'Qwen3.6-35B-A3B-Q4_K_M', 'unsloth/Qwen3.6-35B-A3B-GGUF', 'Qwen3.6-35B-A3B-UD-Q4_K_XL', 'Qwen3.6-35B-A3B-MXFP4', 'Qwen3.6-35B-A3B-mxfp4_moe']) {
+    assert.equal(pickOf(id), base, id);
+  }
+  assert.equal(pickOf('Qwen3.6-35B-A3B-UD-IQ4_XS'), pickOf('unsloth/Qwen3.6-35B-A3B-GGUF'));
+  assert.equal(pickOf('gpt-oss-20b-mxfp4'), pickOf('gpt-oss-20b'));
+});
+
+test('a hand-edited look is cleaned or ignored', () => {
+  try {
+    setLooks({ a: { name: '  Dusty  ', line: ' Rides. ' } });
+    assert.equal(crewOf('a').name, 'Dusty');
+    assert.equal(crewOf('a').line, 'Rides.');
+    setLooks({ a: { name: 'x'.repeat(60), line: 'y'.repeat(200) } });
+    assert.equal(crewOf('a').name, 'x'.repeat(40));
+    assert.equal(crewOf('a').line, 'y'.repeat(140));
+    for (const bad of ['a\nb', 'a\tb', 'a\u202eb', 'a\u2066b', 'a\u2028b', '   ']) {
+      setLooks({ a: { name: bad, line: bad } });
+      const c = crewOf('a');
+      assert.equal(c.name, '', JSON.stringify(bad));
+      assert.equal(c.line, baseOf('a').line, JSON.stringify(bad));
+      assert.equal(c.own, false);
+    }
+    setLooks({ a: { name: 7, line: {}, face: ['barber'] } });
+    assert.equal(crewOf('a').own, false);
+  } finally { setLooks({}); }
+});
+
+const FROZEN = `
+    'barber', 'dealer', 'blacksmith', 'preacher', 'schoolteacher', 'piano-player', 'shopkeeper', 'doctor',
+    'photographer', 'tailor', 'diner-cook', 'postmistress', 'innkeeper', 'trumpet-player', 'stargazer', 'gardener',
+    'mayor', 'bandit-queen', 'stranger', 'bounty-hunter', 'bounty-hunter-w', 'gambler', 'deputy', 'ranger',
+    'con-artist', 'safecracker', 'getaway-driver', 'smuggler', 'informant', 'fugitive', 'bounty-broker', 'harmonica-drifter',
+    'rustler', 'rodeo-star', 'salvager', 'radio-op', 'pilot', 'mechanic', 'navigator', 'captain',
+    'ships-cook', 'spacewalker', 'engineer', 'dock-master', 'cargo-hauler', 'medic', 'fuel-jockey', 'rookie',
+    'old-spacer', 'tinkerer', 'asteroid-miner', 'ranch-bot', 'jukebox-bot', 'butler-bot', 'bartender-bot', 'mining-walker',
+    'repair-drone', 'prospector-bot', 'robot-deputy', 'banjo-bot', 'clockwork-cat', 'iron-horse', 'vending-bot', 'beacon-bot',
+    'brass-owl', 'chuckwagon-bot', 'big-fella', 'mail-bot', 'visor-horse', 'coyote', 'crow', 'lizard',
+    'mule', 'armadillo', 'tortoise', 'bison', 'longhorn', 'ships-cat', 'hound', 'roadrunner',
+    'mountain-lion', 'goat', 'hawk', 'owl', 'rooster', 'cactus-spirit', 'star-jelly', 'sand-worm',
+    'tumbleweed', 'moon-moth', 'rock-pal', 'sky-whale', 'comet-fox', 'crystal-beetle', 'cloud-sheep', 'two-headed-lizard',
+    'pocket-dragon', 'mushroom-walker', 'star-turtle', 'dune-yeti', 'lantern-fish', 'thunder-bird', 'hover-bike', 'steam-radio',
+    'red-jet', 'lantern', 'stagecoach', 'night-train', 'rover', 'coffee-pot', 'compass', 'saddle',
+    'boots', 'helmet', 'hauler', 'sand-skiff', 'music-box', 'guitar', 'rocket-sled'`.split(/[\s,']+/).filter(Boolean);
+
+test('PICKS stays the first 119', () => {
+  assert.ok(SET.length >= 119, `the face set holds ${SET.length} faces; it must keep at least the first 119`);
+  assert.deepEqual(PICKS, FROZEN, 'a reorder or insert in prompts.json moved every face');
+  assert.equal(PICKS.length, 119);
+  assert.equal(PICKS[0], 'barber');
+  assert.equal(PICKS[1], 'dealer');
+});
+
+test('a model without a known face gets one from the set', () => {
+  const c = crewOf('my-own-model');
+  assert.ok(c.face.endsWith('art/set/crow-portrait.webp'));
+  assert.ok(c.small.endsWith('art/set/crow-face.webp'));
+  assert.equal(c.line, 'The crow. Collects shiny things and secrets.');
+  assert.equal(c.name, '');
+  assert.equal(c.own, false);
+  assert.ok(crewOf('qwen3.6-35b-a3b-fast').face.endsWith('crew-qwen36.webp'));
+  assert.equal(baseOf('qwen3.6-35b-a3b-fast').set, null);
+  assert.ok(crewOf('unsloth/Qwen3.6-35B-A3B-GGUF').face.endsWith('crew-qwen36.webp'), 'an owner prefix still finds the crew');
+  assert.equal(baseOf('unsloth/Qwen3.6-35B-A3B-GGUF').set, null);
+});
+
+test("the person's look wins and goes back", () => {
+  try {
+    setLooks({ 'my-own-model': { name: 'Dusty', face: 'barber', line: 'Rides at dawn.' } });
+    const c = crewOf('my-own-model');
+    assert.equal(c.name, 'Dusty');
+    assert.ok(c.face.endsWith('art/set/barber-portrait.webp'));
+    assert.ok(c.small.endsWith('art/set/barber-face.webp'));
+    assert.equal(c.line, 'Rides at dawn.');
+    assert.equal(c.own, true);
+    assert.equal(baseOf('my-own-model').set, 'crow');
+    assert.equal(crewOf('my-own-model-2').own, false, 'exact id only');
+    setLooks({ 'my-own-model': { face: 'nope' } });
+    assert.ok(crewOf('my-own-model').face.endsWith('crow-portrait.webp'));
+    setLooks({ 'qwen3.6-35b-a3b-fast': { name: 'Old Sal' } });
+    assert.equal(crewOf('qwen3.6-35b-a3b-fast').name, 'Old Sal');
+    assert.ok(crewOf('qwen3.6-35b-a3b-fast').face.endsWith('crew-qwen36.webp'));
+  } finally { setLooks({}); }
+  assert.equal(crewOf('my-own-model').name, '');
+  assert.equal(crewOf('my-own-model').own, false);
+  assert.equal(crewOf('qwen3.6-35b-a3b-fast').name, 'Qwen3.6');
+});
+
+test('the set matches prompts.json and stays light', () => {
+  const dir = path.join(LOOK, 'art/set');
+  const prompts = JSON.parse(fs.readFileSync(path.join(dir, 'prompts.json'), 'utf8'));
+  assert.deepEqual(SET, prompts.map(p => ({ id: p.id, category: p.category, subject: p.subject, line: p.character_line })));
+  for (const s of SET) assert.ok(CATEGORIES.includes(s.category), s.id);
+  let bytes = 0;
+  for (const s of SET) for (const f of [`${s.id}-portrait.webp`, `${s.id}-face.webp`]) {
+    assert.ok(fs.existsSync(path.join(dir, f)), f);
+    bytes += fs.statSync(path.join(dir, f)).size;
+  }
+  for (const f of fs.readdirSync(dir)) if (f.endsWith('.webp')) assert.ok(SET.some(s => f.startsWith(s.id + '-')), `${f} is not in the set`);
+  assert.ok(bytes < 10_000_000, `${bytes} bytes`);
 });
 
 test('every art file the CSS names exists', () => {

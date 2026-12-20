@@ -1,0 +1,6 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Permission</title>
+<h1>Permission</h1>
+<button onclick="Notification.requestPermission().then((r) => { document.getElementById('log').textContent = r; })">Notify me</button>
+<p id="log"></p>
