@@ -48,13 +48,19 @@ jobs:
         run: cargo install tauri-cli --version '^2' --locked
       - name: Build and check the AppImage, .deb and .rpm
         run: TAURI=$(command -v cargo-tauri) tools/check-package.sh "$RUNNER_TEMP/package"
+      - name: Which pasta and passt profiles this runner has
+        run: |
+          ls /etc/apparmor.d | grep -E 'pasta|passt' || true
+          grep -H 'include' /etc/apparmor.d/usr.bin.pasta /etc/apparmor.d/usr.bin.passt 2>&1 || true
+          ls -l /usr/bin/pasta /usr/bin/passt* || true
       - name: Install the .deb (this loads the profile)
         run: |
           sudo apt-get install -y "$RUNNER_TEMP"/package/bundle-target/release/bundle/deb/[Ww]ilco_*.deb
           test -f /etc/apparmor.d/wilco-bwrap
-          test -f /etc/apparmor.d/wilco-pasta
           sudo aa-status | grep -q wilco-bwrap || sudo apparmor_parser -Q /etc/apparmor.d/wilco-bwrap
-          sudo aa-status | grep -q wilco-pasta || sudo apparmor_parser -Q /etc/apparmor.d/wilco-pasta
+          # whichever profile allows it (ours, or a marked rule in Ubuntu's own): pasta starts for an ordinary user
+          sudo setpriv --reuid=65534 --regid=65534 --clear-groups pasta --quiet -4 -- true
+          sudo setpriv --reuid=65534 --regid=65534 --clear-groups bwrap --unshare-all --ro-bind / / true
       - name: The sandbox runs instead of skipping
         run: WILCO_REQUIRE_SANDBOX=1 cargo test -p wilco-core --test workshop_sandbox --locked
       - name: Removing the .deb takes the profile out
@@ -62,3 +68,4 @@ jobs:
           sudo apt-get remove -y wilco
           test ! -e /etc/apparmor.d/wilco-bwrap
           test ! -e /etc/apparmor.d/wilco-pasta
+          ! grep -rF 'added by wilco' /etc/apparmor.d/local/

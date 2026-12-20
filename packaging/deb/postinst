@@ -18,6 +18,17 @@ probe() {
     runuser -u nobody -- "$@" >/dev/null 2>&1
   fi
 }
+# Ubuntu's own passt profile has no userns rule but includes a local file for the owner's: add
+# one marked rule there (prerm takes exactly that line out) and reload that profile.
+# Fails when the profile has no local include, so nothing else is touched.
+MARK='userns,  # added by wilco'
+amend() {
+  inc=$(sed -n 's/^[[:space:]]*include[[:space:]]*if[[:space:]]*exists[[:space:]]*<\(local\/[^>]*\)>.*/\1/p' "$1" | head -n 1)
+  [ -n "$inc" ] || return 1
+  mkdir -p "$(dirname "$DIR/$inc")" || return 1
+  grep -qxF "$MARK" "$DIR/$inc" 2>/dev/null || printf '%s\n' "$MARK" >> "$DIR/$inc" || return 1
+  apparmor_parser -r "$1"
+}
 # setup NAME WHAT PATTERN...: loads the shipped profile NAME for WHAT unless someone else's
 # profile for it (a file matching PATTERN) exists, then checks WHAT starts for an ordinary user
 setup() {
@@ -28,6 +39,11 @@ setup() {
   for pat in "$@"; do
     for f in "$DIR"/$pat; do
       if [ -e "$f" ] && [ "$f" != "$ours" ]; then
+        if [ "$what" = pasta ] && ! run_probe pasta; then
+          # the distro's profile refuses it: allow it in the owner's local file, if it has one
+          for g in "$DIR"/$pat; do [ -e "$g" ] && [ "$g" != "$ours" ] && amend "$g"; done
+          run_probe pasta && echo "wilco: allowed user namespaces for pasta in the AppArmor local file under $DIR/local (a line marked 'added by wilco'); removing wilco takes it out." && return 0
+        fi
         run_probe "$what" || echo "wilco: $what does not start for an ordinary user (another AppArmor profile for it exists, so wilco left it alone)."
         return 0
       fi

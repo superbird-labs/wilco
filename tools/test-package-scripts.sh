@@ -13,12 +13,12 @@ fails=0
 check() { if eval "$2"; then echo "ok: $1"; else echo "FAIL: $1"; fails=$((fails + 1)); fi; }
 
 # a fresh machine under $T/m: $1 sysctl value ("" for none), $2 has apparmor_parser, $3 bwrap works (1/0/none),
-# $4 pasta works (1/0/none, default 1)
+# $4 pasta works (1/0/none, default 1; 2 only with the rule in Ubuntu's local file)
 machine() {
   M=$T/m; rm -rf "$M"; mkdir -p "$M/bin" "$M/etc/apparmor.d" "$M/proc/sys/kernel" "$M/usr/share/wilco/apparmor"
   cp "$PROFILE" "$M/usr/share/wilco/apparmor/wilco-bwrap"; cp "$PASTA_PROFILE" "$M/usr/share/wilco/apparmor/wilco-pasta"
   [ -z "$1" ] || echo "$1" > "$M/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
-  for t in cp cat cmp rm; do ln -s "$(command -v $t)" "$M/bin/$t"; done
+  for t in cp cat cmp rm grep sed head mkdir dirname basename; do ln -s "$(command -v $t)" "$M/bin/$t"; done
   [ "$2" = 0 ] || printf '#!/bin/sh\necho "$@" >> "%s/parser.log"\n' "$M" > "$M/bin/apparmor_parser"
   case "$3" in
     1) printf '#!/bin/sh\nexit 0\n' > "$M/bin/bwrap" ;;
@@ -27,6 +27,8 @@ machine() {
   case "${4:-1}" in
     1) printf '#!/bin/sh\nexit 0\n' > "$M/bin/pasta" ;;
     0) printf '#!/bin/sh\nexit 1\n' > "$M/bin/pasta" ;;
+    # Ubuntu's own profile: pasta starts only once its local file has the userns rule
+    2) printf '#!/bin/sh\ngrep -q "^userns," "%s/etc/apparmor.d/local/usr.bin.pasta"\n' "$M" > "$M/bin/pasta" ;;
   esac
   # stands in for setpriv: drops its options and runs bwrap or pasta
   printf '#!/bin/sh\nwhile [ "$1" != bwrap ] && [ "$1" != pasta ]; do shift; done\nexec "$@"\n' > "$M/bin/setpriv"
@@ -93,5 +95,26 @@ check "prerm leaves the profile on upgrade" "[ -e $M/etc/apparmor.d/wilco-bwrap 
 
 machine 1 0 1; run "$POST" configure >/dev/null; : > "$M/etc/apparmor.d/wilco-bwrap"; run "$PRE" remove >/dev/null; rc=$?
 check "prerm without apparmor_parser exits 0" "[ $rc = 0 ]"
+
+# Ubuntu's own pasta profile, which includes its local file: wilco adds one marked rule there
+ubuntu_pasta() {
+  machine 1 1 1 2; mkdir -p "$M/etc/apparmor.d/local"
+  printf 'profile pasta /usr/bin/pasta {\n  include if exists <local/usr.bin.pasta>\n}\n' > "$M/etc/apparmor.d/usr.bin.pasta"
+  L=$M/etc/apparmor.d/local/usr.bin.pasta
+}
+MARKED='userns,  # added by wilco'
+ubuntu_pasta; printf '# mine\n' > "$L"; out=$(run "$POST" configure); rc=$?
+check "Ubuntu's pasta profile gets one marked rule in its local file" "[ $rc = 0 ] && [ \$(grep -cxF '$MARKED' $L) = 1 ] && grep -qx '# mine' $L && grep -q '^-r .*usr.bin.pasta' $LOG && [ ! -e $M/etc/apparmor.d/wilco-pasta ]"
+check "and says what it did" "echo \"$out\" | grep -q 'allowed user namespaces for pasta'"
+run "$POST" configure >/dev/null
+check "doing it twice adds nothing" "[ \$(grep -cxF '$MARKED' $L) = 1 ]"
+ubuntu_pasta; printf '%s\n' "$MARKED" > "$L"; run "$POST" configure >/dev/null
+check "an existing marked line is not doubled" "[ \$(grep -cxF '$MARKED' $L) = 1 ]"
+ubuntu_pasta; run "$POST" configure >/dev/null; rm -f "$LOG"; printf 'owner line\n' >> "$L"; run "$PRE" remove >/dev/null
+check "prerm takes out that line only, and reloads the profile" "! grep -qF 'added by wilco' $L && grep -qx 'owner line' $L && grep -q '^-r .*usr.bin.pasta' $LOG"
+machine 1 1 1 0; mkdir -p "$M/etc/apparmor.d/local"; printf 'profile pasta /usr/bin/pasta {\n}\n' > "$M/etc/apparmor.d/usr.bin.pasta"; out=$(run "$POST" configure)
+check "a pasta profile with no local include is left alone, with the plain line" "[ ! -e $M/etc/apparmor.d/local/usr.bin.pasta ] && echo \"$out\" | grep -q 'pasta does not start for an ordinary user'"
+machine 1 1 1 1; mkdir -p "$M/etc/apparmor.d/local"; printf 'profile pasta /usr/bin/pasta {\n  include if exists <local/usr.bin.pasta>\n}\n' > "$M/etc/apparmor.d/usr.bin.pasta"; run "$POST" configure >/dev/null
+check "a pasta profile that already lets pasta start is not touched" "[ ! -e $M/etc/apparmor.d/local/usr.bin.pasta ]"
 
 [ "$fails" = 0 ] && echo "PASS: postinst and prerm" || { echo "$fails failed"; exit 1; }
