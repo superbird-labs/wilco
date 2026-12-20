@@ -1,38 +1,51 @@
 #!/bin/sh
 # Ubuntu 23.10+ confines user namespaces made by unconfined programs, so bwrap (the Workshop's
-# sandbox) fails. Where that is on and no bwrap profile exists, load one that allows it.
-# Never fails the install. WILCO_ROOT only lets tools/test-package-scripts.sh use a fake root.
+# sandbox) and pasta (its internet) fail. Where that is on and no profile of theirs exists, load
+# one that allows it. Never fails the install.
+# WILCO_ROOT only lets tools/test-package-scripts.sh use a fake root.
 R=${WILCO_ROOT:-}
-SHIPPED=$R/usr/share/wilco/apparmor/wilco-bwrap
 DIR=$R/etc/apparmor.d
-OURS=$DIR/wilco-bwrap
 [ "${1:-configure}" = configure ] || exit 0
-[ -f "$SHIPPED" ] && [ -d "$DIR" ] || exit 0
+[ -d "$DIR" ] || exit 0
 [ "$(cat "$R/proc/sys/kernel/apparmor_restrict_unprivileged_userns" 2>/dev/null)" = 1 ] || exit 0
 command -v apparmor_parser >/dev/null 2>&1 || exit 0
-# the sandbox as an ordinary user: root passes whatever AppArmor says, so it proves nothing
+# the program as an ordinary user: root passes whatever AppArmor says, so it proves nothing
 probe() {
-  command -v bwrap >/dev/null 2>&1 || return 0
+  command -v "$1" >/dev/null 2>&1 || return 0
   if command -v setpriv >/dev/null 2>&1; then
-    setpriv --reuid=65534 --regid=65534 --clear-groups bwrap --unshare-all --ro-bind / / true >/dev/null 2>&1
+    setpriv --reuid=65534 --regid=65534 --clear-groups "$@" >/dev/null 2>&1
   elif command -v runuser >/dev/null 2>&1; then
-    runuser -u nobody -- bwrap --unshare-all --ro-bind / / true >/dev/null 2>&1
+    runuser -u nobody -- "$@" >/dev/null 2>&1
   fi
 }
-broken() {
-  echo "wilco: the Workshop sandbox does not start for an ordinary user ($1). Workshop jobs will fail until it does."
-}
-# someone else's bwrap profile (Ubuntu's own): a second one on the same path would clash
-for f in "$DIR"/*bwrap*; do
-  if [ -e "$f" ] && [ "$f" != "$OURS" ]; then
-    probe || broken "another AppArmor profile for bwrap exists, so wilco left it alone"
-    exit 0
+# setup NAME WHAT PATTERN...: loads the shipped profile NAME for WHAT unless someone else's
+# profile for it (a file matching PATTERN) exists, then checks WHAT starts for an ordinary user
+setup() {
+  name=$1 what=$2; shift 2
+  shipped=$R/usr/share/wilco/apparmor/$name
+  ours=$DIR/$name
+  [ -f "$shipped" ] || return 0
+  for pat in "$@"; do
+    for f in "$DIR"/$pat; do
+      if [ -e "$f" ] && [ "$f" != "$ours" ]; then
+        run_probe "$what" || echo "wilco: $what does not start for an ordinary user (another AppArmor profile for it exists, so wilco left it alone)."
+        return 0
+      fi
+    done
+  done
+  if cp "$shipped" "$ours" && apparmor_parser -r "$ours"; then
+    echo "wilco: loaded the AppArmor profile $ours so $what can start; add your own rules in $DIR/local/$name."
+    run_probe "$what" || echo "wilco: $what does not start for an ordinary user (tried: apparmor_parser -r $ours)."
+  else
+    echo "wilco: could not load $ours; $what may not start."
   fi
-done
-if cp "$SHIPPED" "$OURS" && apparmor_parser -r "$OURS"; then
-  echo "wilco: loaded the AppArmor profile $OURS so the Workshop sandbox can start; add your own rules in $DIR/local/wilco-bwrap."
-  probe || broken "tried: apparmor_parser -r $OURS"
-else
-  echo "wilco: could not load $OURS; the Workshop sandbox may not start."
-fi
+}
+run_probe() {
+  case $1 in
+    bwrap) probe bwrap --unshare-all --ro-bind / / true ;;
+    pasta) probe pasta --quiet -4 -- true ;;
+  esac
+}
+setup wilco-bwrap bwrap '*bwrap*'
+setup wilco-pasta pasta '*pasta*' '*passt*'
 exit 0

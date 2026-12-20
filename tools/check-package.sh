@@ -97,7 +97,7 @@ if have dpkg-deb "the .deb"; then
     has "$info" "$n" || { echo "FAIL: the .deb does not list $n"; exit 1; }
   done
   list=$(dpkg-deb -c "$D"); echo "$list"
-  for f in $expect_files usr/share/wilco/apparmor/wilco-bwrap usr/share/icons; do
+  for f in $expect_files usr/share/wilco/apparmor/wilco-bwrap usr/share/wilco/apparmor/wilco-pasta usr/share/icons; do
     # dpkg-deb prints "./usr/..." or "usr/..." depending on its version
     echo "$list" | grep -Eq " (\./|/)?$f( |/|\$)" || { echo "FAIL: the .deb has no $f"; exit 1; }
   done

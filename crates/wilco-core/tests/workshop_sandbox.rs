@@ -137,7 +137,7 @@ fn is_pasta_refusal(e: &str) -> bool {
 /// The internet-mode tests skip where pasta is too old to fence a job in (and say why); a missing
 /// pasta, or any other reason the internet is off, still fails them.
 fn no_internet() -> bool {
-    match wilco_core::workshop::net::available() {
+    match wilco_core::workshop::net::usable() {
         Err(e) if is_pasta_refusal(&e) => {
             eprintln!("skipped, the internet is off here: {e}");
             true
@@ -151,7 +151,7 @@ fn no_internet() -> bool {
 #[test]
 fn the_sandbox_is_usable_here() {
     let required = std::env::var("WILCO_REQUIRE_SANDBOX").is_ok_and(|v| v == "1");
-    if let Err(e) = wilco_core::workshop::net::available() {
+    if let Err(e) = wilco_core::workshop::net::usable() {
         if required && is_pasta_refusal(&e) {
             panic!("WILCO_REQUIRE_SANDBOX=1 but: {e}");
         }
@@ -861,7 +861,7 @@ fn job_in_a_process_that_gets_killed() {
 
 #[test]
 fn a_job_dies_with_wilco() {
-    if refused() {
+    if refused() || no_internet() {
         return;
     }
     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -881,7 +881,11 @@ fn a_job_dies_with_wilco() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let seen = in_scope(&u);
-    assert!(seen.contains("passt") && seen.contains("sleep"), "{seen}");
+    // pasta runs as passt, pasta.avx2 and so on
+    assert!(
+        (seen.contains("passt") || seen.contains("pasta")) && seen.contains("sleep"),
+        "{seen}"
+    );
     child.kill().unwrap();
     child.wait().unwrap();
     let gone = Instant::now() + Duration::from_secs(2);

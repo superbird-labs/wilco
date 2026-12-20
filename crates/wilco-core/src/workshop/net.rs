@@ -38,22 +38,38 @@ exec "$@""#;
 
 pub fn available() -> Result<(), String> {
     available_on(&std::env::var("PATH").unwrap_or_default())?;
-    fence_args(pasta_help())?;
-    pasta_starts()
+    fence_args(pasta_help()).map(|_| ())
 }
 
-/// Whether pasta can start at all here, asked once with a command that does nothing. Ubuntu's
+/// [`available`], and pasta really starts here. Asked when the internet is turned on, not for
+/// anything that runs without it: a refusal switches the internet off and nothing else.
+pub fn usable() -> Result<(), String> {
+    usable_with(available, pasta_starts)
+}
+
+fn usable_with(
+    available: impl FnOnce() -> Result<(), String>,
+    starts: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    available()?;
+    starts()
+}
+
+/// Whether pasta can start at all here, asked with a command that does nothing. Ubuntu's
 /// AppArmor refuses the user namespace pasta makes, as it does bwrap's.
 fn pasta_starts() -> Result<(), String> {
-    static OK: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
-    OK.get_or_init(|| {
-        let o = Command::new("pasta")
-            .args(["--quiet", "-4", "--", "true"])
-            .output()
-            .map_err(|e| format!("pasta did not start: {e}"))?;
-        probe_result(o.status.success(), &String::from_utf8_lossy(&o.stderr))
-    })
-    .clone()
+    // only a success is remembered: an offline start or a fixed profile gets another try
+    static OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if OK.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
+    let o = Command::new("pasta")
+        .args(["--quiet", "-4", "--", "true"])
+        .output()
+        .map_err(|e| format!("pasta did not start: {e}"))?;
+    probe_result(o.status.success(), &String::from_utf8_lossy(&o.stderr))?;
+    OK.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
 }
 
 fn probe_result(ok: bool, stderr: &str) -> Result<(), String> {
@@ -199,6 +215,10 @@ fn wrap_with(help: &str, hosts: &[String], inner: Vec<String>) -> Vec<String> {
             "none",
             "--dns-forward",
             DNS,
+            // without a resolver of its own pasta prints "Couldn't get any nameserver address"
+            // into the job's output whenever the host's is a local stub (systemd-resolved)
+            "--dns",
+            DNS,
             "--",
             "/usr/bin/sh",
             "-c",
@@ -223,7 +243,7 @@ mod tests {
         assert_eq!(
             w.join(" "),
             format!(
-                "pasta --quiet --config-net -4 --map-host-loopback none --no-map-gw -t none -u none -T none -U none --dns-forward 198.18.0.53 -- /usr/bin/sh -c {LOCKDOWN} sh 192.168.1.134 172.17.0.1 bwrap x"
+                "pasta --quiet --config-net -4 --map-host-loopback none --no-map-gw -t none -u none -T none -U none --dns-forward 198.18.0.53 --dns 198.18.0.53 -- /usr/bin/sh -c {LOCKDOWN} sh 192.168.1.134 172.17.0.1 bwrap x"
             )
         );
         assert_eq!(w[w.len() - 3], "192.168.1.134 172.17.0.1");
@@ -252,6 +272,26 @@ mod tests {
             Err(TOO_OLD.to_string())
         );
         assert_eq!(fence_args(""), Err(TOO_OLD.to_string()));
+    }
+
+    #[test]
+    fn a_refused_pasta_only_fails_the_internet_check() {
+        let refused = || Err(APPARMOR_STOPS_PASTA.to_string());
+        assert_eq!(usable_with(|| Ok(()), refused), refused());
+        // a missing pasta is said before it is started
+        assert_eq!(
+            usable_with(|| Err("no".into()), || panic!("not asked")),
+            Err("no".to_string())
+        );
+        assert_eq!(usable_with(|| Ok(()), || Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn pasta_is_given_a_resolver_so_it_stays_quiet() {
+        let w = wrap_with(OLD, &[], vec![]);
+        let i = w.iter().position(|a| a == "--dns").unwrap();
+        assert_eq!(w[i + 1], DNS);
+        assert!(OLD.contains("--dns "));
     }
 
     #[test]

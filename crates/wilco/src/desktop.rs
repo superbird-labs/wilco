@@ -58,8 +58,34 @@ fn xdg_autostart_file(root: &Path) -> PathBuf {
     root.join("autostart/wilco.desktop")
 }
 
-const XDG_ENTRY: &str =
-    "[Desktop Entry]\nType=Application\nName=Wilco\nExec=wilco\nX-GNOME-Autostart-enabled=true\n";
+fn xdg_entry(exec: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Wilco\nExec={exec}\nX-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+/// `wilco` when the login session will find it on its path, else where this copy runs from
+/// (the AppImage, `~/.local/bin`), quoted for a `.desktop` file when it has spaces.
+fn xdg_exec_for(on_path: bool, exe: &Path) -> String {
+    let p = exe.display().to_string();
+    if on_path {
+        "wilco".into()
+    } else if p.contains(' ') {
+        format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        p
+    }
+}
+
+fn xdg_exec() -> String {
+    let on_path = std::env::var_os("PATH").is_some_and(|v| {
+        std::env::split_paths(&v).any(|d| d.join("wilco").is_file() && d.is_absolute())
+    });
+    match std::env::current_exe() {
+        Ok(exe) => xdg_exec_for(on_path, &exe),
+        Err(_) => "wilco".into(),
+    }
+}
 
 /// Whether an autostart `.desktop` file starts its program: not `Hidden=true`, not disabled.
 fn xdg_enabled(text: &str) -> bool {
@@ -104,7 +130,7 @@ pub fn set_autostart_in(
     check: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     if !hypr {
-        return set_xdg_autostart(root, on);
+        return set_xdg_autostart(root, on, &xdg_exec());
     }
     let file = autostart_file(root);
     let old = read(&file)?;
@@ -125,7 +151,7 @@ pub fn set_autostart_in(
     edit(&file, old, &new, check)
 }
 
-fn set_xdg_autostart(root: &Path, on: bool) -> Result<(), String> {
+fn set_xdg_autostart(root: &Path, on: bool, exec: &str) -> Result<(), String> {
     let file = xdg_autostart_file(root);
     let say = |e: std::io::Error| format!("Could not change {}: {e}", file.display());
     if autostart_in(root, false) == on {
@@ -138,7 +164,7 @@ fn set_xdg_autostart(root: &Path, on: bool) -> Result<(), String> {
         };
     }
     std::fs::create_dir_all(file.parent().unwrap_or(root)).map_err(say)?;
-    write(&file, XDG_ENTRY).map_err(say)
+    write(&file, &xdg_entry(exec)).map_err(say)
 }
 
 /// Shortcuts are set only in Hyprland's config; elsewhere this is the line to show instead.
@@ -367,6 +393,21 @@ mod tests {
     const DESKTOP: &str =
         "[Desktop Entry]\nType=Application\nName=Wilco\nExec=wilco\nX-GNOME-Autostart-enabled=true\n";
 
+    fn on(root: &Path) -> Result<(), String> {
+        set_xdg_autostart(root, true, "wilco")
+    }
+
+    #[test]
+    fn the_desktop_file_runs_wilco_from_where_it_is_when_the_path_would_not_find_it() {
+        let exe = Path::new("/opt/Wilco.AppImage");
+        assert_eq!(xdg_exec_for(true, exe), "wilco");
+        assert_eq!(xdg_exec_for(false, exe), "/opt/Wilco.AppImage");
+        assert_eq!(
+            xdg_exec_for(false, Path::new("/home/a b/bin/wilco")),
+            "\"/home/a b/bin/wilco\""
+        );
+    }
+
     #[test]
     fn off_hyprland_autostart_is_one_desktop_file_and_never_the_lua_one() {
         let d = tempfile::tempdir().unwrap();
@@ -374,6 +415,9 @@ mod tests {
         assert_eq!(file, d.path().join("autostart/wilco.desktop"));
         assert!(!autostart_in(d.path(), false));
         set_autostart_in(d.path(), false, true, CMD, || Err("never asked".into())).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("\nExec="));
+        std::fs::remove_file(&file).unwrap();
+        on(d.path()).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), DESKTOP);
         assert!(autostart_in(d.path(), false));
         // twice changes nothing
@@ -403,7 +447,7 @@ mod tests {
         )
         .unwrap();
         assert!(!autostart_in(d.path(), false));
-        set_autostart_in(d.path(), false, true, CMD, ok).unwrap();
+        on(d.path()).unwrap();
         assert!(autostart_in(d.path(), false));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), DESKTOP);
     }

@@ -41,7 +41,9 @@ jobs:
           shellcheck -S warning packaging/deb/postinst packaging/deb/prerm tools/test-package-scripts.sh
           sh tools/test-package-scripts.sh
       - name: The AppArmor profile parses
-        run: sudo apparmor_parser -Q packaging/apparmor/wilco-bwrap
+        run: |
+          sudo apparmor_parser -Q packaging/apparmor/wilco-bwrap
+          sudo apparmor_parser -Q packaging/apparmor/wilco-pasta
       - name: Tauri CLI
         run: cargo install tauri-cli --version '^2' --locked
       - name: Build and check the AppImage, .deb and .rpm
@@ -50,10 +52,13 @@ jobs:
         run: |
           sudo apt-get install -y "$RUNNER_TEMP"/package/bundle-target/release/bundle/deb/[Ww]ilco_*.deb
           test -f /etc/apparmor.d/wilco-bwrap
+          test -f /etc/apparmor.d/wilco-pasta
           sudo aa-status | grep -q wilco-bwrap || sudo apparmor_parser -Q /etc/apparmor.d/wilco-bwrap
+          sudo aa-status | grep -q wilco-pasta || sudo apparmor_parser -Q /etc/apparmor.d/wilco-pasta
       - name: The sandbox runs instead of skipping
         run: WILCO_REQUIRE_SANDBOX=1 cargo test -p wilco-core --test workshop_sandbox --locked
       - name: Removing the .deb takes the profile out
         run: |
           sudo apt-get remove -y wilco
           test ! -e /etc/apparmor.d/wilco-bwrap
+          test ! -e /etc/apparmor.d/wilco-pasta

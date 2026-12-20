@@ -15,6 +15,7 @@
         "files": {
           "/usr/share/wilco/omarchy/superbirdlabs.wilco": "../../desktop/omarchy/superbirdlabs.wilco",
           "/usr/share/wilco/apparmor/wilco-bwrap": "../../packaging/apparmor/wilco-bwrap",
+          "/usr/share/wilco/apparmor/wilco-pasta": "../../packaging/apparmor/wilco-pasta",
           "/usr/share/doc/wilco/LICENSE": "../../LICENSE",
           "/usr/share/doc/wilco/THIRD-PARTY-NOTICES.md": "../../THIRD-PARTY-NOTICES.md",
           "/usr/share/doc/wilco/LICENSE-ego-lite.txt": "../wilco-core/src/browse/LICENSE-ego-lite.txt",

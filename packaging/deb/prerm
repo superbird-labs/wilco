@@ -1,11 +1,13 @@
 #!/bin/sh
-# Takes the profile postinst loaded back out, unless the owner edited it. This is prerm, not
+# Takes the profiles postinst loaded back out, unless the owner edited one. This is prerm, not
 # postrm: by postrm the shipped copy it is compared with is already gone.
 R=${WILCO_ROOT:-}
-OURS=$R/etc/apparmor.d/wilco-bwrap
 case "${1:-}" in remove) ;; *) exit 0 ;; esac
-if [ -f "$OURS" ] && cmp -s "$OURS" "$R/usr/share/wilco/apparmor/wilco-bwrap"; then
-  command -v apparmor_parser >/dev/null 2>&1 && apparmor_parser -R "$OURS" >/dev/null 2>&1
-  rm -f "$OURS"
-fi
+for name in wilco-bwrap wilco-pasta; do
+  OURS=$R/etc/apparmor.d/$name
+  if [ -f "$OURS" ] && cmp -s "$OURS" "$R/usr/share/wilco/apparmor/$name"; then
+    command -v apparmor_parser >/dev/null 2>&1 && apparmor_parser -R "$OURS" >/dev/null 2>&1
+    rm -f "$OURS"
+  fi
+done
 exit 0

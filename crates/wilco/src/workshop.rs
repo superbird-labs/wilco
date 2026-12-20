@@ -1048,7 +1048,7 @@ fn set_mode(o: &mut Open, mode: Mode) -> Result<(), String> {
 pub async fn workshop_internet(project: String, on: bool, app: AppHandle) -> Result<(), String> {
     blocking(app, move |app, s| {
         with_shown(s, &project, |o| {
-            if !internet(o, on, o.shell.is_some(), net::available)? {
+            if !internet(o, on, o.shell.is_some(), net::usable)? {
                 return Ok(());
             }
             let word = if on { "on" } else { "off" };
@@ -2236,7 +2236,7 @@ fn start(
                     return Err(SHOP_RUNNING.to_string());
                 }
                 set_mode(o, mode)?;
-                if internet(o, on_, o.shell.is_some(), net::available)? {
+                if internet(o, on_, o.shell.is_some(), net::usable)? {
                     let word = if on_ { "on" } else { "off" };
                     restart_shell(
                         app,
