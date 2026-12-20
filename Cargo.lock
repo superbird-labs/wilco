@@ -5559,6 +5559,7 @@ name = "wilco"
 version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
+ "coreaudio-rs",
  "cpal",
  "ctrlc",
  "dirs 5.0.1",

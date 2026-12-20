@@ -115,7 +115,7 @@ pub fn can_on(t: Target) -> Can {
             your_screen: Some("Use this computer is not on macOS yet."),
             start_with_computer: Some("Starting with the computer is not on macOS yet."),
             sandbox: Sandbox::SandboxExec,
-            talk_over: Some("Talking over an answer needs headphones on macOS."),
+            talk_over: None,
             stop_keys: "Cmd+Esc",
         },
         // ARM64 Windows is not a target: its row is x64's
@@ -242,7 +242,7 @@ mod tests {
                 your_screen: Some("Use this computer is not on macOS yet."),
                 start_with_computer: Some("Starting with the computer is not on macOS yet."),
                 sandbox: Sandbox::SandboxExec,
-                talk_over: Some("Talking over an answer needs headphones on macOS."),
+                talk_over: None,
                 stop_keys: "Cmd+Esc",
             }
         );

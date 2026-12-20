@@ -6,9 +6,9 @@
 //! It runs in a PipeWire process of its own, not as a module of the sound
 //! server: there, under load, it got the whole server killed for using too
 //! much realtime time. Here it can only take itself down, and it dies with us.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::Command;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
@@ -100,13 +100,13 @@ fn conf_file(dir: &std::path::Path, text: &str) -> Result<tempfile::NamedTempFil
 
 /// A program that runs until this is dropped, then is killed and reaped: never
 /// signalled by a number that may by then be another process's.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct Running {
     stop: Option<std::sync::mpsc::Sender<()>>,
     waiter: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Running {
     fn start(mut cmd: Command) -> Result<Running, String> {
         let (ready, started) = std::sync::mpsc::channel();
@@ -141,7 +141,7 @@ impl Running {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Drop for Running {
     fn drop(&mut self) {
         drop(self.stop.take());
@@ -185,10 +185,76 @@ impl Echo {
     }
 }
 
-#[cfg(target_os = "linux")]
+/// On macOS: Apple's voice processing in `wilco voice-room`, a process of its own, joined
+/// through a private room folder: `room:<dir>` is both the microphone and the speakers.
+#[cfg(target_os = "macos")]
+pub struct Echo {
+    _process: Running,
+    dir: std::path::PathBuf,
+    /// The microphone with the app's voice taken out, to record from.
+    pub source: String,
+    /// The speakers, through the canceller, to play the voice into.
+    pub sink: String,
+}
+
+/// The devices a canceller joins on macOS: voice processing uses the system's own, so a
+/// microphone or speakers named for a check are refused, never quietly swapped for them.
+#[cfg(target_os = "macos")]
+pub fn devices(mic: Option<&str>, speaker: Option<&str>) -> Result<(String, String), String> {
+    if mic.is_some() || speaker.is_some() {
+        return Err("Echo cancelling on macOS uses the system's microphone and speakers.".into());
+    }
+    Ok(("default".into(), "default".into()))
+}
+
+#[cfg(target_os = "macos")]
+impl Echo {
+    /// Starts the voice room; `mic` and `speaker` are the system's, as [`devices`] says.
+    pub fn load(_mic: &str, _speaker: &str) -> Result<Echo, String> {
+        let base = crate::platform::fs::runtime_dir()
+            .ok_or("There is no private folder for echo cancelling.")?;
+        Echo::load_in(&base, crate::platform::helper("voice-room"))
+    }
+
+    /// The room in a new folder under `base`, run by `cmd` (Wilco's own `voice-room`).
+    fn load_in(base: &std::path::Path, cmd: Option<Command>) -> Result<Echo, String> {
+        let mut cmd = cmd.ok_or("Wilco cannot find its own program to cancel echo with.")?;
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = base.join(format!("wilco-room-{}-{n}", std::process::id()));
+        cmd.arg(&dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null());
+        let room = format!("{}{}", crate::room::ROOM, dir.display());
+        let echo = Echo {
+            _process: Running::start(cmd)?,
+            dir,
+            source: room.clone(),
+            sink: room,
+        };
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(3) {
+            if echo.dir.join("mic").exists() {
+                return Ok(echo);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err("The echo canceller did not start.".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Echo {
+    fn drop(&mut self) {
+        // a killed room cannot tidy up after itself
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 type Canceller = Echo;
 /// No echo canceller here yet: a spoken conversation needs headphones.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 type Canceller = ();
 
 /// The echo canceller of the spoken conversation going on, if one is.
@@ -283,6 +349,29 @@ fn on_headphones(json: &str, sink: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_room_is_ready_once_its_fifos_are_there_and_goes_with_the_echo() {
+        let d = tempfile::tempdir().unwrap();
+        // a stand-in for `wilco voice-room <dir>`
+        let mut room = std::process::Command::new("sh");
+        room.args([
+            "-c",
+            r#"mkdir "$0" && mkfifo "$0/mic" "$0/speaker" && sleep 30"#,
+        ]);
+        let e = Echo::load_in(d.path(), Some(room)).unwrap();
+        assert!(e.source.starts_with(crate::room::ROOM), "{}", e.source);
+        assert_eq!(e.source, e.sink);
+        let dir = e.dir.clone();
+        assert!(dir.join("speaker").exists());
+        drop(e);
+        assert!(!dir.exists());
+        assert!(
+            Echo::load_in(d.path(), None).is_err(),
+            "no program, no room"
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

@@ -7,6 +7,8 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
+#[cfg(unix)]
+use wilco_core::room::{RATE, ROOM};
 use wilco_core::sound;
 
 /// The device named `name`, or the default one; a named one never falls back to the default.
@@ -41,22 +43,14 @@ pub fn default_output_name() -> Option<String> {
     cpal::default_host().default_output_device()?.name().ok()
 }
 
-/// `wilco play [--target T] -`: a 16-bit WAV from standard input, played as it comes.
+/// `wilco play [--target T] -`: a 16-bit WAV from standard input, played as it comes; into a
+/// voice room when T is `room:<dir>`.
 pub fn play(args: &[String]) -> Result<(), String> {
     let a = sound::play_args(args)?;
-    let mut input = std::io::stdin().lock();
-    let mut head = Vec::new();
-    let mut buf = vec![0u8; 8192];
-    let (rate, channels, at) = loop {
-        if let Some(f) = sound::wav_format(&head) {
-            break f;
-        }
-        let n = input.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 || head.len() > 1 << 16 {
-            return Err("What came is not a 16-bit WAV sound.".into());
-        }
-        head.extend_from_slice(&buf[..n]);
-    };
+    #[cfg(unix)]
+    if let Some(dir) = a.target.as_deref().and_then(|t| t.strip_prefix(ROOM)) {
+        return play_into_room(std::path::Path::new(dir));
+    }
     let dev = device(a.target.as_deref(), false)?;
     let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
     let (out_rate, out_ch) = (cfg.sample_rate().0, cfg.channels());
@@ -73,28 +67,13 @@ pub fn play(args: &[String]) -> Result<(), String> {
         }
     }?;
     stream.play().map_err(|e| e.to_string())?;
-    let mut pending = head[at..].to_vec();
-    loop {
-        // whole frames only; a byte left over waits for the next read
-        let whole = pending.len() / (2 * channels as usize) * (2 * channels as usize);
-        if whole > 0 {
-            let f: Vec<f32> = pending[..whole]
-                .chunks(2)
-                .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
-                .collect();
-            let mono = sound::resample(&sound::to_mono_i16(&f, channels), rate, out_rate);
-            queue
-                .lock()
-                .unwrap()
-                .extend(mono.iter().map(|&v| v as f32 / 32768.0));
-            pending.drain(..whole);
-        }
-        let n = input.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        pending.extend_from_slice(&buf[..n]);
-    }
+    read_wav(out_rate, &mut |mono| {
+        queue
+            .lock()
+            .unwrap()
+            .extend(mono.iter().map(|&v| v as f32 / 32768.0));
+        Ok(())
+    })?;
     while !queue.lock().unwrap().is_empty() {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -102,6 +81,86 @@ pub fn play(args: &[String]) -> Result<(), String> {
     std::thread::sleep(Duration::from_millis(150));
     Ok(())
 }
+
+/// What is done with each mono piece of sound.
+type Each<'a> = dyn FnMut(&[i16]) -> Result<(), String> + 'a;
+
+/// The WAV on standard input, as mono pieces at rate `to`, as they come; one resampler for
+/// all of it, so the pieces join without a click.
+fn read_wav(to: u32, each: &mut Each) -> Result<(), String> {
+    let mut input = std::io::stdin().lock();
+    let mut head = Vec::new();
+    let mut buf = vec![0u8; 8192];
+    let (rate, channels, at) = loop {
+        if let Some(f) = sound::wav_format(&head) {
+            break f;
+        }
+        let n = input.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 || head.len() > 1 << 16 {
+            return Err("What came is not a 16-bit WAV sound.".into());
+        }
+        head.extend_from_slice(&buf[..n]);
+    };
+    let mut pending = head[at..].to_vec();
+    let (mut rs, mut out) = (sound::Resampler::new(rate, to), vec![]);
+    loop {
+        // whole frames only; a byte left over waits for the next read
+        let whole = pending.len() / (2 * channels as usize) * (2 * channels as usize);
+        if whole > 0 {
+            // the channels averaged in whole numbers: a mono voice comes through exactly
+            let mono: Vec<i16> = pending[..whole]
+                .chunks(2 * channels as usize)
+                .map(|f| {
+                    let sum: i32 = f
+                        .chunks(2)
+                        .map(|b| i16::from_le_bytes([b[0], b[1]]) as i32)
+                        .sum();
+                    (sum / channels as i32) as i16
+                })
+                .collect();
+            out.clear();
+            rs.push(&mono, &mut out);
+            each(&out)?;
+            pending.drain(..whole);
+        }
+        let n = input.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            out.clear();
+            rs.finish(&mut out);
+            return each(&out);
+        }
+        pending.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// Into the room's speaker FIFO, kept at most a moment ahead of the clock: stopped, the voice
+/// stops at once, and this ends when the sound has been played, as a player does.
+#[cfg(unix)]
+fn play_into_room(dir: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    let mut speaker = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("speaker"))
+        .map_err(|e| format!("The voice room is gone: {e}"))?;
+    let began = std::time::Instant::now();
+    let mut sent = 0u64;
+    let ahead = |sent: u64| {
+        Duration::from_millis(sent * 1000 / RATE as u64).saturating_sub(began.elapsed())
+    };
+    read_wav(RATE, &mut |s| {
+        let b: Vec<u8> = s.iter().flat_map(|v| v.to_le_bytes()).collect();
+        speaker.write_all(&b).map_err(|e| e.to_string())?;
+        sent += s.len() as u64;
+        std::thread::sleep(ahead(sent).saturating_sub(LEAD));
+        Ok(())
+    })?;
+    std::thread::sleep(ahead(sent));
+    Ok(())
+}
+
+/// How far ahead of the clock the room is given the voice.
+#[cfg(unix)]
+const LEAD: Duration = Duration::from_millis(100);
 
 fn out_stream<T: SizedSample + FromSample<f32>>(
     dev: &cpal::Device,
@@ -132,6 +191,10 @@ pub fn record(args: &[String]) -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
     let _ = ctrlc::set_handler(move || s2.store(true, SeqCst));
+    #[cfg(unix)]
+    if let Some(dir) = a.target.as_deref().and_then(|t| t.strip_prefix(ROOM)) {
+        return record_from_room(std::path::Path::new(dir), &a, &stop);
+    }
     let dev = device(a.target.as_deref(), true)?;
     let cfg = dev.default_input_config().map_err(|e| e.to_string())?;
     let (in_rate, in_ch) = (cfg.sample_rate().0, cfg.channels());
@@ -149,10 +212,12 @@ pub fn record(args: &[String]) -> Result<(), String> {
         }
     }?;
     stream.play().map_err(|e| e.to_string())?;
+    // one resampler for the whole recording: the pieces join without a click
+    let mut rs = sound::Resampler::new(in_rate, a.rate);
     let mut take = |f: Vec<f32>| {
-        let mono = sound::to_mono_i16(&f, in_ch);
-        out.write(&sound::resample(&mono, in_rate, a.rate))
-            .map_err(|e| e.to_string())
+        let mut s = vec![];
+        rs.push(&sound::to_mono_i16(&f, in_ch), &mut s);
+        out.write(&s).map_err(|e| e.to_string())
     };
     while !stop.load(SeqCst) {
         match rx.recv_timeout(Duration::from_millis(50)) {
@@ -164,6 +229,45 @@ pub fn record(args: &[String]) -> Result<(), String> {
     drop(stream);
     for f in rx.try_iter() {
         take(f)?;
+    }
+    Ok(())
+}
+
+/// From the room's mic FIFO, the voice already taken out, until stopped.
+#[cfg(unix)]
+fn record_from_room(
+    dir: &std::path::Path,
+    a: &sound::RecordArgs,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // opened without waiting: the room writes to it once it is read
+    let mut mic = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(dir.join("mic"))
+        .map_err(|e| format!("The voice room is gone: {e}"))?;
+    let mut out = sound::WavOut::create(&a.file, a.rate).map_err(|e| e.to_string())?;
+    let (mut pending, mut buf) = (Vec::<u8>::new(), vec![0u8; 8192]);
+    let (mut rs, mut s16) = (sound::Resampler::new(RATE, a.rate), vec![]);
+    while !stop.load(SeqCst) {
+        match mic.read(&mut buf) {
+            Ok(n) if n > 0 => pending.extend_from_slice(&buf[..n]),
+            _ => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+        }
+        let whole = pending.len() / 2 * 2;
+        let s: Vec<i16> = pending
+            .drain(..whole)
+            .as_slice()
+            .chunks(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        s16.clear();
+        rs.push(&s, &mut s16);
+        out.write(&s16).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

@@ -43,6 +43,8 @@ pub mod prune;
 pub mod realtime;
 pub mod repair;
 pub mod roles;
+#[cfg(unix)]
+pub mod room;
 pub mod router;
 pub mod scanner;
 #[cfg(target_os = "linux")]

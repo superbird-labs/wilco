@@ -229,9 +229,9 @@ fn voice(
             });
             let mut told = 0;
             // through the echo canceller while a spoken conversation lasts, so a cut-in is the person's
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let target: Option<String> = None;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let target = answer
                 .then(|| {
                     app.state::<Shared>()
@@ -348,9 +348,9 @@ pub fn realtime(
         let stop = playing;
         let _ = on.send(Said::Speaking { own: true });
         let s = app.state::<Shared>();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let target = s.echo.lock().unwrap().get().map(|e| e.sink.clone());
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let target: Option<String> = None;
         let said = speak::play(
             sounds_rx,

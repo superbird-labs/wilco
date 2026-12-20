@@ -34,6 +34,8 @@ mod outside;
 mod panel;
 mod pictures;
 mod placement;
+#[cfg(target_os = "macos")]
+mod room_mac;
 mod settings;
 mod sheets;
 mod shelf;
@@ -266,6 +268,7 @@ fn main() -> ExitCode {
                 | Cmd::Autostart(_)
                 | Cmd::Play(_)
                 | Cmd::Record(_)
+                | Cmd::VoiceRoom(_)
         ) {
             for note in wilco_core::folders::start(app::running().is_some()) {
                 eprintln!("{note}");
@@ -334,6 +337,10 @@ fn main() -> ExitCode {
                     "Wilco plays and records through PipeWire here: pw-play, pw-record.".into(),
                 )
             }
+            #[cfg(target_os = "macos")]
+            Cmd::VoiceRoom(dir) => room_mac::run(&dir)?,
+            #[cfg(not(target_os = "macos"))]
+            Cmd::VoiceRoom(_) => return Err("The voice room is for macOS.".into()),
             Cmd::Help => say!("{}", cmd::USAGE),
             Cmd::Version => say!("wilco {}", env!("CARGO_PKG_VERSION")),
             Cmd::Machine => show_machine(),

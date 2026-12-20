@@ -73,6 +73,90 @@ pub fn resample(s: &[i16], from: u32, to: u32) -> Vec<i16> {
         .collect()
 }
 
+/// [`resample`] for sound that comes in pieces: where the next sample falls is carried from
+/// one piece to the next, so pieces join without a click and none of the length is lost. Going
+/// down, a short moving average first keeps tones the new rate cannot hold from folding back
+/// in as false ones.
+pub struct Resampler {
+    from: u64,
+    to: u64,
+    /// The low-pass: its last `taps` inputs and their sum (1 tap: none).
+    recent: std::collections::VecDeque<i32>,
+    sum: i32,
+    /// The filtered input kept from index `base`; `seen` came in all.
+    held: Vec<i16>,
+    base: u64,
+    seen: u64,
+    /// The index of the next sample out.
+    next: u64,
+}
+
+impl Resampler {
+    pub fn new(from: u32, to: u32) -> Resampler {
+        let (from, to) = (from.max(1) as u64, to.max(1) as u64);
+        // an even length cancels the highest tone outright
+        let taps = if to < from {
+            from.div_ceil(to).next_multiple_of(2) as usize
+        } else {
+            1
+        };
+        Resampler {
+            from,
+            to,
+            recent: std::iter::repeat_n(0, taps).collect(),
+            sum: 0,
+            held: vec![],
+            base: 0,
+            seen: 0,
+            next: 0,
+        }
+    }
+
+    pub fn push(&mut self, s: &[i16], out: &mut Vec<i16>) {
+        for &v in s {
+            let f = if self.recent.len() == 1 {
+                v
+            } else {
+                self.sum += v as i32 - self.recent.pop_front().unwrap_or(0);
+                self.recent.push_back(v as i32);
+                (self.sum / self.recent.len() as i32) as i16
+            };
+            self.held.push(f);
+        }
+        self.seen += s.len() as u64;
+        self.emit(out, false);
+    }
+
+    /// The last samples, which needed to know that nothing more comes.
+    pub fn finish(&mut self, out: &mut Vec<i16>) {
+        self.emit(out, true);
+    }
+
+    fn emit(&mut self, out: &mut Vec<i16>, last: bool) {
+        loop {
+            let at = self.next * self.from;
+            let k = at / self.to;
+            // as many out as `resample` gives for all of it: seen * to / from
+            if (last && self.next >= self.seen * self.to / self.from)
+                || (!last && k + 1 >= self.seen)
+            {
+                break;
+            }
+            let f = (at % self.to) as f64 / self.to as f64;
+            let a = self.held[(k - self.base) as usize] as f64;
+            let b = self.held[((k + 1).min(self.seen - 1) - self.base) as usize] as f64;
+            out.push((a + (b - a) * f).round() as i16);
+            self.next += 1;
+        }
+        // only what the next sample out still needs is kept
+        if self.seen > 0 {
+            let from = (self.next * self.from / self.to).min(self.seen - 1);
+            self.held.drain(..(from - self.base) as usize);
+            self.base = from;
+        }
+    }
+}
+
 /// A sound device that, by its name, is worn on the head: talking over an answer is safe then.
 pub fn sounds_like_headphones(device_name: &str) -> bool {
     let n = device_name.to_lowercase();
@@ -199,6 +283,69 @@ mod tests {
         assert_eq!(resample(&vec![0; 48000], 48000, 16000).len(), 16000);
         assert_eq!(resample(&[0, 100], 8000, 16000), vec![0, 50, 100, 100]);
         assert_eq!(resample(&[5, 6], 16000, 16000), vec![5, 6]);
+    }
+
+    /// A sweep across the band, so a filter or a phase slip would show.
+    fn sweep(n: usize) -> Vec<i16> {
+        (0..n)
+            .map(|i| ((i as f64 * i as f64 * 1e-5).sin() * 12000.0) as i16)
+            .collect()
+    }
+
+    fn streamed(from: u32, to: u32, s: &[i16], piece: usize) -> Vec<i16> {
+        let (mut r, mut out) = (Resampler::new(from, to), vec![]);
+        for p in s.chunks(piece) {
+            r.push(p, &mut out);
+        }
+        r.finish(&mut out);
+        out
+    }
+
+    #[test]
+    fn sound_resampled_in_pieces_is_the_same_as_in_one_go_and_exactly_as_long() {
+        let s = sweep(44100);
+        let whole = streamed(44100, 16000, &s, s.len());
+        assert_eq!(whole.len(), 16000, "a second is a second");
+        for piece in [1, 7, 1024, 4410] {
+            assert_eq!(streamed(44100, 16000, &s, piece), whole, "{piece}");
+        }
+        // 1024 at 44.1 kHz is 371.5 at 16 kHz: the half is carried, never lost
+        let s = sweep(1024 * 10);
+        assert_eq!(
+            streamed(44100, 16000, &s, 1024).len(),
+            1024 * 10 * 16000 / 44100
+        );
+        for (from, to) in [
+            (16000, 24000),
+            (24000, 16000),
+            (48000, 16000),
+            (16000, 16000),
+        ] {
+            let s = sweep(9001);
+            let whole = streamed(from, to, &s, s.len());
+            assert_eq!(whole.len() as u64, 9001 * to as u64 / from as u64);
+            assert_eq!(streamed(from, to, &s, 333), whole, "{from} to {to}");
+        }
+    }
+
+    #[test]
+    fn going_up_needs_no_filter_and_matches_the_plain_resample() {
+        let s = sweep(5000);
+        assert_eq!(streamed(16000, 24000, &s, 100), resample(&s, 16000, 24000));
+        assert_eq!(streamed(16000, 16000, &s, 100), s);
+    }
+
+    #[test]
+    fn going_down_what_cannot_be_kept_is_filtered_out_not_folded_back() {
+        // the highest tone 48 kHz holds would come back as a loud false one at 16 kHz
+        let s: Vec<i16> = (0..4800)
+            .map(|i| if i % 2 == 0 { 10000 } else { -10000 })
+            .collect();
+        let out = streamed(48000, 16000, &s, 480);
+        assert!(out[2..].iter().all(|v| v.abs() < 100), "{:?}", &out[..20]);
+        // a steady sound goes through as it is
+        let out = streamed(48000, 16000, &[3000; 4800], 480);
+        assert!(out[2..].iter().all(|&v| v == 3000), "{:?}", &out[..20]);
     }
 
     #[test]

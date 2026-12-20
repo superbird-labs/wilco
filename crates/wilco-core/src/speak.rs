@@ -1120,7 +1120,6 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         drop(tx); // still open all along: the answer was still being written
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_level_shown_late_is_the_loudest_since_the_last_one() {
         let l = [0.0, 0.1, 0.9, 0.2, 0.0];
@@ -1133,6 +1132,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         assert_eq!(loudest_since(&l, Some(5), 6), 0.0, "past the end is quiet");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_player_can_be_a_stand_in() {
         assert_eq!(player_from(None), PathBuf::from("pw-play"));

@@ -156,7 +156,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>, depth: u32) {
             walk(root, &p, out, depth + 1);
         } else if p.extension().is_some_and(|x| x == "desktop") {
             if let Ok(rel) = p.strip_prefix(root) {
-                out.push((rel.to_string_lossy().replace('/', "-"), p.clone()));
+                out.push((
+                    rel.iter()
+                        .map(|c| c.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("-"),
+                    p.clone(),
+                ));
             }
         }
     }

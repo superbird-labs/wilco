@@ -301,14 +301,14 @@ pub fn record(
 }
 
 /// No echo canceller here yet: cutting in needs headphones.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn cancel_echo(_: &Shared, _: Option<&str>) -> Option<String> {
     None
 }
 
 /// The microphone with the app's voice taken out, the canceller loaded the first
 /// time a spoken conversation needs it; None where PipeWire cannot cancel echo.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn cancel_echo(s: &Shared, mic: Option<&str>) -> Option<String> {
     let speaker = std::env::var("WILCO_SPEAKER").ok();
     let source = wilco_core::echo::devices(mic, speaker.as_deref()).and_then(|(m, sp)| {

@@ -40,6 +40,8 @@ pub enum Cmd {
     Play(Vec<String>),
     /// Wilco's own recorder off Linux, with pw-record's arguments (hidden).
     Record(Vec<String>),
+    /// The echo canceller of a spoken conversation on macOS, in this folder (hidden).
+    VoiceRoom(std::path::PathBuf),
     Help,
     Version,
 }
@@ -151,6 +153,7 @@ pub fn parse<S: AsRef<std::ffi::OsStr>>(raw: &[S]) -> Result<Cmd, String> {
         }
         Some("play") => Ok(Cmd::Play(args[2..].to_vec())),
         Some("record") => Ok(Cmd::Record(args[2..].to_vec())),
+        Some("voice-room") if args.len() == 3 => Ok(Cmd::VoiceRoom(os(2))),
         Some("help" | "-h" | "--help") => Ok(Cmd::Help),
         Some("version" | "-V" | "--version") => Ok(Cmd::Version),
         Some(other) => Err(format!("wilco has no command \"{other}\".\n\n{USAGE}")),
