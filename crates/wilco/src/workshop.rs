@@ -196,9 +196,10 @@ fn home() -> PathBuf {
 
 /// `~/…` for a path in the home.
 fn tilde(path: &Path, home: &Path) -> String {
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let home = wilco_core::platform::fs::canonical(home).unwrap_or_else(|_| home.to_path_buf());
     match path.strip_prefix(&home) {
-        Ok(rest) => format!("~/{}", rest.display()),
+        // `~/` paths read the same on every OS
+        Ok(rest) => format!("~/{}", wilco_core::platform::fs::slashed(rest)),
         Err(_) => path.display().to_string(),
     }
 }
@@ -2722,7 +2723,10 @@ mod tests {
         assert!(rows[0].id.starts_with("barn-planner-"));
         assert_eq!(
             rows[1].path,
-            t.root.canonicalize().unwrap().display().to_string()
+            wilco_core::platform::fs::canonical(&t.root)
+                .unwrap()
+                .display()
+                .to_string()
         );
         assert_eq!(rows[1].mode, Mode::Risky);
     }
@@ -4130,7 +4134,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         opened(&t);
         let p = newest_project(&t.data, &t.home).unwrap();
-        assert_eq!(p.root, t.root.canonicalize().unwrap());
+        assert_eq!(
+            p.root,
+            wilco_core::platform::fs::canonical(&t.root).unwrap()
+        );
     }
 
     #[test]

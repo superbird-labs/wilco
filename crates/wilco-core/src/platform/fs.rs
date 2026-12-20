@@ -366,6 +366,38 @@ pub fn path_of(f: &impl std::os::fd::AsRawFd) -> io::Result<PathBuf> {
     }
 }
 
+/// Sets a file's or a folder's modified time. On Windows a plain open is read-only and
+/// opens no folder, and both refuse it.
+pub fn set_modified(p: &std::path::Path, t: std::time::SystemTime) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let f = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES; FILE_FLAG_BACKUP_SEMANTICS, which opens a folder
+        std::fs::File::options()
+            .access_mode(0x100)
+            .custom_flags(0x0200_0000)
+            .open(p)?
+    };
+    #[cfg(not(windows))]
+    let f = std::fs::File::open(p)?;
+    f.set_modified(t)
+}
+
+/// A relative path with `/` between its parts on every OS, as `~/…` is shown.
+pub fn slashed(p: &std::path::Path) -> String {
+    let parts: Vec<_> = p
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    parts.join("/")
+}
+
+/// `p` with every link resolved, as `canonicalize` gives it, but on Windows without the
+/// `\\?\` prefix where the plain form names the same file: git and most tools cannot read it.
+pub fn canonical(p: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    dunce::canonicalize(p)
+}
+
 #[cfg(test)]
 mod tests {
 

@@ -14,21 +14,18 @@ pub(crate) const HOLDS: &str =
 pub(crate) const UNDER: &str = "Pick a project folder outside your tools and Wilco's data.";
 
 /// Why `root` (canonical) may not be a sandbox's read-write folder: it is or
-/// holds `/`, `/home`, `/tmp`, the home, Wilco's data or a toolchain folder
+/// holds `/`, `/home`, `/Users`, `/tmp`, the home, Wilco's data or a toolchain folder
 /// the sandbox binds, or it sits inside Wilco's data or a toolchain folder.
 pub(crate) fn unsafe_root(root: &Path, home: &Path, data_root: &Path) -> Option<&'static str> {
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let real = |p: &Path| crate::platform::fs::canonical(p).unwrap_or_else(|_| p.to_path_buf());
     let (home, data) = (real(home), real(data_root));
     let tools = [".cargo", ".rustup", ".local/share/mise"].map(|t| home.join(t));
-    let held = [
-        Path::new("/"),
-        Path::new("/home"),
-        Path::new("/tmp"),
-        &home,
-        &data,
-    ];
+    // as they really are: a Mac's /home is an autofs mount and its /tmp is /private/tmp
+    let held = ["/", "/home", "/Users", "/tmp"].map(|p| real(Path::new(p)));
     if held
-        .into_iter()
+        .iter()
+        .chain([&home, &data])
+        .map(|p| p.as_path())
         .chain(tools.iter().map(|t| t.as_path()))
         .any(|x| x.starts_with(root))
     {
@@ -82,12 +79,11 @@ pub fn open(path: &Path, data_root: &Path, home: &Path) -> Result<Project, Strin
 }
 
 fn open_as(path: &Path, data_root: &Path, home: &Path, me: u32) -> Result<Project, String> {
-    let root = path
-        .canonicalize()
+    let root = crate::platform::fs::canonical(path)
         .ok()
         .filter(|p| p.is_dir())
         .ok_or("That folder does not exist.")?;
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let home = crate::platform::fs::canonical(home).unwrap_or_else(|_| home.to_path_buf());
     if root == home {
         return Err("Pick a project folder, not your whole home.".into());
     }
@@ -95,7 +91,8 @@ fn open_as(path: &Path, data_root: &Path, home: &Path, me: u32) -> Result<Projec
         .iter()
         .any(|d| {
             let d = home.join(d);
-            root.starts_with(&d) || d.canonicalize().is_ok_and(|real| root.starts_with(real))
+            root.starts_with(&d)
+                || crate::platform::fs::canonical(&d).is_ok_and(|real| root.starts_with(real))
         });
     let system = [
         "usr", "etc", "boot", "proc", "sys", "dev", "run", "var", "opt",
@@ -111,7 +108,7 @@ fn open_as(path: &Path, data_root: &Path, home: &Path, me: u32) -> Result<Projec
         .iter()
         .filter(|_| cfg!(windows))
         .filter_map(std::env::var_os)
-        .filter_map(|d| Path::new(&d).canonicalize().ok())
+        .filter_map(|d| crate::platform::fs::canonical(Path::new(&d)).ok())
         .any(|d| root.starts_with(d));
     if root == Path::new("/") || private || system {
         return Err(SYSTEM.into());
@@ -214,7 +211,7 @@ impl Project {
                     "{rels} is a link. Wilco does not write through links."
                 ));
             }
-            let real = cur.canonicalize().map_err(|_| OUTSIDE)?;
+            let real = crate::platform::fs::canonical(&cur).map_err(|_| OUTSIDE)?;
             let tail = real.strip_prefix(&self.root).map_err(|_| OUTSIDE)?;
             if first_is_private(tail) {
                 return Err(PRIVATE.into());
@@ -520,11 +517,14 @@ mod tests {
             e(&home.join(".config/x")),
             "Wilco does not work in system folders."
         );
-        assert_eq!(e(Path::new("/")), "Wilco does not work in system folders.");
-        assert_eq!(
-            e(Path::new("/usr")),
-            "Wilco does not work in system folders."
-        );
+        // Unix's own system folders; Windows' come from its environment
+        if cfg!(unix) {
+            assert_eq!(e(Path::new("/")), "Wilco does not work in system folders.");
+            assert_eq!(
+                e(Path::new("/usr")),
+                "Wilco does not work in system folders."
+            );
+        }
         assert!(open(&t.path().join("missing"), &d, &home).is_err());
         let ok = home.join("code");
         fs::create_dir_all(&ok).unwrap();
@@ -541,7 +541,12 @@ mod tests {
         }
         fs::create_dir_all(d.join("workshop/x")).unwrap();
         let e = |p: &Path| open(p, &d, &home).err().unwrap_or_default();
-        for p in [Path::new("/home"), Path::new("/tmp"), t.path(), &d] {
+        let users = cfg!(target_os = "macos").then_some(Path::new("/Users"));
+        // /home and /tmp are Unix's
+        let unix = [Path::new("/home"), Path::new("/tmp")]
+            .into_iter()
+            .filter(|_| cfg!(unix));
+        for p in [t.path(), &d].into_iter().chain(unix).chain(users) {
             assert_eq!(e(p), HOLDS, "{p:?}");
         }
         assert_eq!(e(&home.join(".rustup")), HOLDS);

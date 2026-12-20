@@ -324,7 +324,7 @@ static GETTING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 fn to_get(data_root: &Path, home: Option<&Path>) -> Value {
     let dir = data_root.join("browser");
     let folder = match home.and_then(|h| dir.strip_prefix(h).ok()) {
-        Some(rest) => format!("~/{}/", rest.display()),
+        Some(rest) => format!("~/{}/", wilco_core::platform::fs::slashed(rest)),
         None => format!("{}/", dir.display()),
     };
     json!({"version": fetch::PIN, "folder": folder})
@@ -1872,7 +1872,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             to_get(Path::new("/data/wilco"), Some(Path::new("/home/ana")))["folder"],
-            "/data/wilco/browser/"
+            format!("{}/", Path::new("/data/wilco").join("browser").display())
         );
         // the pinned get, which checks the fingerprint kept in source and never replaces a browser
         assert!(std::ptr::fn_addr_eq(GET, fetch::get as Getter));

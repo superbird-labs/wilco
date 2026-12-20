@@ -991,6 +991,7 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::working::attached_page,
             crate::working::tools_available,
             crate::working::can,
+            crate::working::screen_access,
             #[cfg(target_os = "linux")]
             crate::working::desk_seen,
             #[cfg(target_os = "linux")]

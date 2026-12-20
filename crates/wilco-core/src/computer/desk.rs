@@ -2,7 +2,7 @@
 //! Hyprland. Everything here reaches only the desk's own compositor: a nested sway with its
 //! own runtime folder, named by an absolute socket path.
 use super::*;
-use crate::driver::{Aside, FieldNow};
+use crate::driver::{Aside, FieldNow, StepAside};
 use crate::platform::process::HeldStart;
 use crate::pointer::connect;
 use std::io::{Read, Write};
@@ -1190,6 +1190,3 @@ pub(super) fn hypr_outputs(monitors: &Value) -> Value {
 pub(super) fn hypr_address(id: i64) -> String {
     format!("address:0x{id:x}")
 }
-
-/// Wilco's panel away (true) or back; an error when it is not known to be away.
-pub(super) type StepAside = dyn Fn(bool) -> Result<(), String> + Send + Sync;

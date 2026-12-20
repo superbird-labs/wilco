@@ -1072,6 +1072,7 @@ async function whoDoesIt() {
   const [r, m, , c] = await Promise.all([invoke('roles').catch(() => null), invoke('models').catch(() => null), readTools(), invoke('can').catch(() => null)]);
   // no answer: everything works, as on Linux
   canHere = c || {};
+  pc.can(canHere);
   for (const el of [$('#mic'), $('#voice'), $('[data-job=talk]').parentElement]) el.hidden = !!canHere.voice;
   $('[data-job=draw]').parentElement.hidden = !!canHere.draw;
   roleIds = Object.fromEntries((r?.roles || []).map(x => [x.role, x.current]));

@@ -672,16 +672,46 @@ fn button_on(real: bool, args: &Value) -> Result<Button, String> {
 /// Shift+F10's context menu) would paste the person's own clipboard. The Menu key is no key
 /// [`keys`] knows.
 fn real_keys_refused(k: &Combo) -> Result<(), String> {
+    keys_refused_on(k, crate::platform::Target::HERE.os)
+}
+
+/// [`real_keys_refused`] on `os`'s desktop.
+fn keys_refused_on(k: &Combo, os: crate::platform::Os) -> Result<(), String> {
+    use crate::platform::Os;
+    let (mac, windows) = (os == Os::Macos, os == Os::Windows);
     let has = |m: &str| k.mods.contains(&m);
     let fkey = k
         .key
         .strip_prefix('F')
         .is_some_and(|n| n.parse::<u8>().is_ok());
+    if mac && has("logo") {
+        return Err(
+            "On your screen Wilco does not press Cmd: it runs your Mac's own shortcuts.".into(),
+        );
+    }
+    // Control with a function key reaches the menu bar, the Dock and the status menus
+    if mac && has("ctrl") && fkey {
+        return Err("On your screen Wilco does not press keys that reach the system.".into());
+    }
+    if windows && has("logo") {
+        return Err(
+            "On your screen Wilco does not press the Windows key: it runs Windows' own shortcuts."
+                .into(),
+        );
+    }
     if has("logo") {
         return Err(
             "On your screen Wilco does not press Super: it runs your desktop's own shortcuts."
                 .into(),
         );
+    }
+    // Alt+F4 closes the app in front, Alt+Tab leaves it, Ctrl+Esc opens Start and
+    // Ctrl+Shift+Esc the Task Manager
+    if windows
+        && ((has("alt") && matches!(k.key.as_str(), "F4" | "Tab"))
+            || (has("ctrl") && k.key == "Escape"))
+    {
+        return Err("On your screen Wilco does not press keys that reach the system.".into());
     }
     if has("ctrl") && has("alt") && (fkey || k.key == "Delete") {
         return Err("On your screen Wilco does not press keys that reach the system.".into());
@@ -1292,7 +1322,8 @@ pub fn keys(combo: &str) -> Result<Combo, String> {
             "shift" => Some("shift"),
             "alt" => Some("alt"),
             "altgr" => Some("altgr"),
-            "super" | "logo" | "win" | "meta" => Some("logo"),
+            "super" | "logo" | "win" | "meta" | "cmd" | "command" => Some("logo"),
+            "option" | "opt" => Some("alt"),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()
@@ -1347,6 +1378,89 @@ impl Combo {
         }
         a
     }
+}
+
+/// A Mac's virtual key code for `k`'s key (ANSI layout) and its modifier flags; `None` for a
+/// key a Mac has not.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn mac_key(k: &Combo) -> Option<(u16, u64)> {
+    const CODES: [(&str, u16); 63] = [
+        ("a", 0),
+        ("s", 1),
+        ("d", 2),
+        ("f", 3),
+        ("h", 4),
+        ("g", 5),
+        ("z", 6),
+        ("x", 7),
+        ("c", 8),
+        ("v", 9),
+        ("b", 11),
+        ("q", 12),
+        ("w", 13),
+        ("e", 14),
+        ("r", 15),
+        ("y", 16),
+        ("t", 17),
+        ("1", 18),
+        ("2", 19),
+        ("3", 20),
+        ("4", 21),
+        ("6", 22),
+        ("5", 23),
+        ("9", 25),
+        ("7", 26),
+        ("8", 28),
+        ("0", 29),
+        ("o", 31),
+        ("u", 32),
+        ("i", 34),
+        ("p", 35),
+        ("l", 37),
+        ("j", 38),
+        ("k", 40),
+        ("n", 45),
+        ("m", 46),
+        ("Return", 36),
+        ("Tab", 48),
+        ("space", 49),
+        ("BackSpace", 51),
+        ("Escape", 53),
+        ("Delete", 117),
+        ("Insert", 114),
+        ("Home", 115),
+        ("End", 119),
+        ("Page_Up", 116),
+        ("Page_Down", 121),
+        ("Left", 123),
+        ("Right", 124),
+        ("Down", 125),
+        ("Up", 126),
+        ("F1", 122),
+        ("F2", 120),
+        ("F3", 99),
+        ("F4", 118),
+        ("F5", 96),
+        ("F6", 97),
+        ("F7", 98),
+        ("F8", 100),
+        ("F9", 101),
+        ("F10", 109),
+        ("F11", 103),
+        ("F12", 111),
+    ];
+    let code = CODES.iter().find(|(n, _)| *n == k.key)?.1;
+    let mut flags = 0;
+    for m in &k.mods {
+        flags |= match *m {
+            "shift" => 0x20000,
+            "ctrl" => 0x40000,
+            "alt" => 0x80000,
+            "logo" => 0x100000,
+            _ => return None,
+        };
+    }
+    Some((code, flags))
 }
 
 /// The last look: the screen as grim gave it, and the window that had the focus.
@@ -1630,12 +1744,98 @@ mod tests {
     use crate::marks::RED;
     #[cfg(target_os = "linux")]
     use crate::platform::process::HeldStart;
+    use crate::platform::Os;
     #[cfg(target_os = "linux")]
     use std::os::unix::fs::PermissionsExt;
     #[cfg(target_os = "linux")]
     use std::path::Path;
     #[cfg(target_os = "linux")]
     use std::process::Command;
+
+    #[test]
+    fn on_a_macs_screen_cmd_menu_and_paste_keys_are_refused() {
+        for bad in [
+            "cmd+v",
+            "command+q",
+            "cmd+space",
+            "ctrl+f2",
+            "ctrl+F3",
+            "ctrl+f8",
+            "shift+Insert",
+        ] {
+            let k = keys(bad).unwrap();
+            assert!(keys_refused_on(&k, Os::Macos).is_err(), "{bad}");
+        }
+        assert_eq!(
+            keys_refused_on(&keys("cmd+c").unwrap(), Os::Macos).unwrap_err(),
+            "On your screen Wilco does not press Cmd: it runs your Mac's own shortcuts."
+        );
+        for fine in [
+            "Return",
+            "ctrl+a",
+            "option+Left",
+            "shift+Tab",
+            "f5",
+            "Escape",
+        ] {
+            assert_eq!(
+                keys_refused_on(&keys(fine).unwrap(), Os::Macos),
+                Ok(()),
+                "{fine}"
+            );
+        }
+        // Linux keeps its own rule: ctrl+f2 is the window's there
+        assert_eq!(
+            keys_refused_on(&keys("ctrl+f2").unwrap(), Os::Linux),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn on_windows_the_start_menu_task_switch_and_close_keys_are_refused() {
+        for bad in [
+            "win+r",
+            "win+d",
+            "alt+f4",
+            "Alt+F4",
+            "alt+Tab",
+            "alt+shift+Tab",
+            "ctrl+Escape",
+            "ctrl+shift+Escape",
+            "ctrl+alt+Delete",
+            "ctrl+v",
+            "shift+f10",
+        ] {
+            let k = keys(bad).unwrap();
+            assert!(keys_refused_on(&k, Os::Windows).is_err(), "{bad}");
+        }
+        for fine in ["ctrl+l", "alt+d", "ctrl+f2", "f5", "Escape", "shift+Tab"] {
+            assert_eq!(
+                keys_refused_on(&keys(fine).unwrap(), Os::Windows),
+                Ok(()),
+                "{fine}"
+            );
+        }
+    }
+
+    #[test]
+    fn mac_key_codes_and_modifiers() {
+        assert_eq!(mac_key(&keys("Return").unwrap()), Some((36, 0)));
+        assert_eq!(mac_key(&keys("a").unwrap()), Some((0, 0)));
+        assert_eq!(mac_key(&keys("shift+Tab").unwrap()), Some((48, 0x20000)));
+        assert_eq!(
+            mac_key(&keys("ctrl+option+z").unwrap()),
+            Some((6, 0x40000 | 0x80000))
+        );
+        assert_eq!(mac_key(&keys("f5").unwrap()), Some((96, 0)));
+        assert_eq!(mac_key(&keys("Left").unwrap()), Some((123, 0)));
+        assert_eq!(mac_key(&keys("9").unwrap()), Some((25, 0)));
+        assert_eq!(
+            mac_key(&keys("altgr+a").unwrap()),
+            None,
+            "no AltGr on a Mac"
+        );
+    }
 
     #[test]
     fn on_your_screen_keys_that_reach_past_the_window_are_refused() {
@@ -1652,7 +1852,7 @@ mod tests {
             "ctrl+shift+v",
         ] {
             let k = keys(bad).unwrap();
-            assert!(real_keys_refused(&k).is_err(), "{bad}");
+            assert!(keys_refused_on(&k, Os::Linux).is_err(), "{bad}");
         }
         for fine in [
             "ctrl+l",
@@ -1663,7 +1863,11 @@ mod tests {
             "shift+Tab",
             "f5",
         ] {
-            assert_eq!(real_keys_refused(&keys(fine).unwrap()), Ok(()), "{fine}");
+            assert_eq!(
+                keys_refused_on(&keys(fine).unwrap(), Os::Linux),
+                Ok(()),
+                "{fine}"
+            );
         }
         // a context menu's Paste, by keyboard; the names are read in any case
         for bad in [
@@ -1674,13 +1878,16 @@ mod tests {
             "SHIFT+insert",
             "Ctrl+Shift+V",
         ] {
-            assert!(real_keys_refused(&keys(bad).unwrap()).is_err(), "{bad}");
+            assert!(
+                keys_refused_on(&keys(bad).unwrap(), Os::Linux).is_err(),
+                "{bad}"
+            );
         }
         // the Menu key is no key Wilco knows, anywhere
         for menu in ["menu", "Menu", "shift+menu"] {
             assert!(keys(menu).is_err(), "{menu}");
         }
-        assert_eq!(real_keys_refused(&keys("f10").unwrap()), Ok(()));
+        assert_eq!(keys_refused_on(&keys("f10").unwrap(), Os::Linux), Ok(()));
         // no right-click there: its menu's Paste would paste the person's clipboard
         assert!(button_on(true, &json!({"button": "right"})).is_err());
         assert_eq!(button_on(true, &json!({})), Ok(Button::Left));
@@ -2024,6 +2231,22 @@ mod tests {
         role: Option<&'static str>,
         clicks: Mutex<Vec<(u32, u32)>>,
         last: Mutex<Option<Seen>>,
+        /// Wilco's panel cannot be confirmed away.
+        stuck: AtomicBool,
+        /// Every action that reached the screen.
+        acts: Mutex<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new(role: Option<&'static str>, stuck: bool) -> Arc<Fake> {
+            Arc::new(Fake {
+                role,
+                clicks: Mutex::new(vec![]),
+                last: Mutex::new(None),
+                stuck: AtomicBool::new(stuck),
+                acts: Mutex::new(vec![]),
+            })
+        }
     }
 
     impl crate::driver::Driver for Fake {
@@ -2064,6 +2287,7 @@ mod tests {
             _: &AtomicBool,
         ) -> Result<(), String> {
             self.clicks.lock().unwrap().push(at);
+            self.acts.lock().unwrap().push("click".into());
             Ok(())
         }
         fn scroll(
@@ -2073,6 +2297,7 @@ mod tests {
             _: bool,
             _: &AtomicBool,
         ) -> Result<(), String> {
+            self.acts.lock().unwrap().push("scroll".into());
             Ok(())
         }
         fn type_text(
@@ -2080,13 +2305,19 @@ mod tests {
             _: &str,
             _: &mut dyn FnMut(usize) -> Result<(), String>,
         ) -> Result<(), String> {
-            panic!("a password field is never typed into")
+            assert!(self.role.is_none(), "a password field is never typed into");
+            self.acts.lock().unwrap().push("type".into());
+            Ok(())
         }
-        fn keys(&self, _: &Combo, _: &AtomicBool) -> Result<(), String> {
+        fn keys(&self, k: &Combo, _: &AtomicBool) -> Result<(), String> {
+            self.acts.lock().unwrap().push(format!("keys {}", k.key));
             Ok(())
         }
         fn aside(&self) -> Result<crate::driver::Aside<'_>, String> {
-            Ok(crate::driver::Aside(None))
+            match self.stuck.load(Ordering::SeqCst) {
+                true => Err("Wilco could not move its panel out of the way.".into()),
+                false => Ok(crate::driver::Aside(None)),
+            }
         }
         fn last(&self) -> &Mutex<Option<Seen>> {
             &self.last
@@ -2115,11 +2346,7 @@ mod tests {
 
     #[test]
     fn a_fake_screen_goes_through_the_same_tools_and_approvals() {
-        let fake = Arc::new(Fake {
-            role: None,
-            clicks: Mutex::new(vec![]),
-            last: Mutex::new(None),
-        });
+        let fake = Fake::new(None, false);
         let tools = tools(fake.clone());
         let tool = |n: &str| tools.iter().find(|t| t.name() == n).unwrap();
         let (no, asked) = (AtomicBool::new(false), Asked { approved: &[] });
@@ -2139,11 +2366,7 @@ mod tests {
         assert_eq!(*fake.clicks.lock().unwrap(), [(550, 350)]);
         assert_eq!(centre(cell("F4").unwrap(), (1600, 900)), (550, 350));
         // a macOS password field is refused like AT-SPI's
-        let secret = Arc::new(Fake {
-            role: Some("AXSecureTextField"),
-            clicks: Mutex::new(vec![]),
-            last: Mutex::new(None),
-        });
+        let secret = Fake::new(Some("AXSecureTextField"), false);
         let tools = super::tools(secret);
         let typing = tools.iter().find(|t| t.name() == "type").unwrap();
         let text = json!({"text": "hunter2"});
@@ -2154,6 +2377,61 @@ mod tests {
             assert!(crate::driver::is_secret_role(role), "{role}");
         }
         assert!(!crate::driver::is_secret_role("text"));
+    }
+
+    #[test]
+    fn a_panel_that_will_not_step_aside_lets_nothing_act() {
+        let fake = Fake::new(None, false);
+        let tools = tools(fake.clone());
+        let tool = |n: &str| tools.iter().find(|t| t.name() == n).unwrap();
+        let (no, asked) = (AtomicBool::new(false), Asked { approved: &[] });
+        for (name, args) in [
+            ("click", json!({"cell": "F4"})),
+            ("scroll", json!({"cell": "F4", "direction": "down"})),
+            ("type", json!({"text": "linia"})),
+            ("keys", json!({"keys": "Return"})),
+        ] {
+            fake.stuck.store(false, Ordering::SeqCst);
+            tool("look").run(&json!({}), &no).unwrap();
+            // shown and approved: then the panel will not step aside
+            assert!(tool(name).asks(&args, &asked).is_some(), "{name}");
+            fake.stuck.store(true, Ordering::SeqCst);
+            assert!(tool("look").run(&json!({}), &no).is_err(), "nor looks");
+            assert_eq!(
+                tool(name).run(&args, &no).err().as_deref(),
+                Some("Wilco could not move its panel out of the way."),
+                "{name}"
+            );
+        }
+        assert_eq!(*fake.acts.lock().unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn keys_that_reach_past_the_window_never_reach_the_screen() {
+        let fake = Fake::new(None, false);
+        let tools = tools(fake.clone());
+        let keys = tools.iter().find(|t| t.name() == "keys").unwrap();
+        let (no, asked) = (AtomicBool::new(false), Asked { approved: &[] });
+        let here = crate::platform::Target::HERE.os;
+        let bad: &[&str] = match here {
+            Os::Macos => &["cmd+q", "cmd+Tab", "ctrl+f2", "ctrl+v"],
+            Os::Windows => &["win+r", "alt+f4", "alt+Tab", "ctrl+v"],
+            Os::Linux => &["super+Return", "ctrl+alt+f2", "ctrl+v"],
+        };
+        for k in bad {
+            let args = json!({ "keys": k });
+            assert!(
+                keys.asks(&args, &asked).is_none(),
+                "{k} is refused before it asks"
+            );
+            assert!(!keys.why_not(&args).is_empty(), "{k}");
+            assert!(keys.run(&args, &no).is_err(), "{k}");
+        }
+        assert_eq!(*fake.acts.lock().unwrap(), Vec::<String>::new());
+        let enter = json!({"keys": "Return"});
+        assert!(keys.asks(&enter, &asked).is_some());
+        keys.run(&enter, &no).unwrap();
+        assert_eq!(*fake.acts.lock().unwrap(), ["keys Return"]);
     }
 
     #[test]

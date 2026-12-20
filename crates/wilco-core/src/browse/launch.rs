@@ -44,7 +44,8 @@ pub fn candidates(t: Target, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBu
             let path = env("PATH").unwrap_or_default();
             NAMES
                 .iter()
-                .flat_map(|n| std::env::split_paths(&path).map(move |d| d.join(n)))
+                // Linux's own separator, whichever OS reads the table
+                .flat_map(|n| path.split(':').map(move |d| Path::new(d).join(n)))
                 .collect()
         }
         Os::Macos => {
@@ -333,10 +334,19 @@ fn launch_as(
     shown: bool,
 ) -> Result<Launched, String> {
     let log_path = runtime.join("browse.log");
-    let did_not_start = format!(
-        "The browser did not start. Its log is in {}.",
-        log_path.display()
-    );
+    // read when it fails: what the browser said on its way out
+    let did_not_start = || {
+        let said = format!(
+            "The browser did not start. Its log is in {}.",
+            log_path.display()
+        );
+        let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        match &lines[lines.len().saturating_sub(10)..] {
+            [] => said,
+            last => format!("{said} Its last lines:\n{}", last.join("\n")),
+        }
+    };
     // the folder's real path: `sweep` finds leftovers by it (a Mac's /var is /private/var)
     #[cfg(unix)]
     let runtime = &runtime
@@ -413,7 +423,7 @@ fn launch_as(
         Ok(s) => s,
         Err(_) => {
             let _ = std::fs::remove_dir_all(&profile);
-            return Err(did_not_start);
+            return Err(did_not_start());
         }
     };
     let mut b = Launched {
@@ -427,7 +437,7 @@ fn launch_as(
     };
     match b.cdp.send("Browser.getVersion", json!({}), None, START) {
         Ok(v) => b.version = v["product"].as_str().unwrap_or_default().to_string(),
-        Err(_) => return Err(did_not_start), // dropping b closes it
+        Err(_) => return Err(did_not_start()), // dropping b closes it
     }
     // Chromium writes Local State about 0.25 s after it starts (the spike's finding); Default/ is
     // ours. A reused profile has it already, so there the lock Chromium takes as it starts counts
@@ -822,6 +832,21 @@ mod tests {
         writeln!(log_file(&p).unwrap(), "next").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "next\n");
     }
+    #[test]
+    fn a_browser_that_ends_at_once_says_its_last_lines() {
+        let t = tempfile::tempdir().unwrap();
+        let mut c = Command::new(real_python());
+        c.args(["-I", "-c", "import sys; print('no display'); sys.exit(1)"]);
+        let e = launch(c, t.path(), "127.0.0.1:9".parse().unwrap()).err();
+        assert_eq!(
+            e,
+            Some(format!(
+                "The browser did not start. Its log is in {}. Its last lines:\nno display",
+                t.path().join("browse.log").display()
+            ))
+        );
+    }
+
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 

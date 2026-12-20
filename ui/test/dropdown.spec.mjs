@@ -4930,6 +4930,48 @@ test('the tray offers Your screen or the private desk, the private desk first', 
   assert.ok(await pcTray(page).locator('img.seen').isHidden(), 'the private desk is not up: no picture');
 });
 
+const MAC_EXPLAIN = 'To use your screen, Wilco needs Screen Recording (to see it) and Accessibility (to click and type). macOS will ask for both. Every action still asks you first.';
+const MAC_WAITING = 'Turn on Wilco in System Settings, Privacy and Security, Screen Recording and Accessibility, then try again.';
+
+test('on a Mac the tray is your screen only: it explains before macOS asks, and Cmd+Esc stops', async () => {
+  const can = { private_desk: 'There is no private desk on macOS: Use this computer works on your screen.', stop_keys: 'Cmd+Esc' };
+  const page = await open({ ...WORK, replies: { ...WORK.replies, can, screen_access: { error: MAC_EXPLAIN } } });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
+  await page.waitForSelector('#pc:not([hidden])');
+  await page.click('#pc');
+  await page.waitForFunction(() => document.querySelector('.tray .th .name')?.textContent === 'Your screen');
+  assert.ok(await pcTray(page).locator('.mode').isHidden(), 'no private desk to pick');
+  assert.ok(await pcTray(page).locator('button.desk').isHidden());
+  assert.match(await pcTray(page).locator('.help').innerText(), /Cmd\+Esc stops it\.$/);
+  // the first time: why, and macOS asks only after Continue
+  const perm = pcTray(page).locator('.perm');
+  await perm.waitFor();
+  assert.equal(await perm.locator('p').innerText(), MAC_EXPLAIN);
+  assert.ok((await calls(page, 'screen_access')).every(c => c[1].ask === false), 'nothing asked of macOS yet');
+  await page.screenshot({ path: `${SHOTS}/dropdown-pc-mac-explain.png` });
+  await page.evaluate(w => { window.__replies = { ...window.__replies, screen_access: { error: w } }; }, MAC_WAITING);
+  await perm.locator('button', { hasText: 'Continue' }).click();
+  await page.waitForFunction(w => document.querySelector('.tray .perm p')?.textContent === w, MAC_WAITING);
+  assert.deepEqual((await calls(page, 'screen_access')).at(-1)[1], { ask: true });
+  // turned on in System Settings: Try again finds it
+  await page.evaluate(() => { window.__replies = { ...window.__replies, screen_access: null }; });
+  await perm.locator('button', { hasText: 'Try again' }).click();
+  await perm.waitFor({ state: 'hidden' });
+  await page.fill('#q', 'Press Send');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'work'));
+  assert.equal((await calls(page, 'work'))[0][1].kind, 'computer');
+  const stop = pcTray(page).locator('button.stop');
+  await stop.waitFor();
+  assert.equal(await stop.innerText(), 'Stop\nCmd+Esc');
+  // a permission taken away mid-job: the job's own line says it; the tray asks again after
+  await page.evaluate(w => { window.__replies = { ...window.__replies, screen_access: { error: w } }; }, MAC_WAITING);
+  await piece(page, { kind: 'Failed', text: MAC_WAITING });
+  await stop.waitFor({ state: 'hidden' });
+  await perm.waitFor();
+  assert.equal(await perm.locator('button').innerText(), 'Try again');
+});
+
 test('the tray opens on Your screen when the person chose it before', async () => {
   const page = await open({ ...WORK, replies: { ...WORK.replies, screen_choice: true } });
   await page.waitForSelector('#pc:not([hidden])');

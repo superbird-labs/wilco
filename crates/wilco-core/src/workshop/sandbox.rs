@@ -159,9 +159,7 @@ pub struct Ran {
 /// replaced one would be writable inside. Any host step that must remove or
 /// recreate `.git` or `.wilco` (undo, git init) calls [`kill_project_scopes`] first.
 pub fn prepare(s: &Sandbox) -> Result<(), String> {
-    let root = s
-        .root
-        .canonicalize()
+    let root = crate::platform::fs::canonical(&s.root)
         .map_err(|_| "That folder does not exist.".to_string())?;
     // s.data is <data root>/workshop/<id>
     let data_root = s.data.ancestors().nth(2).unwrap_or(&s.data);
@@ -371,9 +369,9 @@ pub(crate) fn command_env(s: &Sandbox, unit: &str) -> Option<Vec<(&'static str, 
 }
 
 /// Windows: only what Windows and Git Bash need, never Wilco's own environment (the person's
-/// can hold tokens, and a command's output is shown): [`env`]'s, with a PATH of Git's and
-/// Windows' own folders and the toolchains, and every home and temp folder in the project's
-/// data. The toolchains' own homes pass through, or come from the real home, so they still
+/// can hold tokens, and a command's output is shown): [`env`]'s, with a PATH of Git's, the
+/// toolchains' and the person's own, what MSVC and cargo need, and every home and temp folder
+/// in the project's data. The toolchains' own homes pass through, or come from the real home, so they still
 /// work with USERPROFILE moved. Built on every OS so Linux runs its test.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn windows_env(
@@ -411,7 +409,29 @@ fn windows_env(
         .into_iter()
         .filter(|(k, _)| !matches!(*k, "PATH" | "HOME" | "RUSTUP_HOME"))
         .collect();
-    for k in ["SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT"] {
+    // the person's own PATH after Git's and the toolchains': a PATH is no secret, and tools
+    // must be found
+    let theirs = wilco("PATH").unwrap_or_default();
+    path.extend(
+        theirs
+            .split(';')
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from),
+    );
+    // what Windows, MSVC and cargo need to start and to build
+    for k in [
+        "SystemRoot",
+        "windir",
+        "SystemDrive",
+        "ComSpec",
+        "PATHEXT",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
+    ] {
         if let Some(x) = wilco(k) {
             if k == "SystemRoot" {
                 path.push(Path::new(&x).join("System32"));
@@ -421,7 +441,9 @@ fn windows_env(
     }
     let home = s.data.join("home");
     let shown = |p: &Path| p.display().to_string();
-    let path: Vec<String> = path.iter().map(|p| shown(p)).collect();
+    let mut path: Vec<String> = path.iter().map(|p| shown(p)).collect();
+    let mut seen = std::collections::HashSet::new();
+    path.retain(|p| seen.insert(p.to_lowercase()));
     v.extend([
         ("PATH", path.join(";")),
         ("HOME", shown(&home)),
@@ -681,7 +703,7 @@ pub fn command_line(s: &Sandbox, unit: &str, cwd: &Path, command: &str) -> Vec<S
 #[cfg(target_os = "macos")]
 pub(crate) fn line(s: &Sandbox, unit: &str, _cwd: &Path, bash_args: &[&str]) -> Vec<String> {
     // a profile matches real paths (a Mac's /var is /private/var)
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let real = |p: &Path| crate::platform::fs::canonical(p).unwrap_or_else(|_| p.to_path_buf());
     let s = &Sandbox {
         root: real(&s.root),
         real_home: s.real_home.clone(),
@@ -881,7 +903,9 @@ fn syscall_ok(r: libc::c_long) -> std::io::Result<()> {
 }
 
 /// macOS: a process group of its own with a watcher that ends it when Wilco ends (there is no
-/// PDEATHSIG), the limits systemd's scope sets on Linux, and none of this process's fds.
+/// PDEATHSIG), and none of this process's fds. No memory limit: macOS refuses RLIMIT_DATA at
+/// the spawn (EINVAL) and Apple silicon never enforced it; Stop, the group kill and the time
+/// limit bound a job instead.
 #[cfg(target_os = "macos")]
 pub fn harden(cmd: &mut Command) {
     crate::platform::process::watch_us(cmd);
@@ -892,19 +916,6 @@ pub fn harden(cmd: &mut Command) {
     // SAFETY: only async-signal-safe calls between fork and exec, and no allocation
     unsafe {
         cmd.pre_exec(move || {
-            for (what, most) in crate::workshop::seatbelt::LIMITS {
-                let mut l: libc::rlimit = std::mem::zeroed();
-                if libc::getrlimit(what as _, &mut l) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                // never above what is allowed already: that is refused
-                let most = (most as libc::rlim_t).min(l.rlim_max);
-                l.rlim_cur = most;
-                l.rlim_max = most;
-                if libc::setrlimit(what as _, &l) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
             // close at exec, not now: std's pipe for a failed exec stays until then
             for fd in 3..open_max {
                 libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
@@ -1187,7 +1198,13 @@ mod tests {
             "SystemDrive" => Some("C:".to_string()),
             "ComSpec" => Some("C:/Windows/System32/cmd.exe".to_string()),
             "PATHEXT" => Some(".COM;.EXE;.BAT;.CMD".to_string()),
-            "WILCO_TEST_MARKER" | "GITHUB_TOKEN" | "USERPROFILE" | "PATH" => Some("x".into()),
+            "PATH" => Some(r"C:\Python\Scripts;C:\Python;;C:/Windows/System32".into()),
+            "ProgramFiles" => Some(r"C:\Program Files".into()),
+            "ProgramFiles(x86)" | "ProgramData" | "PROCESSOR_ARCHITECTURE" | "OS" => {
+                Some("y".into())
+            }
+            "NUMBER_OF_PROCESSORS" => Some("8".into()),
+            "WILCO_TEST_MARKER" | "GITHUB_TOKEN" | "USERPROFILE" => Some("x".into()),
             _ => None,
         };
         let tmp = sb.data.join("tmp/u");
@@ -1207,9 +1224,15 @@ mod tests {
                 "HOME",
                 "LANG",
                 "LOCALAPPDATA",
+                "NUMBER_OF_PROCESSORS",
+                "OS",
                 "PAGER",
                 "PATH",
                 "PATHEXT",
+                "PROCESSOR_ARCHITECTURE",
+                "ProgramData",
+                "ProgramFiles",
+                "ProgramFiles(x86)",
                 "SystemDrive",
                 "SystemRoot",
                 "TEMP",
@@ -1230,6 +1253,7 @@ mod tests {
         assert_eq!(get("TMP"), tmp.display().to_string());
         assert_eq!(get("__COMPAT_LAYER"), "RunAsInvoker");
         assert_eq!(get("ComSpec"), "C:/Windows/System32/cmd.exe");
+        assert_eq!(get("ProgramFiles"), r"C:\Program Files");
         let path: Vec<String> = get("PATH").split(';').map(String::from).collect();
         let g = Path::new("/g");
         assert_eq!(
@@ -1238,6 +1262,9 @@ mod tests {
                 g.join("usr").join("bin"),
                 g.join("mingw64").join("bin"),
                 g.join("cmd"),
+                // the person's own PATH after Git's: a PATH is no secret, and tools must be found
+                Path::new(r"C:\Python\Scripts").to_path_buf(),
+                Path::new(r"C:\Python").to_path_buf(),
                 Path::new("C:/Windows").join("System32"),
             ]
             .map(|p| p.display().to_string())
@@ -1335,15 +1362,17 @@ mod tests {
         prepare(&sb).unwrap();
         let l = line(&sb, "u", &sb.root, &["-c", "true"]);
         assert_eq!(&l[..2], ["/usr/bin/sandbox-exec", "-p"]);
-        let root = sb.root.canonicalize().unwrap();
-        let tmp = sb.data.canonicalize().unwrap().join("tmp/u");
+        let root = crate::platform::fs::canonical(&sb.root).unwrap();
+        let tmp = crate::platform::fs::canonical(&sb.data)
+            .unwrap()
+            .join("tmp/u");
         assert_eq!(
             l[2],
             crate::workshop::seatbelt::profile(
                 &Sandbox {
                     root: root.clone(),
                     real_home: sb.real_home.clone(),
-                    data: sb.data.canonicalize().unwrap(),
+                    data: crate::platform::fs::canonical(&sb.data).unwrap(),
                     net: false,
                 },
                 &tmp,
@@ -1870,14 +1899,21 @@ mod tests {
         }
         let data = t.path().join("data/workshop/p");
         fs::create_dir_all(&data).unwrap();
+        // /home and /tmp are Unix's
+        let unix = ["/home", "/tmp"]
+            .map(PathBuf::from)
+            .into_iter()
+            .filter(|_| cfg!(unix));
         for root in [
-            PathBuf::from("/home"),
-            PathBuf::from("/tmp"),
             home.join(".rustup"),
             home.join(".cargo/registry"),
             data.clone(),
             t.path().join("data"),
-        ] {
+        ]
+        .into_iter()
+        .chain(unix)
+        .chain(cfg!(target_os = "macos").then(|| PathBuf::from("/Users")))
+        {
             let e = prepare(&sandbox_at(t.path(), root.clone())).unwrap_err();
             assert!(e.starts_with("Pick a project folder"), "{root:?}: {e}");
             assert!(!root.join(".wilco").exists(), "nothing made in {root:?}");

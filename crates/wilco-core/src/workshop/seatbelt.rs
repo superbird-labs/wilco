@@ -3,13 +3,6 @@
 use super::sandbox::Sandbox;
 use std::path::{Path, PathBuf};
 
-/// The command's limits, set before it starts (systemd's MemoryMax on Linux): RLIMIT_DATA
-/// 6 GiB. Apple silicon's kernel does not enforce RLIMIT_DATA, so on a Mac this asks rather than
-/// bounds. No RLIMIT_NPROC: a Mac counts every process of the person against it; the group kill,
-/// Stop and the time limit bound a job instead.
-#[cfg(unix)]
-pub const LIMITS: [(libc::c_int, u64); 1] = [(libc::RLIMIT_DATA as libc::c_int, 6 << 30)];
-
 /// `p` as an SBPL string.
 pub fn quote(p: &Path) -> String {
     let s = p.to_string_lossy();
@@ -176,19 +169,6 @@ mod tests {
         }
         // and with the internet off there is no network at all
         assert!(!profile(&kite(false), Path::new(TMP), &[]).contains("network"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_limits_never_count_the_persons_other_processes() {
-        // RLIMIT_NPROC counts every process of the user on a Mac
-        assert!(LIMITS
-            .iter()
-            .all(|(r, _)| *r != libc::RLIMIT_NPROC as libc::c_int));
-        assert_eq!(
-            &LIMITS[..],
-            &[(libc::RLIMIT_DATA as libc::c_int, 6u64 << 30)][..]
-        );
     }
 
     #[test]

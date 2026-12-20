@@ -10,6 +10,9 @@ pub mod machine_mac;
 #[cfg(windows)]
 pub mod machine_win;
 pub mod process;
+#[cfg(target_os = "macos")]
+pub mod screen_mac;
+pub mod screen_perm;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -112,7 +115,7 @@ pub fn can_on(t: Target) -> Can {
             private_desk: Some(
                 "There is no private desk on macOS: Use this computer works on your screen.",
             ),
-            your_screen: Some("Use this computer is not on macOS yet."),
+            your_screen: None,
             start_with_computer: Some("Starting with the computer is not on macOS yet."),
             sandbox: Sandbox::SandboxExec,
             talk_over: None,
@@ -239,7 +242,7 @@ mod tests {
                 private_desk: Some(
                     "There is no private desk on macOS: Use this computer works on your screen."
                 ),
-                your_screen: Some("Use this computer is not on macOS yet."),
+                your_screen: None,
                 start_with_computer: Some("Starting with the computer is not on macOS yet."),
                 sandbox: Sandbox::SandboxExec,
                 talk_over: None,

@@ -1048,8 +1048,7 @@ impl Crew {
     pub fn touch(&mut self) {
         self.last = Instant::now();
         // kept young, so another start's sweep of day-old part folders never takes this one
-        let _ = std::fs::File::open(&self.parts)
-            .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        let _ = crate::platform::fs::set_modified(&self.parts, std::time::SystemTime::now());
     }
 
     /// Closes the browser, ends its process group and deletes its profile and part folder.

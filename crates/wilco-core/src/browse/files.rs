@@ -514,10 +514,7 @@ mod tests {
         fs::create_dir_all(base.join("old/inner")).unwrap();
         fs::create_dir_all(base.join("live")).unwrap();
         let day_and_more = std::time::SystemTime::now() - std::time::Duration::from_secs(90_000);
-        fs::File::open(base.join("old"))
-            .unwrap()
-            .set_modified(day_and_more)
-            .unwrap();
+        crate::platform::fs::set_modified(&base.join("old"), day_and_more).unwrap();
         let mine = parts(t.path()).unwrap();
         assert!(!base.join("old").exists(), "a day old: swept");
         assert!(base.join("live").exists(), "another run's: kept");

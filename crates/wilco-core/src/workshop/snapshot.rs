@@ -1687,7 +1687,7 @@ mod tests {
         put(&p, ".env.local", "TOKEN=linia\n");
         let env = p.root.join(".env.local");
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        fs::File::open(&env).unwrap().set_modified(old).unwrap();
+        crate::platform::fs::set_modified(&env, old).unwrap();
         fs::create_dir_all(p.root.join("cache")).unwrap();
         fs::File::create(p.root.join("cache/big"))
             .unwrap()
@@ -1723,10 +1723,7 @@ mod tests {
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         for f in [".env", ".env.local"] {
             put(&p, f, "TOKEN=linia\n");
-            fs::File::open(p.root.join(f))
-                .unwrap()
-                .set_modified(old)
-                .unwrap();
+            crate::platform::fs::set_modified(&p.root.join(f), old).unwrap();
         }
         let mut s = take(&p, "j1", "before", true).unwrap();
         // the job changes .env.local; it ends; then the person adds a key to .env

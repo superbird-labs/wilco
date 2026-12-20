@@ -28,6 +28,9 @@ impl Field {
     }
 }
 
+/// Wilco's panel away (true) or back; an error when it is not known to be away.
+pub type StepAside = dyn Fn(bool) -> Result<(), String> + Send + Sync;
+
 /// Wilco's panel out of the way while it lives: its closure brings the panel back on drop.
 pub struct Aside<'a>(pub Option<Box<dyn FnOnce() + Send + 'a>>);
 

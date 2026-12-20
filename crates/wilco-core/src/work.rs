@@ -1522,9 +1522,14 @@ fn steps(
                 );
                 on(Piece::StepFailed {
                     id: step,
-                    text: e,
+                    text: e.clone(),
                     fix: None,
                 });
+                // the screen cannot be seen or acted on any more: nothing else may be tried
+                if e == crate::platform::screen_perm::WAITING {
+                    on(Piece::Failed(e));
+                    return messages;
+                }
                 if stuck {
                     on(Piece::Failed(STUCK.into()));
                     return messages;
@@ -3208,6 +3213,24 @@ pub(crate) mod tests {
         assert_eq!(told[3], format!("09:00\n\n{}", crate::guard::warning(4)));
         assert_eq!(told[4], format!("09:00\n\n{CIRCLES}"));
         assert_eq!(got.last(), Some(&Piece::Failed(CIRCLES.into())));
+    }
+
+    #[test]
+    fn a_permission_taken_away_ends_the_job_with_its_line() {
+        use crate::platform::screen_perm::WAITING;
+        let (port, _) = engine(
+            (0..3)
+                .map(|i| calls(&format!("c{i}"), "what_time_is_it", "{}"))
+                .collect(),
+        );
+        let c = T {
+            out: Err(WAITING.into()),
+            ..clock()
+        };
+        let runs = c.runs.clone();
+        let (got, _) = go(port, job(vec![c]));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(got.last(), Some(&Piece::Failed(WAITING.into())));
     }
 
     #[test]

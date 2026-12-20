@@ -749,7 +749,7 @@ fn find_nested(root: &Path, cap: usize) -> Result<(), String> {
                 );
             }
             if name == ".git" {
-                return Err(nested_says(&rel.to_string_lossy()));
+                return Err(nested_says(&crate::platform::fs::slashed(&rel)));
             }
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 dirs.push(rel.join(name));
@@ -777,7 +777,7 @@ pub fn check_args(args: &[String], p: &Project) -> Result<(), String> {
             for c in rel.split('/').filter(|c| !c.is_empty()) {
                 at.push(c);
                 if fs::symlink_metadata(p.root.join(&at).join(".git")).is_ok() {
-                    return Err(nested_says(&at.to_string_lossy()));
+                    return Err(nested_says(&crate::platform::fs::slashed(&at)));
                 }
             }
         }
@@ -978,8 +978,8 @@ fn current(root: &Path, rel: &str) -> Option<Vec<u8>> {
     let path = root.join(rel);
     let parent_inside = path
         .parent()
-        .and_then(|d| d.canonicalize().ok())
-        .is_some_and(|d| root.canonicalize().is_ok_and(|r| d.starts_with(r)));
+        .and_then(|d| crate::platform::fs::canonical(d).ok())
+        .is_some_and(|d| crate::platform::fs::canonical(root).is_ok_and(|r| d.starts_with(r)));
     if !parent_inside {
         return Some(vec![]);
     }
@@ -1387,8 +1387,9 @@ mod tests {
 
     #[test]
     fn git_has_a_time_limit() {
-        let mut c = Command::new("/usr/bin/sleep");
-        c.arg("5");
+        // a slow program on every OS
+        let mut c = Command::new(crate::browse::launch::real_python());
+        c.args(["-I", "-c", "import time; time.sleep(5)"]);
         let start = std::time::Instant::now();
         assert_eq!(
             finish(c, None, std::time::Duration::from_millis(200), None),

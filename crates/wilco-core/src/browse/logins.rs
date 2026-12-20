@@ -782,8 +782,9 @@ mod tests {
             .arg("/C")
             .arg("mklink")
             .arg("/J")
-            .arg(&dir)
-            .arg(&real)
+            // cmd reads a `/` in a path as a switch
+            .arg(dir.display().to_string().replace('/', "\\"))
+            .arg(real.display().to_string().replace('/', "\\"))
             .output_held()
             .unwrap();
         assert!(made.status.success(), "{made:?}");

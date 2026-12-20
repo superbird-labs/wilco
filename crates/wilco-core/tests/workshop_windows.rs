@@ -11,7 +11,7 @@ fn project() -> (tempfile::TempDir, Sandbox) {
     let root = dir.path().join("linia-invoices");
     fs::create_dir_all(&root).unwrap();
     let sb = Sandbox {
-        root: root.canonicalize().unwrap(),
+        root: wilco_core::platform::fs::canonical(&root).unwrap(),
         real_home: dir.path().join("home"),
         data: dir.path().join("data/workshop/linia"),
         net: false,

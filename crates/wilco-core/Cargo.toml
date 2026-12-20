@@ -31,6 +31,8 @@ zeroize = "1"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 # the private folders Browse writes into
 tempfile = "3"
+# real paths git can read on Windows too (no \\?\ prefix)
+dunce = "1"
 # the desk's and Browse's pictures
 image = { version = "0.25", default-features = false, features = ["png"] }
 
@@ -52,6 +54,9 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 # saved logins: their key in the login Keychain
 keyring = { version = "3", features = ["apple-native"] }
+# Your screen: ScreenCaptureKit's classes, found by name, and its completion handlers
+objc2 = "0.6"
+block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 # job objects tie Wilco's helpers to it; the local clock and free disk space
