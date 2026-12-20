@@ -40,6 +40,9 @@ pub fn profile(s: &Sandbox, tmp: &Path, read: &[PathBuf]) -> String {
     }
     // the path to each folder is read to find it (getattrlist on every parent), never listed
     l.push("(allow file-read-metadata)".into());
+    // the names at the top of the disk (/Users, /System…), not what is in them: every process
+    // reads them as it starts (libignition), and aborts with no word when refused
+    l.push(r#"(allow file-read-data (literal "/"))"#.into());
     l.push(format!("(allow file-read* {})", sub(&s.data)));
     for p in [s.root.as_path(), tmp] {
         l.push(format!("(allow file-read* file-write* {})", sub(p)));
@@ -117,6 +120,14 @@ mod tests {
                 "{w}"
             );
         }
+    }
+
+    #[test]
+    fn the_top_of_the_disk_is_listed_but_nothing_under_it_is_read() {
+        let p = profile(&kite(false), Path::new(TMP), &[]);
+        assert!(p.contains(r#"(allow file-read-data (literal "/"))"#), "{p}");
+        // the literal only: never a subpath of /
+        assert!(!p.contains(r#"(subpath "/")"#), "{p}");
     }
 
     #[test]

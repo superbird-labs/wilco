@@ -715,7 +715,10 @@ pub(crate) fn line(s: &Sandbox, unit: &str, _cwd: &Path, bash_args: &[&str]) -> 
     };
     let (read, bins) = toolchains(&s.real_home);
     let tmp = fresh_tmp(s, unit);
-    let profile = crate::workshop::seatbelt::profile(s, &tmp, &read);
+    #[allow(unused_mut)]
+    let mut profile = crate::workshop::seatbelt::profile(s, &tmp, &read);
+    #[cfg(test)]
+    PROFILE_TAIL.with(|t| profile.push_str(&t.borrow()));
     let mut v: Vec<String> = vec![
         "/usr/bin/sandbox-exec".into(),
         "-p".into(),
@@ -728,6 +731,12 @@ pub(crate) fn line(s: &Sandbox, unit: &str, _cwd: &Path, bash_args: &[&str]) -> 
     v.extend(["/bin/bash", "--noprofile", "--norc"].map(String::from));
     v.extend(bash_args.iter().map(|a| a.to_string()));
     v
+}
+
+// A test's own rules after the profile on this thread (a `trace`): the run stays the real one.
+#[cfg(all(test, target_os = "macos"))]
+thread_local! {
+    static PROFILE_TAIL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
 /// Git for Windows' `bash --noprofile --norc` followed by `bash_args`: no sandbox, so every
@@ -1780,9 +1789,39 @@ mod tests {
             .as_ref()
             .map(|w| format!(" ({w}, after {} ms)", r.ms))
             .unwrap_or_default();
-        // a signal it died of, with on CI the reason macOS gave in its crash report
+        // a signal it died of, with on CI the reason macOS gave in its crash report and what
+        // sandbox-exec's trace says the same run needed
         let why = match r.signal {
-            Some(n) => format!("{why} (signal {n}{})", crash_reason()),
+            Some(n) => {
+                let reason = crash_reason();
+                let trace = tempfile::NamedTempFile::new().unwrap();
+                let rule = format!(
+                    "\n(trace {})",
+                    crate::workshop::seatbelt::quote(trace.path())
+                );
+                PROFILE_TAIL.with(|t| *t.borrow_mut() = rule);
+                let again = run(
+                    sb,
+                    "wilco-shop-test-trace",
+                    &sb.root,
+                    command,
+                    &Deadline::in_(Duration::from_secs(30)),
+                    &AtomicBool::new(false),
+                    &mut Vec::new(),
+                    &mut |_| {},
+                );
+                PROFILE_TAIL.with(|t| t.borrow_mut().clear());
+                let traced = fs::read_to_string(trace.path()).unwrap_or_default();
+                let needed: Vec<&str> = traced
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .take(40)
+                    .collect();
+                format!(
+                    "{why} (signal {n}{reason}; traced run: {:?}; trace: {needed:?})",
+                    again.map(|r| (r.exit, r.signal))
+                )
+            }
             None => why,
         };
         (r.exit, format!("{}{}{why}", r.head, r.tail))
