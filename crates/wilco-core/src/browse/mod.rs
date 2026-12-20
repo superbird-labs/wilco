@@ -9,6 +9,8 @@ pub mod crew;
 pub mod fetch;
 pub mod files;
 pub mod guard;
+#[cfg(any(target_os = "macos", windows))]
+pub mod keychain;
 pub mod launch;
 pub mod logins;
 pub mod page;

@@ -17,7 +17,7 @@ macro_rules! say_part {
     }};
 }
 mod app;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod browse;
 #[cfg(target_os = "linux")]
 mod browse_cli;

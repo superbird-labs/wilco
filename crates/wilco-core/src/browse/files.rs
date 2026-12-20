@@ -474,6 +474,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn uploads_never_take_the_systems_own_files() {
         for p in [

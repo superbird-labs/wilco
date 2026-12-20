@@ -653,8 +653,8 @@ fn download_words(name: &str, bytes: Option<u64>, host: &str) -> String {
 fn ringed(page: &Page, backend: i64) -> Option<Vec<u8>> {
     let (png, place) = page.clip(backend).ok()?;
     let mut img = image::load_from_memory(&png).ok()?.to_rgba8();
-    crate::computer::outline(&mut img, place);
-    Some(crate::computer::png(&img))
+    crate::marks::outline(&mut img, place);
+    Some(crate::marks::png(&img))
 }
 
 fn same(a: &Control, b: &Control) -> bool {

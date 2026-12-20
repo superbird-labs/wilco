@@ -1,6 +1,6 @@
 //! Browse against a stand-in browser (always) and the real Chromium (ignored: only
 //! tools/check-browse.sh runs those, on its own headless sway inside bwrap --unshare-net).
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -60,7 +60,23 @@ fn pids(runtime: &Path) -> Vec<i32> {
         .collect()
 }
 
+/// Processes whose command line names `profile`, as `ps` lists them (no /proc on a Mac).
+#[cfg(not(target_os = "linux"))]
+fn naming(profile: &Path) -> Vec<String> {
+    let want = profile.to_string_lossy().into_owned();
+    let out = Command::new("/bin/ps")
+        .args(["-axww", "-o", "command="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|c| c.contains(&want))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Processes whose command line names `profile`, read straight from /proc.
+#[cfg(target_os = "linux")]
 fn naming(profile: &Path) -> Vec<String> {
     let want = profile.to_string_lossy().into_owned();
     std::fs::read_dir("/proc")

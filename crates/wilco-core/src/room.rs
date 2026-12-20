@@ -9,12 +9,18 @@ use std::sync::atomic::AtomicBool;
 /// What `wilco play` and `wilco record` are given as a target to use a room: `room:<dir>`.
 pub const ROOM: &str = "room:";
 
+/// Made in the room's folder once its sound unit runs: before that, it is not ready.
+pub const READY: &str = "ready";
+
 /// The rate of both FIFOs: the voice's own, so it is not made duller on the way.
 pub const RATE: u32 = 24000;
 
 /// Takes what is played (`far`) out of what the microphone heard (`near`), into `out`.
 pub trait Canceller {
     fn process(&mut self, far: &[i16], near: &[i16], out: &mut Vec<i16>);
+    /// No player is on the speaker FIFO (it ended, or was stopped for a cut-in): what is still
+    /// waiting to be played goes, so the voice stops at once.
+    fn far_ended(&mut self) {}
 }
 
 pub struct Room {
@@ -84,7 +90,14 @@ impl Room {
                 let want = (near.len() * 2 - far.len()).min(buf.len());
                 match speaker.read(&mut buf[..want]) {
                     Ok(n) if n > 0 => far.extend_from_slice(&buf[..n]),
-                    _ => break,
+                    // no writer: none plays now
+                    Ok(_) => {
+                        far.clear();
+                        c.far_ended();
+                        break;
+                    }
+                    // a player there, with nothing new yet
+                    Err(_) => break,
                 }
             }
             let whole = far.len() / 2 * 2;
@@ -221,6 +234,41 @@ mod tests {
         let mut heard = std::iter::repeat_n(vec![1i16; 160], 3);
         room.pump(&mut Pass, &mut heard, &AtomicBool::new(false))
             .unwrap();
+    }
+
+    /// Hears when the player goes.
+    struct Ends(bool);
+    impl Canceller for Ends {
+        fn process(&mut self, _f: &[i16], n: &[i16], o: &mut Vec<i16>) {
+            o.extend_from_slice(n)
+        }
+        fn far_ended(&mut self) {
+            self.0 = true;
+        }
+    }
+
+    #[test]
+    fn a_player_that_goes_is_told_to_the_canceller_so_its_voice_stops_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let room = Room::make(&d.path().join("room")).unwrap();
+        let speaker = room.dir.join("speaker");
+        let played = std::thread::spawn(move || {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(speaker)
+                .unwrap();
+            f.write_all(&bytes(&[5; 100])).unwrap();
+            // the player is stopped: its end of the FIFO closes
+        });
+        let mut heard = std::iter::repeat_n((), 5).map(|_| {
+            std::thread::sleep(Duration::from_millis(60));
+            vec![0i16; 240]
+        });
+        let mut c = Ends(false);
+        room.pump(&mut c, &mut heard, &AtomicBool::new(false))
+            .unwrap();
+        played.join().unwrap();
+        assert!(c.0);
     }
 
     #[test]

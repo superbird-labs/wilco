@@ -105,9 +105,9 @@ pub fn can_on(t: Target) -> Can {
         (Os::Macos, _) => Can {
             draw: None,
             voice: None,
-            browse: Some("Browse is not on macOS yet."),
+            browse: None,
             get_browser: None,
-            saved_logins: Some("Saved logins are not on macOS yet."),
+            saved_logins: None,
             code: Some("The workshop is not on macOS yet."),
             private_desk: Some(
                 "There is no private desk on macOS: Use this computer works on your screen.",
@@ -232,9 +232,9 @@ mod tests {
             Can {
                 draw: None,
                 voice: None,
-                browse: Some("Browse is not on macOS yet."),
+                browse: None,
                 get_browser: None,
-                saved_logins: Some("Saved logins are not on macOS yet."),
+                saved_logins: None,
                 code: Some("The workshop is not on macOS yet."),
                 private_desk: Some(
                     "There is no private desk on macOS: Use this computer works on your screen."

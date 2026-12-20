@@ -9,20 +9,29 @@ use super::session::{self, Session};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::XChaCha20Poly1305;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+use std::sync::Mutex;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "linux")]
 use zbus::blocking::{Connection, MessageIterator};
+#[cfg(target_os = "linux")]
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Type, Value};
 use zeroize::Zeroizing;
 
 pub const NO_KEYRING: &str =
     "Saved logins need a desktop keyring, such as GNOME Keyring. Browse still works signed out.";
 pub const CANT_OPEN: &str = "Can't be opened any more. Sign in again.";
+#[cfg(target_os = "linux")]
 const BAD_KEY: &str = "The keyring holds a Wilco key that is not 32 bytes. Remove \"Wilco saved logins\" from the keyring, then sign in to each login again.";
 const GONE: &str = "That saved login is gone.";
 pub const LOCKED: &str = "The keyring stayed locked. Unlock it and try again.";
@@ -35,6 +44,7 @@ pub trait Keyring: Send + Sync {
     fn put(&self, key: &[u8; 32]) -> Result<(), String>;
 }
 
+#[cfg(target_os = "linux")]
 /// The Secret Service on one D-Bus bus.
 pub struct SecretService {
     address: String,
@@ -44,11 +54,13 @@ pub struct SecretService {
     wait: Duration,
 }
 
+#[cfg(target_os = "linux")]
 /// The Secret Service on the app's own session bus.
 pub fn session() -> SecretService {
     at(&std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default())
 }
 
+#[cfg(target_os = "linux")]
 pub fn at(address: &str) -> SecretService {
     SecretService {
         address: address.to_string(),
@@ -57,6 +69,7 @@ pub fn at(address: &str) -> SecretService {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl SecretService {
     /// Gives up waiting on the unlock dialog once `stop` is set.
     pub fn with_stop(mut self, stop: Arc<AtomicBool>) -> Self {
@@ -65,17 +78,25 @@ impl SecretService {
     }
 }
 
+#[cfg(target_os = "linux")]
 const DEST: &str = "org.freedesktop.secrets";
+#[cfg(target_os = "linux")]
 const ROOT: &str = "/org/freedesktop/secrets";
+#[cfg(target_os = "linux")]
 const SERVICE: &str = "org.freedesktop.Secret.Service";
+#[cfg(target_os = "linux")]
 const LABEL: &str = "Wilco saved logins";
+#[cfg(target_os = "linux")]
 const CALL: Duration = Duration::from_secs(25);
+#[cfg(target_os = "linux")]
 const UNLOCK: Duration = Duration::from_secs(120);
 
+#[cfg(target_os = "linux")]
 fn attributes() -> HashMap<&'static str, &'static str> {
     HashMap::from([("application", "wilco"), ("purpose", "saved-logins")])
 }
 
+#[cfg(target_os = "linux")]
 fn call<B, R>(c: &Connection, path: &str, iface: &str, method: &str, body: &B) -> zbus::Result<R>
 where
     B: Serialize + zbus::zvariant::DynamicType,
@@ -86,10 +107,12 @@ where
         .deserialize()
 }
 
+#[cfg(target_os = "linux")]
 fn refused() -> zbus::Error {
     zbus::Error::Failure("refused".into())
 }
 
+#[cfg(target_os = "linux")]
 /// The error lines that say more than `NO_KEYRING`; every other failure is no keyring.
 fn why(e: zbus::Error) -> String {
     match e {
@@ -98,8 +121,10 @@ fn why(e: zbus::Error) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 
+#[cfg(target_os = "linux")]
 impl SecretService {
     /// Waits for the keyring's own unlock dialog to be answered, until `wait` passes or `stop` is
     /// set; then the dialog is dismissed. Dismissed, by the person or by the wait, is locked.
@@ -146,6 +171,7 @@ impl SecretService {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl SecretService {
     /// A connection and a "plain" transfer session (Ruling 9): the key crosses only the bus.
     fn connect(&self) -> zbus::Result<(Connection, OwnedObjectPath)> {
@@ -237,6 +263,7 @@ impl SecretService {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Keyring for SecretService {
     fn get(&self) -> Result<Option<[u8; 32]>, String> {
         match self.read().map_err(why)? {
@@ -521,16 +548,10 @@ impl Logins {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::CommandExt;
     use std::path::Path;
-    use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
-    use zbus::object_server::SignalEmitter;
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
     /// A private folder on disk (never /tmp, which is RAM here), under the test's own cache.
     fn private() -> tempfile::TempDir {
@@ -781,365 +802,381 @@ mod tests {
         same(&l.load(&b.id).unwrap(), &signed_in());
     }
 
-    /// A private `dbus-daemon` with no service files, so nothing on it can start a real keyring.
-    struct Bus {
-        child: Child,
-        address: String,
-    }
-    impl Drop for Bus {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-    fn bus(dir: &Path) -> Bus {
-        let socket = dir.join("bus");
-        let config = dir.join("bus.conf");
-        std::fs::write(
-            &config,
-            format!(
-                r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig><type>session</type><listen>unix:path={}</listen>
-<policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>
-</busconfig>"#,
-                socket.display()
-            ),
-        )
-        .unwrap();
-        let mut command = Command::new("dbus-daemon");
-        command
-            .arg(format!("--config-file={}", config.display()))
-            .arg("--nofork")
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null());
-        // the bus goes with the test process, even when the test is killed
-        unsafe {
-            command.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-                Ok(())
-            });
-        }
-        let child = command.spawn().unwrap();
-        let start = Instant::now();
-        while !socket.exists() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no bus");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        Bus {
-            child,
-            address: format!("unix:path={}", socket.display()),
-        }
-    }
+    /// The Secret Service, on a private bus of the tests' own.
+    #[cfg(target_os = "linux")]
+    mod secret_service {
+        use super::*;
+        use std::collections::HashMap;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Child, Command, Stdio};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        use zbus::object_server::SignalEmitter;
+        use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-    #[test]
-    fn a_bus_without_a_secret_service_says_no_keyring() {
-        let t = private();
-        let b = bus(t.path());
-        assert_eq!(at(&b.address).get().unwrap_err(), NO_KEYRING);
-        assert_eq!(at(&b.address).put(&[1; 32]).unwrap_err(), NO_KEYRING);
-        assert_eq!(at("").get().unwrap_err(), NO_KEYRING);
-        let nowhere = format!("unix:path={}", t.path().join("none").display());
-        assert_eq!(at(&nowhere).get().unwrap_err(), NO_KEYRING);
-    }
-
-    /// A small Secret Service of the test's own, on the private bus: one collection, one item.
-    #[derive(Default)]
-    struct Store {
-        key: Option<Vec<u8>>,
-        locked: bool,
-        dismiss: bool,
-        algorithms: Vec<String>,
-        label: Option<String>,
-        attributes: Option<HashMap<String, String>>,
-        searched: Vec<HashMap<String, String>>,
-        prompts: usize,
-        /// The prompt never answers (the person walked away from the dialog).
-        silent: bool,
-        dismissals: usize,
-        /// More Wilco items: (path, key).
-        extra: Vec<(String, Vec<u8>)>,
-    }
-    type Shared = Arc<Mutex<Store>>;
-    const COLLECTION: &str = "/org/freedesktop/secrets/collection/login";
-    const ITEM: &str = "/org/freedesktop/secrets/collection/login/1";
-    const PROMPT: &str = "/org/freedesktop/secrets/prompt/1";
-    fn path(p: &str) -> OwnedObjectPath {
-        OwnedObjectPath::try_from(p).unwrap()
-    }
-
-    struct Service(Shared);
-    #[zbus::interface(name = "org.freedesktop.Secret.Service")]
-    impl Service {
-        fn open_session(
-            &self,
-            algorithm: String,
-            _input: OwnedValue,
-        ) -> (OwnedValue, OwnedObjectPath) {
-            self.0.lock().unwrap().algorithms.push(algorithm);
-            (
-                OwnedValue::try_from(Value::from("")).unwrap(),
-                path("/org/freedesktop/secrets/session/1"),
+        /// A private `dbus-daemon` with no service files, so nothing on it can start a real keyring.
+        struct Bus {
+            child: Child,
+            address: String,
+        }
+        impl Drop for Bus {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+        fn bus(dir: &Path) -> Bus {
+            let socket = dir.join("bus");
+            let config = dir.join("bus.conf");
+            std::fs::write(
+                &config,
+                format!(
+                    r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+     "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+    <busconfig><type>session</type><listen>unix:path={}</listen>
+    <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>
+    </busconfig>"#,
+                    socket.display()
+                ),
             )
-        }
-        fn search_items(
-            &self,
-            attributes: HashMap<String, String>,
-        ) -> (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) {
-            let mut s = self.0.lock().unwrap();
-            s.searched.push(attributes);
-            let mut found: Vec<_> = s.key.iter().map(|_| path(ITEM)).collect();
-            found.extend(s.extra.iter().map(|(p, _)| path(p)));
-            if s.locked {
-                (vec![], found)
-            } else {
-                (found, vec![])
+            .unwrap();
+            let mut command = Command::new("dbus-daemon");
+            command
+                .arg(format!("--config-file={}", config.display()))
+                .arg("--nofork")
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null());
+            // the bus goes with the test process, even when the test is killed
+            unsafe {
+                command.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                    Ok(())
+                });
+            }
+            let child = command.spawn().unwrap();
+            let start = Instant::now();
+            while !socket.exists() {
+                assert!(start.elapsed() < Duration::from_secs(5), "no bus");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Bus {
+                child,
+                address: format!("unix:path={}", socket.display()),
             }
         }
-        fn unlock(&self, objects: Vec<OwnedObjectPath>) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
-            if self.0.lock().unwrap().locked {
-                (vec![], path(PROMPT))
-            } else {
-                (objects, path("/"))
-            }
-        }
-        fn get_secrets(
-            &self,
-            items: Vec<OwnedObjectPath>,
-            session: OwnedObjectPath,
-        ) -> HashMap<OwnedObjectPath, (OwnedObjectPath, Vec<u8>, Vec<u8>, String)> {
-            let s = self.0.lock().unwrap();
-            let mut out = HashMap::new();
-            if s.locked {
-                return out;
-            }
-            let all = s.key.iter().map(|k| (ITEM.to_string(), k.clone()));
-            for (p, key) in all.chain(s.extra.iter().cloned()) {
-                if items.iter().any(|i| i.as_str() == p) {
-                    let secret = (
-                        session.clone(),
-                        vec![],
-                        key,
-                        "application/octet-stream".to_string(),
-                    );
-                    out.insert(path(&p), secret);
-                }
-            }
-            out
-        }
-        fn read_alias(&self, name: String) -> OwnedObjectPath {
-            path(if name == "default" { COLLECTION } else { "/" })
-        }
-    }
 
-    struct Collection(Shared);
-    #[zbus::interface(name = "org.freedesktop.Secret.Collection")]
-    impl Collection {
-        fn create_item(
-            &self,
-            properties: HashMap<String, OwnedValue>,
-            secret: (OwnedObjectPath, Vec<u8>, Vec<u8>, String),
-            replace: bool,
-        ) -> zbus::fdo::Result<(OwnedObjectPath, OwnedObjectPath)> {
-            let mut s = self.0.lock().unwrap();
-            if s.locked {
-                return Err(zbus::fdo::Error::Failed("locked".into()));
-            }
-            assert!(replace);
-            s.label = properties
-                .get("org.freedesktop.Secret.Item.Label")
-                .map(|v| String::try_from(v.try_clone().unwrap()).unwrap());
-            s.attributes = properties
-                .get("org.freedesktop.Secret.Item.Attributes")
-                .map(|v| HashMap::try_from(v.try_clone().unwrap()).unwrap());
-            s.key = Some(secret.2);
-            Ok((path(ITEM), path("/")))
+        #[test]
+        fn a_bus_without_a_secret_service_says_no_keyring() {
+            let t = private();
+            let b = bus(t.path());
+            assert_eq!(at(&b.address).get().unwrap_err(), NO_KEYRING);
+            assert_eq!(at(&b.address).put(&[1; 32]).unwrap_err(), NO_KEYRING);
+            assert_eq!(at("").get().unwrap_err(), NO_KEYRING);
+            let nowhere = format!("unix:path={}", t.path().join("none").display());
+            assert_eq!(at(&nowhere).get().unwrap_err(), NO_KEYRING);
         }
-    }
 
-    struct Prompt(Shared);
-    #[zbus::interface(name = "org.freedesktop.Secret.Prompt")]
-    impl Prompt {
-        async fn prompt(
-            &self,
-            _window: String,
-            #[zbus(signal_emitter)] e: SignalEmitter<'_>,
-        ) -> zbus::fdo::Result<()> {
-            let dismissed = {
+        /// A small Secret Service of the test's own, on the private bus: one collection, one item.
+        #[derive(Default)]
+        struct Store {
+            key: Option<Vec<u8>>,
+            locked: bool,
+            dismiss: bool,
+            algorithms: Vec<String>,
+            label: Option<String>,
+            attributes: Option<HashMap<String, String>>,
+            searched: Vec<HashMap<String, String>>,
+            prompts: usize,
+            /// The prompt never answers (the person walked away from the dialog).
+            silent: bool,
+            dismissals: usize,
+            /// More Wilco items: (path, key).
+            extra: Vec<(String, Vec<u8>)>,
+        }
+        type Shared = Arc<Mutex<Store>>;
+        const COLLECTION: &str = "/org/freedesktop/secrets/collection/login";
+        const ITEM: &str = "/org/freedesktop/secrets/collection/login/1";
+        const PROMPT: &str = "/org/freedesktop/secrets/prompt/1";
+        fn path(p: &str) -> OwnedObjectPath {
+            OwnedObjectPath::try_from(p).unwrap()
+        }
+
+        struct Service(Shared);
+        #[zbus::interface(name = "org.freedesktop.Secret.Service")]
+        impl Service {
+            fn open_session(
+                &self,
+                algorithm: String,
+                _input: OwnedValue,
+            ) -> (OwnedValue, OwnedObjectPath) {
+                self.0.lock().unwrap().algorithms.push(algorithm);
+                (
+                    OwnedValue::try_from(Value::from("")).unwrap(),
+                    path("/org/freedesktop/secrets/session/1"),
+                )
+            }
+            fn search_items(
+                &self,
+                attributes: HashMap<String, String>,
+            ) -> (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) {
                 let mut s = self.0.lock().unwrap();
-                s.prompts += 1;
-                if s.silent {
-                    return Ok(());
+                s.searched.push(attributes);
+                let mut found: Vec<_> = s.key.iter().map(|_| path(ITEM)).collect();
+                found.extend(s.extra.iter().map(|(p, _)| path(p)));
+                if s.locked {
+                    (vec![], found)
+                } else {
+                    (found, vec![])
                 }
-                if !s.dismiss {
-                    s.locked = false;
+            }
+            fn unlock(
+                &self,
+                objects: Vec<OwnedObjectPath>,
+            ) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
+                if self.0.lock().unwrap().locked {
+                    (vec![], path(PROMPT))
+                } else {
+                    (objects, path("/"))
                 }
-                s.dismiss
+            }
+            fn get_secrets(
+                &self,
+                items: Vec<OwnedObjectPath>,
+                session: OwnedObjectPath,
+            ) -> HashMap<OwnedObjectPath, (OwnedObjectPath, Vec<u8>, Vec<u8>, String)> {
+                let s = self.0.lock().unwrap();
+                let mut out = HashMap::new();
+                if s.locked {
+                    return out;
+                }
+                let all = s.key.iter().map(|k| (ITEM.to_string(), k.clone()));
+                for (p, key) in all.chain(s.extra.iter().cloned()) {
+                    if items.iter().any(|i| i.as_str() == p) {
+                        let secret = (
+                            session.clone(),
+                            vec![],
+                            key,
+                            "application/octet-stream".to_string(),
+                        );
+                        out.insert(path(&p), secret);
+                    }
+                }
+                out
+            }
+            fn read_alias(&self, name: String) -> OwnedObjectPath {
+                path(if name == "default" { COLLECTION } else { "/" })
+            }
+        }
+
+        struct Collection(Shared);
+        #[zbus::interface(name = "org.freedesktop.Secret.Collection")]
+        impl Collection {
+            fn create_item(
+                &self,
+                properties: HashMap<String, OwnedValue>,
+                secret: (OwnedObjectPath, Vec<u8>, Vec<u8>, String),
+                replace: bool,
+            ) -> zbus::fdo::Result<(OwnedObjectPath, OwnedObjectPath)> {
+                let mut s = self.0.lock().unwrap();
+                if s.locked {
+                    return Err(zbus::fdo::Error::Failed("locked".into()));
+                }
+                assert!(replace);
+                s.label = properties
+                    .get("org.freedesktop.Secret.Item.Label")
+                    .map(|v| String::try_from(v.try_clone().unwrap()).unwrap());
+                s.attributes = properties
+                    .get("org.freedesktop.Secret.Item.Attributes")
+                    .map(|v| HashMap::try_from(v.try_clone().unwrap()).unwrap());
+                s.key = Some(secret.2);
+                Ok((path(ITEM), path("/")))
+            }
+        }
+
+        struct Prompt(Shared);
+        #[zbus::interface(name = "org.freedesktop.Secret.Prompt")]
+        impl Prompt {
+            async fn prompt(
+                &self,
+                _window: String,
+                #[zbus(signal_emitter)] e: SignalEmitter<'_>,
+            ) -> zbus::fdo::Result<()> {
+                let dismissed = {
+                    let mut s = self.0.lock().unwrap();
+                    s.prompts += 1;
+                    if s.silent {
+                        return Ok(());
+                    }
+                    if !s.dismiss {
+                        s.locked = false;
+                    }
+                    s.dismiss
+                };
+                Self::completed(&e, dismissed, Value::from(vec![path(ITEM)])).await?;
+                Ok(())
+            }
+            fn dismiss(&self) {
+                self.0.lock().unwrap().dismissals += 1;
+            }
+            #[zbus(signal)]
+            async fn completed(
+                e: &SignalEmitter<'_>,
+                dismissed: bool,
+                result: Value<'_>,
+            ) -> zbus::Result<()>;
+        }
+
+        fn secret_service(address: &str, store: &Shared) -> zbus::blocking::Connection {
+            zbus::blocking::connection::Builder::address(address)
+                .unwrap()
+                .name("org.freedesktop.secrets")
+                .unwrap()
+                .serve_at("/org/freedesktop/secrets", Service(store.clone()))
+                .unwrap()
+                .serve_at(COLLECTION, Collection(store.clone()))
+                .unwrap()
+                .serve_at(PROMPT, Prompt(store.clone()))
+                .unwrap()
+                .build()
+                .unwrap()
+        }
+
+        #[test]
+        fn the_secret_service_keeps_the_key() {
+            let t = private();
+            let b = bus(t.path());
+            let store = Shared::default();
+            let _service = secret_service(&b.address, &store);
+            let keyring = at(&b.address);
+            assert_eq!(keyring.get().unwrap(), None);
+            let key = [0x5A; 32];
+            keyring.put(&key).unwrap();
+            assert_eq!(keyring.get().unwrap(), Some(key));
+            {
+                let s = store.lock().unwrap();
+                assert!(
+                    s.algorithms.iter().all(|a| a == "plain"),
+                    "{:?}",
+                    s.algorithms
+                );
+                assert_eq!(s.label.as_deref(), Some("Wilco saved logins"));
+                let ours = HashMap::from([
+                    ("application".to_string(), "wilco".to_string()),
+                    ("purpose".to_string(), "saved-logins".to_string()),
+                ]);
+                assert_eq!(s.attributes.as_ref(), Some(&ours));
+                assert!(s.searched.iter().all(|a| a == &ours));
+            }
+            // a locked keyring asks the person to unlock it, then hands the key over
+            store.lock().unwrap().locked = true;
+            assert_eq!(keyring.get().unwrap(), Some(key));
+            assert_eq!(store.lock().unwrap().prompts, 1);
+            // the person saying no to the unlock is a locked keyring, never "no key" (a new key
+            // would replace the one every saved login is sealed with)
+            {
+                let mut s = store.lock().unwrap();
+                s.locked = true;
+                s.dismiss = true;
+            }
+            assert_eq!(keyring.get().unwrap_err(), LOCKED);
+            assert_eq!(keyring.put(&[1; 32]).unwrap_err(), LOCKED);
+            assert_eq!(store.lock().unwrap().key.as_deref(), Some(&key[..]));
+            let l = open(t.path().join("logins"), Box::new(at(&b.address)));
+            assert_eq!(l.save("A", "linia.test", &signed_in()).unwrap_err(), LOCKED);
+            assert_eq!(store.lock().unwrap().key.as_deref(), Some(&key[..]));
+            // a key of the wrong size is refused, and not replaced
+            {
+                let mut s = store.lock().unwrap();
+                s.locked = false;
+                s.key = Some(vec![1, 2, 3]);
+            }
+            assert!(keyring.get().is_err());
+        }
+
+        #[test]
+        fn logins_work_over_the_secret_service() {
+            let t = private();
+            let b = bus(t.path());
+            let store = Shared::default();
+            let _service = secret_service(&b.address, &store);
+            let l = open(t.path().join("logins"), Box::new(at(&b.address)));
+            let row = l.save("A", "linia.test", &signed_in()).unwrap();
+            same(&l.load(&row.id).unwrap(), &signed_in());
+            // the first save made the key; the second uses it
+            let key = store.lock().unwrap().key.clone();
+            let other = l.save("B", "other.test", &signed_in()).unwrap();
+            assert_eq!(store.lock().unwrap().key, key);
+            same(&l.load(&other.id).unwrap(), &signed_in());
+        }
+
+        #[test]
+        fn a_locked_keyring_nobody_unlocks_gives_up() {
+            let t = private();
+            let b = bus(t.path());
+            let store = Shared::default();
+            let _service = secret_service(&b.address, &store);
+            {
+                let mut s = store.lock().unwrap();
+                s.key = Some(vec![4; 32]);
+                s.locked = true;
+                s.silent = true;
+            }
+            let mut keyring = at(&b.address);
+            keyring.wait = Duration::from_millis(300);
+            let started = Instant::now();
+            assert_eq!(keyring.get().unwrap_err(), LOCKED);
+            assert_eq!(keyring.put(&[1; 32]).unwrap_err(), LOCKED);
+            assert!(started.elapsed() < Duration::from_secs(3));
+            assert_eq!(store.lock().unwrap().dismissals, 2);
+            // stopped: gives up at once, long before the wait is over
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut keyring = at(&b.address).with_stop(stop.clone());
+            keyring.wait = Duration::from_secs(60);
+            let stopper = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                stop.store(true, Ordering::Relaxed);
+            });
+            let started = Instant::now();
+            assert_eq!(keyring.get().unwrap_err(), LOCKED);
+            assert!(started.elapsed() < Duration::from_secs(3));
+            stopper.join().unwrap();
+            assert_eq!(store.lock().unwrap().dismissals, 3);
+            // the saved logins say the same
+            let l = open(t.path().join("logins"), Box::new(keyring));
+            assert_eq!(l.save("A", "linia.test", &signed_in()).unwrap_err(), LOCKED);
+        }
+
+        #[test]
+        fn several_wilco_items_prefer_the_default_collection() {
+            let t = private();
+            let b = bus(t.path());
+            let store = Shared::default();
+            let _service = secret_service(&b.address, &store);
+            let other = "/org/freedesktop/secrets/collection/other/1".to_string();
+            let second = format!("{COLLECTION}/2");
+            let set = |key: Option<Vec<u8>>, extra: Vec<(String, Vec<u8>)>| {
+                let mut s = store.lock().unwrap();
+                s.key = key;
+                s.extra = extra;
             };
-            Self::completed(&e, dismissed, Value::from(vec![path(ITEM)])).await?;
-            Ok(())
-        }
-        fn dismiss(&self) {
-            self.0.lock().unwrap().dismissals += 1;
-        }
-        #[zbus(signal)]
-        async fn completed(
-            e: &SignalEmitter<'_>,
-            dismissed: bool,
-            result: Value<'_>,
-        ) -> zbus::Result<()>;
-    }
-
-    fn secret_service(address: &str, store: &Shared) -> zbus::blocking::Connection {
-        zbus::blocking::connection::Builder::address(address)
-            .unwrap()
-            .name("org.freedesktop.secrets")
-            .unwrap()
-            .serve_at("/org/freedesktop/secrets", Service(store.clone()))
-            .unwrap()
-            .serve_at(COLLECTION, Collection(store.clone()))
-            .unwrap()
-            .serve_at(PROMPT, Prompt(store.clone()))
-            .unwrap()
-            .build()
-            .unwrap()
-    }
-
-    #[test]
-    fn the_secret_service_keeps_the_key() {
-        let t = private();
-        let b = bus(t.path());
-        let store = Shared::default();
-        let _service = secret_service(&b.address, &store);
-        let keyring = at(&b.address);
-        assert_eq!(keyring.get().unwrap(), None);
-        let key = [0x5A; 32];
-        keyring.put(&key).unwrap();
-        assert_eq!(keyring.get().unwrap(), Some(key));
-        {
-            let s = store.lock().unwrap();
-            assert!(
-                s.algorithms.iter().all(|a| a == "plain"),
-                "{:?}",
-                s.algorithms
+            let keyring = at(&b.address);
+            set(Some(vec![1; 32]), vec![(other.clone(), vec![2; 32])]);
+            assert_eq!(keyring.get().unwrap(), Some([1; 32]));
+            set(
+                None,
+                vec![(other.clone(), vec![2; 32]), (second.clone(), vec![3; 32])],
             );
-            assert_eq!(s.label.as_deref(), Some("Wilco saved logins"));
-            let ours = HashMap::from([
-                ("application".to_string(), "wilco".to_string()),
-                ("purpose".to_string(), "saved-logins".to_string()),
-            ]);
-            assert_eq!(s.attributes.as_ref(), Some(&ours));
-            assert!(s.searched.iter().all(|a| a == &ours));
+            assert_eq!(keyring.get().unwrap(), Some([3; 32]));
+            set(Some(vec![1; 32]), vec![(second.clone(), vec![1; 32])]);
+            assert_eq!(keyring.get().unwrap(), Some([1; 32]));
+            set(Some(vec![1; 32]), vec![(second.clone(), vec![3; 32])]);
+            assert_eq!(keyring.get().unwrap_err(), SEVERAL);
+            let third = "/org/freedesktop/secrets/collection/third/1".to_string();
+            set(None, vec![(other, vec![2; 32]), (third, vec![3; 32])]);
+            assert_eq!(keyring.get().unwrap_err(), SEVERAL);
         }
-        // a locked keyring asks the person to unlock it, then hands the key over
-        store.lock().unwrap().locked = true;
-        assert_eq!(keyring.get().unwrap(), Some(key));
-        assert_eq!(store.lock().unwrap().prompts, 1);
-        // the person saying no to the unlock is a locked keyring, never "no key" (a new key
-        // would replace the one every saved login is sealed with)
-        {
-            let mut s = store.lock().unwrap();
-            s.locked = true;
-            s.dismiss = true;
-        }
-        assert_eq!(keyring.get().unwrap_err(), LOCKED);
-        assert_eq!(keyring.put(&[1; 32]).unwrap_err(), LOCKED);
-        assert_eq!(store.lock().unwrap().key.as_deref(), Some(&key[..]));
-        let l = open(t.path().join("logins"), Box::new(at(&b.address)));
-        assert_eq!(l.save("A", "linia.test", &signed_in()).unwrap_err(), LOCKED);
-        assert_eq!(store.lock().unwrap().key.as_deref(), Some(&key[..]));
-        // a key of the wrong size is refused, and not replaced
-        {
-            let mut s = store.lock().unwrap();
-            s.locked = false;
-            s.key = Some(vec![1, 2, 3]);
-        }
-        assert!(keyring.get().is_err());
-    }
-
-    #[test]
-    fn logins_work_over_the_secret_service() {
-        let t = private();
-        let b = bus(t.path());
-        let store = Shared::default();
-        let _service = secret_service(&b.address, &store);
-        let l = open(t.path().join("logins"), Box::new(at(&b.address)));
-        let row = l.save("A", "linia.test", &signed_in()).unwrap();
-        same(&l.load(&row.id).unwrap(), &signed_in());
-        // the first save made the key; the second uses it
-        let key = store.lock().unwrap().key.clone();
-        let other = l.save("B", "other.test", &signed_in()).unwrap();
-        assert_eq!(store.lock().unwrap().key, key);
-        same(&l.load(&other.id).unwrap(), &signed_in());
-    }
-
-    #[test]
-    fn a_locked_keyring_nobody_unlocks_gives_up() {
-        let t = private();
-        let b = bus(t.path());
-        let store = Shared::default();
-        let _service = secret_service(&b.address, &store);
-        {
-            let mut s = store.lock().unwrap();
-            s.key = Some(vec![4; 32]);
-            s.locked = true;
-            s.silent = true;
-        }
-        let mut keyring = at(&b.address);
-        keyring.wait = Duration::from_millis(300);
-        let started = Instant::now();
-        assert_eq!(keyring.get().unwrap_err(), LOCKED);
-        assert_eq!(keyring.put(&[1; 32]).unwrap_err(), LOCKED);
-        assert!(started.elapsed() < Duration::from_secs(3));
-        assert_eq!(store.lock().unwrap().dismissals, 2);
-        // stopped: gives up at once, long before the wait is over
-        let stop = Arc::new(AtomicBool::new(false));
-        let mut keyring = at(&b.address).with_stop(stop.clone());
-        keyring.wait = Duration::from_secs(60);
-        let stopper = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            stop.store(true, Ordering::Relaxed);
-        });
-        let started = Instant::now();
-        assert_eq!(keyring.get().unwrap_err(), LOCKED);
-        assert!(started.elapsed() < Duration::from_secs(3));
-        stopper.join().unwrap();
-        assert_eq!(store.lock().unwrap().dismissals, 3);
-        // the saved logins say the same
-        let l = open(t.path().join("logins"), Box::new(keyring));
-        assert_eq!(l.save("A", "linia.test", &signed_in()).unwrap_err(), LOCKED);
-    }
-
-    #[test]
-    fn several_wilco_items_prefer_the_default_collection() {
-        let t = private();
-        let b = bus(t.path());
-        let store = Shared::default();
-        let _service = secret_service(&b.address, &store);
-        let other = "/org/freedesktop/secrets/collection/other/1".to_string();
-        let second = format!("{COLLECTION}/2");
-        let set = |key: Option<Vec<u8>>, extra: Vec<(String, Vec<u8>)>| {
-            let mut s = store.lock().unwrap();
-            s.key = key;
-            s.extra = extra;
-        };
-        let keyring = at(&b.address);
-        set(Some(vec![1; 32]), vec![(other.clone(), vec![2; 32])]);
-        assert_eq!(keyring.get().unwrap(), Some([1; 32]));
-        set(
-            None,
-            vec![(other.clone(), vec![2; 32]), (second.clone(), vec![3; 32])],
-        );
-        assert_eq!(keyring.get().unwrap(), Some([3; 32]));
-        set(Some(vec![1; 32]), vec![(second.clone(), vec![1; 32])]);
-        assert_eq!(keyring.get().unwrap(), Some([1; 32]));
-        set(Some(vec![1; 32]), vec![(second.clone(), vec![3; 32])]);
-        assert_eq!(keyring.get().unwrap_err(), SEVERAL);
-        let third = "/org/freedesktop/secrets/collection/third/1".to_string();
-        set(None, vec![(other, vec![2; 32]), (third, vec![3; 32])]);
-        assert_eq!(keyring.get().unwrap_err(), SEVERAL);
     }
 
     #[test]

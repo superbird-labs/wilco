@@ -1,6 +1,7 @@
 //! Starting the crew's browser: find it, a fresh profile, the pipe on fds 3/4, and the check
 //! that it really used that profile. Closing ends its whole process group.
 use super::cdp::Cdp;
+use crate::platform::{Arch, Os, Target};
 use serde_json::json;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -15,6 +16,67 @@ use std::time::{Duration, Instant};
 
 /// Chromium-family browsers looked for on `PATH`, in this order.
 pub const NAMES: [&str; 4] = ["chromium", "google-chrome-stable", "brave", "vivaldi"];
+
+/// On a Mac: the programs inside the apps, in this order, in /Applications and then ~/Applications.
+const MAC_APPS: [&str; 4] = [
+    "Google Chrome.app/Contents/MacOS/Google Chrome",
+    "Chromium.app/Contents/MacOS/Chromium",
+    "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "Brave Browser.app/Contents/MacOS/Brave Browser",
+];
+
+/// On Windows: under Program Files, Program Files (x86) and the person's own apps, in this order.
+const WIN_APPS: [&str; 4] = [
+    "Google\\Chrome\\Application\\chrome.exe",
+    "Microsoft\\Edge\\Application\\msedge.exe",
+    "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+    "Chromium\\Application\\chrome.exe",
+];
+
+/// Where browsers are looked for on `t`, in order; `env` gives the environment.
+pub fn candidates(t: Target, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    match t.os {
+        Os::Linux => {
+            let path = env("PATH").unwrap_or_default();
+            NAMES
+                .iter()
+                .flat_map(|n| std::env::split_paths(&path).map(move |d| d.join(n)))
+                .collect()
+        }
+        Os::Macos => {
+            let roots: Vec<PathBuf> = std::iter::once(PathBuf::from("/Applications"))
+                .chain(env("HOME").map(|h| Path::new(&h).join("Applications")))
+                .collect();
+            MAC_APPS
+                .iter()
+                .flat_map(|a| roots.iter().map(move |r| r.join(a)))
+                .collect()
+        }
+        Os::Windows => {
+            let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"]
+                .iter()
+                .filter_map(|k| env(k).map(PathBuf::from))
+                .collect();
+            WIN_APPS
+                .iter()
+                .flat_map(|a| roots.iter().map(move |r| r.join(a)))
+                .collect()
+        }
+    }
+}
+
+/// Where the browser Wilco fetched (Chrome for Testing) is under `data_root`, on `t`.
+pub fn fetched_browser(t: Target, data_root: &Path) -> Option<PathBuf> {
+    let exe = match (t.os, t.arch) {
+        (Os::Linux, Arch::X86_64) => "chrome-linux64/chrome",
+        (Os::Macos, Arch::Aarch64) => {
+            "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+        }
+        (Os::Windows, Arch::X86_64) => "chrome-win64/chrome.exe",
+        _ => return None,
+    };
+    Some(data_root.join("browser").join(exe))
+}
 
 /// What the browser gets of the caller's environment (the desk, its bus, the language), each as
 /// the caller's command would pass it. Everything else is cleared, so no env-only flag input
@@ -35,9 +97,31 @@ const PREFERENCES: &str = r#"{"net":{"network_prediction_options":2},"default_se
 /// How long a new browser has to answer and to write into its profile.
 const START: Duration = Duration::from_secs(10);
 
-/// The first of `NAMES` on `PATH`, else the browser Wilco fetched into `data_root`.
+/// The first installed browser of [`candidates`], else the browser Wilco fetched into
+/// `data_root`.
 pub fn find(data_root: &Path) -> Option<PathBuf> {
-    find_in(&std::env::var_os("PATH").unwrap_or_default(), data_root)
+    find_on(Target::HERE, &|k| std::env::var(k).ok(), data_root)
+}
+
+fn find_on(t: Target, env: &dyn Fn(&str) -> Option<String>, data_root: &Path) -> Option<PathBuf> {
+    for p in candidates(t, env) {
+        if !runs(&p) {
+            continue;
+        }
+        if t.os != Os::Linux {
+            return Some(p);
+        }
+        // Arch's /usr/bin/chromium is a script that adds ~/.config/chromium-flags.conf (the
+        // person's keyring, extensions): the real program beside it in lib/ gets only ours.
+        // shortcut: only the <prefix>/lib/<name>/<name> layout, add others when a browser needs it
+        let name = p.file_name()?;
+        let real = p
+            .parent()?
+            .parent()
+            .map(|d| d.join("lib").join(name).join(name));
+        return Some(real.filter(|r| runs(r)).unwrap_or(p));
+    }
+    fetched_browser(t, data_root).filter(|p| runs(p))
 }
 
 fn runs(p: &Path) -> bool {
@@ -45,27 +129,27 @@ fn runs(p: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// [`find`] on Linux with `path` as `PATH`.
+#[cfg(test)]
 pub(crate) fn find_in(path: &OsStr, data_root: &Path) -> Option<PathBuf> {
-    for name in NAMES {
-        for dir in std::env::split_paths(path) {
-            if !runs(&dir.join(name)) {
-                continue;
-            }
-            // Arch's /usr/bin/chromium is a script that adds ~/.config/chromium-flags.conf (the
-            // person's keyring, extensions): the real program beside it in lib/ gets only ours.
-            // shortcut: only the <prefix>/lib/<name>/<name> layout, add others when a browser needs it
-            let real = dir.parent().map(|p| p.join("lib").join(name).join(name));
-            return Some(real.filter(|r| runs(r)).unwrap_or(dir.join(name)));
-        }
-    }
-    Some(data_root.join("browser/chrome-linux64/chrome")).filter(|p| runs(p))
+    // linux64's layout, for the tests on any machine
+    let linux = Target {
+        os: Os::Linux,
+        arch: Arch::X86_64,
+    };
+    let path = path.to_string_lossy().into_owned();
+    find_on(linux, &|k| (k == "PATH").then(|| path.clone()), data_root)
 }
 
 pub fn flags(profile: &Path, proxy: SocketAddr) -> Vec<String> {
     vec![
         format!("--user-data-dir={}", profile.display()),
         "--remote-debugging-pipe".into(),
+        #[cfg(target_os = "linux")]
         "--ozone-platform=wayland".into(),
+        // a Mac's Chrome would ask for the Keychain's "Chrome Safe Storage" the first time
+        #[cfg(target_os = "macos")]
+        "--use-mock-keychain".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-sync".into(),
@@ -111,7 +195,15 @@ pub struct Launched {
 fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0; 2];
     // SAFETY: pipe2 fills two new descriptors, owned here from now on
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+    #[cfg(target_os = "linux")]
+    let made = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    // shortcut: no pipe2 on a Mac, so the ends lack close-on-exec until the copies below
+    // replace them, and a process another thread spawns in that moment inherits them; take a
+    // lock shared with every spawn if a stray end ever keeps a browser's pipe open
+    // SAFETY: pipe fills two new descriptors, owned here from now on
+    #[cfg(not(target_os = "linux"))]
+    let made = unsafe { libc::pipe(fds.as_mut_ptr()) };
+    if made != 0 {
         return Err(std::io::Error::last_os_error());
     }
     let high = |fd: i32| {
@@ -265,6 +357,63 @@ fn names(cmdline: &[u8], path: &[u8]) -> bool {
 
 /// This user's processes whose command line names `profile`: what left the group (crashpad
 /// calls setsid) still belongs to this browser.
+#[cfg(not(target_os = "linux"))]
+fn naming(profile: &Path) -> Vec<i32> {
+    let path = profile.as_os_str().as_encoded_bytes();
+    // SAFETY: getuid cannot fail
+    let me = unsafe { libc::getuid() };
+    processes(None)
+        .into_iter()
+        .filter(|(pid, uid, line)| {
+            *uid == me && *pid != std::process::id() as i32 && names(line, path)
+        })
+        .map(|(pid, _, _)| pid)
+        .collect()
+}
+
+/// No /proc on a Mac: `ps` lists each process's pid, owner and command line (one, or all).
+#[cfg(not(target_os = "linux"))]
+fn processes(pid: Option<i32>) -> Vec<(i32, u32, Vec<u8>)> {
+    let mut ps = Command::new("/bin/ps");
+    ps.args(["-ww", "-o", "pid=,uid=,command="]);
+    match pid {
+        Some(p) => ps.args(["-p", &p.to_string()]),
+        None => ps.arg("-ax"),
+    };
+    let Ok(out) = ps.stderr(Stdio::null()).output() else {
+        return Vec::new();
+    };
+    out.stdout
+        .split(|&b| b == b'\n')
+        .filter_map(|l| {
+            let l = l.trim_ascii_start();
+            let (pid, rest) = l.split_at(l.iter().position(|&b| b == b' ')?);
+            let rest = rest.trim_ascii_start();
+            let (uid, cmd) = rest.split_at(rest.iter().position(|&b| b == b' ')?);
+            fn num<T: std::str::FromStr>(b: &[u8]) -> Option<T> {
+                std::str::from_utf8(b).ok()?.parse().ok()
+            }
+            Some((num(pid)?, num(uid)?, cmd.trim_ascii_start().to_vec()))
+        })
+        .collect()
+}
+
+/// Sends `sig` to `pid` if it still names `profile`.
+#[cfg(not(target_os = "linux"))]
+fn signal_naming(pid: i32, profile: &Path, sig: i32) -> bool {
+    let path = profile.as_os_str().as_encoded_bytes();
+    // shortcut: no pidfd on a Mac, so a pid reused between this look and the signal could be
+    // hit; pids are not reused that fast there, use proc_pidinfo's start time if it matters
+    processes(Some(pid))
+        .first()
+        .is_some_and(|(_, _, line)| names(line, path))
+        // SAFETY: a pid that names this browser's own profile
+        && unsafe { libc::kill(pid, sig) } == 0
+}
+
+/// This user's processes whose command line names `profile`: what left the group (crashpad
+/// calls setsid) still belongs to this browser.
+#[cfg(target_os = "linux")]
 fn naming(profile: &Path) -> Vec<i32> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: getuid cannot fail
@@ -286,6 +435,7 @@ fn naming(profile: &Path) -> Vec<i32> {
 
 /// Sends `sig` to `pid` if it still names `profile`: the pidfd pins the process, so a pid
 /// reused between the scan and the signal is never hit.
+#[cfg(target_os = "linux")]
 fn signal_naming(pid: i32, profile: &Path, sig: i32) -> bool {
     // SAFETY: pidfd_open takes a pid and no flags; a new descriptor, owned from here on
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
@@ -422,6 +572,7 @@ mod tests {
     }
     use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn flags_are_exact() {
         let f = flags(
@@ -561,6 +712,109 @@ mod tests {
         );
         // no folder at all is nothing to do
         sweep(&t.path().join("none"));
+    }
+
+    use crate::platform::{Arch, Os, Target};
+    const LINUX: Target = Target {
+        os: Os::Linux,
+        arch: Arch::X86_64,
+    };
+    const ARM: Target = Target {
+        os: Os::Linux,
+        arch: Arch::Aarch64,
+    };
+    const MAC: Target = Target {
+        os: Os::Macos,
+        arch: Arch::Aarch64,
+    };
+    const WIN: Target = Target {
+        os: Os::Windows,
+        arch: Arch::X86_64,
+    };
+
+    #[test]
+    fn mac_looks_in_applications_for_four_browsers() {
+        let c = candidates(MAC, &|k| (k == "HOME").then(|| "/Users/ana".into()));
+        assert_eq!(
+            c[0],
+            PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        );
+        assert!(c.contains(&PathBuf::from(
+            "/Users/ana/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+        )));
+        for app in ["Chromium", "Microsoft Edge"] {
+            assert!(c.contains(&PathBuf::from(format!(
+                "/Applications/{app}.app/Contents/MacOS/{app}"
+            ))));
+        }
+        assert_eq!(c.len(), 8);
+        // no home: only the shared Applications folder
+        assert_eq!(candidates(MAC, &|_| None).len(), 4);
+    }
+
+    #[test]
+    fn windows_looks_in_program_files_and_the_persons_own_apps() {
+        let env = |k: &str| match k {
+            "ProgramFiles" => Some(r"C:\Program Files".to_string()),
+            "ProgramFiles(x86)" => Some(r"C:\Program Files (x86)".to_string()),
+            "LocalAppData" => Some(r"C:\Users\Ana Maria\AppData\Local".to_string()),
+            _ => None,
+        };
+        let c = candidates(WIN, &env);
+        assert_eq!(
+            c[0],
+            Path::new(r"C:\Program Files").join(r"Google\Chrome\Application\chrome.exe")
+        );
+        assert!(c.contains(
+            &Path::new(r"C:\Program Files (x86)").join(r"Microsoft\Edge\Application\msedge.exe")
+        ));
+        assert!(c.contains(
+            &Path::new(r"C:\Users\Ana Maria\AppData\Local")
+                .join(r"BraveSoftware\Brave-Browser\Application\brave.exe")
+        ));
+        assert_eq!(c.len(), 12);
+    }
+
+    #[test]
+    fn linux_finding_is_unchanged() {
+        let c = candidates(LINUX, &|k| {
+            (k == "PATH").then(|| "/usr/bin:/opt/bin".into())
+        });
+        assert_eq!(
+            c,
+            NAMES
+                .iter()
+                .flat_map(|n| ["/usr/bin", "/opt/bin"].map(|d| Path::new(d).join(n)))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_fetched_browser_is_where_each_zip_puts_it() {
+        let root = Path::new("/data");
+        assert_eq!(
+            fetched_browser(LINUX, root),
+            Some(root.join("browser/chrome-linux64/chrome"))
+        );
+        assert_eq!(
+            fetched_browser(MAC, root),
+            Some(root.join("browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"))
+        );
+        assert_eq!(
+            fetched_browser(WIN, root),
+            Some(root.join("browser/chrome-win64/chrome.exe"))
+        );
+        assert_eq!(fetched_browser(ARM, root), None);
+    }
+
+    #[test]
+    fn no_wayland_flag_off_linux() {
+        let f = flags(Path::new("/p"), "127.0.0.1:1".parse().unwrap());
+        let wayland = f.iter().any(|a| a == "--ozone-platform=wayland");
+        assert_eq!(wayland, cfg!(target_os = "linux"));
+        // a Mac's Chrome would ask for the Keychain's "Chrome Safe Storage" the first time
+        let mock = f.iter().any(|a| a == "--use-mock-keychain");
+        assert_eq!(mock, cfg!(target_os = "macos"));
     }
 
     #[test]

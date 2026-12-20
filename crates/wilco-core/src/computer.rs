@@ -3,6 +3,7 @@
 //! with its own runtime folder, named by an absolute socket path.
 use crate::docs::clean_name;
 use crate::glyphs;
+use crate::marks::{outline, png};
 use crate::pointer::Button;
 use crate::work::{Answer, Approval, Asked, Tool};
 use image::{imageops, Rgba, RgbaImage};
@@ -37,7 +38,6 @@ const BOX: [u8; 4] = [20, 20, 20, 255];
 const LINE: [u8; 4] = [255, 0, 255, 255];
 const INK: [u8; 4] = [255, 255, 255, 255];
 const FINE: [char; 4] = ['a', 'b', 'c', 'd'];
-const RED: [u8; 4] = [230, 30, 30, 255];
 
 const STOPPED: &str = "Stopped";
 const NO_CELL: &str = "Name a cell from A1 to P9, like F4.";
@@ -1130,13 +1130,6 @@ fn draw_grid(img: &mut RgbaImage, cols: u32, rows: u32, name: impl Fn(u32, u32) 
     }
 }
 
-pub(crate) fn png(img: &RgbaImage) -> Vec<u8> {
-    let mut out = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-        .expect("a PNG in memory");
-    out
-}
-
 /// The whole screen as the model sees it: at most 1280 wide, cells A1 to P9.
 fn grid_png(img: RgbaImage) -> Vec<u8> {
     png(&grid_img(img))
@@ -1157,18 +1150,6 @@ fn seen_png(s: &Seen) -> Vec<u8> {
         outline(&mut img, r);
     }
     png(&img)
-}
-
-/// A 2 px red frame at (x, y, width, height).
-pub(crate) fn outline(img: &mut RgbaImage, (x, y, w, h): (u32, u32, u32, u32)) {
-    let (iw, ih) = img.dimensions();
-    for px in x..(x + w).min(iw) {
-        for py in y..(y + h).min(ih) {
-            if px < x + 2 || py < y + 2 || px + 2 >= x + w || py + 2 >= y + h {
-                img.put_pixel(px, py, Rgba(RED));
-            }
-        }
-    }
 }
 
 fn grid_img(img: RgbaImage) -> RgbaImage {
@@ -2774,6 +2755,7 @@ fn act_approval(what: String, seen: Option<&Seen>, target: &str) -> Approval {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::marks::RED;
 
     #[test]
     fn on_your_screen_keys_that_reach_past_the_window_are_refused() {

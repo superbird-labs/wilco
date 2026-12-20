@@ -1,14 +1,14 @@
 //! Chrome for Testing, only for a computer with no Chromium-family browser, and only after the
 //! person says yes: one pinned version from Google's own address, checked against a fingerprint
 //! kept here, unpacked into Wilco's own folder and moved into place whole, never over a browser
-//! already there. Nothing from the archive is run but `chrome-linux64/chrome`, by `launch`.
+//! already there. Nothing from the archive is run but its browser, by `launch`.
 use super::launch;
+use crate::platform::{Arch, Os, Target};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -21,6 +21,10 @@ pub const PIN: &str = "159.0.8154.112";
 /// sha256 of that version's `chrome-linux64.zip`, from a download made by hand (its MD5 matched
 /// the one Google's storage keeps for it).
 pub const PIN_SHA256: &str = "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb";
+/// The same for `chrome-mac-arm64.zip` (2026-12-20).
+const PIN_SHA256_MAC: &str = "5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743";
+/// The same for `chrome-win64.zip` (2026-12-20).
+const PIN_SHA256_WIN: &str = "15213afbf51b58d415731ad42d53fac7e2151b534c4325c2b14c5899e9ca9f31";
 
 const HOME: &str = "https://storage.googleapis.com/chrome-for-testing-public/";
 /// The archive is about 200 MB and unpacks to about 430 MB; anything far past that is not it.
@@ -40,8 +44,21 @@ const SLOW_LOOKUP: &str =
     "Could not reach Chrome for Testing: the name lookup took too long. Check the network and try again.";
 const TOO_BIG: &str = "The download was far bigger than the browser is, so Wilco deleted it.";
 
-pub fn url(version: &str) -> String {
-    format!("{HOME}{version}/linux64/chrome-linux64.zip")
+/// Chrome for Testing for `t`: its platform name, the zip's top folder and the pinned zip's
+/// sha256. None where Google makes none (Linux on ARM).
+pub fn cft(t: Target) -> Option<(&'static str, &'static str, &'static str)> {
+    match (t.os, t.arch) {
+        (Os::Linux, Arch::X86_64) => Some(("linux64", "chrome-linux64", PIN_SHA256)),
+        (Os::Macos, Arch::Aarch64) => Some(("mac-arm64", "chrome-mac-arm64", PIN_SHA256_MAC)),
+        (Os::Windows, Arch::X86_64) => Some(("win64", "chrome-win64", PIN_SHA256_WIN)),
+        _ => None,
+    }
+}
+
+/// The zip of `version` for `t`, at Chrome for Testing's own address.
+pub fn url_on(t: Target, version: &str) -> Option<String> {
+    let (platform, folder, _) = cft(t)?;
+    Some(format!("{HOME}{version}/{platform}/{folder}.zip"))
 }
 
 /// The pinned browser, only when no Chromium-family browser is installed. Called only after the
@@ -51,29 +68,32 @@ pub fn get(
     stop: &AtomicBool,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, String> {
-    get_in(
-        &std::env::var_os("PATH").unwrap_or_default(),
-        data_root,
-        stop,
-        progress,
-    )
+    get_in(launch::find(data_root), data_root, stop, progress)
 }
 
+/// `found`: the browser `launch` finds now.
 fn get_in(
-    path: &OsStr,
+    found: Option<PathBuf>,
     data_root: &Path,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, String> {
     // the one Wilco fetched before is not an installed one: fetch says it is there
-    if launch::find_in(path, data_root).is_some_and(|b| !b.starts_with(data_root)) {
+    if found.is_some_and(|b| !b.starts_with(data_root)) {
         return Err("A browser is installed already, and the crew uses it.".into());
     }
-    fetch(data_root, &url(PIN), PIN_SHA256, stop, progress)
+    let t = Target::HERE;
+    let (from, (_, _, sha256)) = url_on(t, PIN)
+        .zip(cft(t))
+        .ok_or("There is no Chrome for Testing for this computer.")?;
+    fetch(t, data_root, &from, sha256, stop, progress)
 }
 
-/// Chrome for Testing's own address for a linux64 zip, over HTTPS; nothing else.
-fn allowed(from: &str) -> bool {
+/// Chrome for Testing's own address for `t`'s zip, over HTTPS; nothing else.
+fn allowed(t: Target, from: &str) -> bool {
+    let Some((platform, folder, _)) = cft(t) else {
+        return false;
+    };
     let Ok(u) = url::Url::parse(from) else {
         return false;
     };
@@ -84,7 +104,7 @@ fn allowed(from: &str) -> bool {
     }
     u.as_str() == from
         && from.starts_with(HOME)
-        && from.ends_with("/linux64/chrome-linux64.zip")
+        && from.ends_with(&format!("/{platform}/{folder}.zip"))
         && u.username().is_empty()
         && u.password().is_none()
         && u.port().is_none()
@@ -94,19 +114,25 @@ fn allowed(from: &str) -> bool {
 }
 
 /// Downloads `from` into `<data_root>/browser/.part`, checks it against `sha256`, unpacks it
-/// beside it and moves `chrome-linux64` into place whole. Returns the `chrome` path.
+/// beside it and moves `t`'s folder (`chrome-linux64`, ...) into place whole. Returns the
+/// browser's own program in it.
 pub fn fetch(
+    t: Target,
     data_root: &Path,
     from: &str,
     sha256: &str,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, String> {
-    if !allowed(from) {
+    if !allowed(t, from) {
         return Err("Wilco gets the browser only from Chrome for Testing's own address.".into());
     }
+    let (Some((_, folder, _)), Some(exe)) = (cft(t), launch::fetched_browser(t, Path::new("")))
+    else {
+        return Err("There is no Chrome for Testing for this computer.".into());
+    };
     let dir = data_root.join("browser");
-    let home = dir.join("chrome-linux64");
+    let home = dir.join(folder);
     if home.symlink_metadata().is_ok() {
         return Err(THERE.into());
     }
@@ -121,8 +147,7 @@ pub fn fetch(
         .custom_flags(libc::O_NOFOLLOW)
         .open(&part)
         .map_err(|e| format!("Could not write {}: {e}", part.display()))?;
-    // SAFETY: flock on a descriptor this owns
-    if unsafe { libc::flock(out.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    if out.try_lock().is_err() {
         return Err("Wilco is getting the browser already.".into());
     }
     sweep(&dir);
@@ -131,18 +156,21 @@ pub fn fetch(
             .prefix(".unpack-")
             .tempdir_in(&dir)
             .map_err(|e| format!("Could not unpack the browser: {e}"))?;
-        unzip(&mut out, unpack.path(), stop)?;
-        let chrome = unpack.path().join("chrome-linux64/chrome");
+        unzip(&mut out, folder, unpack.path(), stop)?;
+        // `exe` is `browser/<folder>/...`: the same inside the unpack folder
+        let chrome = unpack
+            .path()
+            .join(exe.strip_prefix("browser").unwrap_or(&exe));
         if !chrome.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Err(NO_BROWSER.to_string());
         }
         std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| format!("Could not unpack the browser: {e}"))?;
-        place(&unpack.path().join("chrome-linux64"), &home)
+        place(&unpack.path().join(folder), &home)
     });
     // the part goes whatever happened: a no, a stop, or the browser now in place
     let _ = std::fs::remove_file(&part);
-    done.map(|_| home.join("chrome"))
+    done.map(|_| data_root.join(&exe))
 }
 
 fn download(
@@ -256,8 +284,9 @@ fn sweep(dir: &Path) {
     }
 }
 
-/// Every entry a plain file or folder inside `chrome-linux64/`, or nothing is kept.
-fn unzip(archive: &mut File, into: &Path, stop: &AtomicBool) -> Result<(), String> {
+/// Every entry a plain file or folder inside `folder/`, or a link that stays inside it (a Mac
+/// app's frameworks hold them), or nothing is kept.
+fn unzip(archive: &mut File, folder: &str, into: &Path, stop: &AtomicBool) -> Result<(), String> {
     let broken = |e: zip::result::ZipError| format!("The download is not a whole archive: {e}");
     let mut z = zip::ZipArchive::new(archive).map_err(broken)?;
     if z.len() > MOST_ENTRIES {
@@ -271,15 +300,33 @@ fn unzip(archive: &mut File, into: &Path, stop: &AtomicBool) -> Result<(), Strin
         let mut f = z.by_index(i).map_err(broken)?;
         let rel = Path::new(OsStr::from_bytes(f.name_raw())).to_path_buf();
         let mut parts = rel.components();
-        let inside = parts.next() == Some(Component::Normal(OsStr::new("chrome-linux64")))
+        let inside = parts.next() == Some(Component::Normal(OsStr::new(folder)))
             && rel.components().all(|c| matches!(c, Component::Normal(_)));
-        let kind = f.unix_mode().unwrap_or(0) & libc::S_IFMT;
+        let kind = f.unix_mode().unwrap_or(0) as libc::mode_t & libc::S_IFMT;
+        let link = kind == libc::S_IFLNK;
         let plain = f.is_dir() || (f.is_file() && (kind == 0 || kind == libc::S_IFREG));
-        if !inside || !plain {
+        if !inside || !(plain || link) {
             return Err(OUTSIDE.into());
         }
         let out = into.join(&rel);
+        // nothing is written through a link: where it leads is not where the zip says
+        if through_a_link(into, &rel) {
+            return Err(OUTSIDE.into());
+        }
         let unpacked = |e: std::io::Error| format!("Could not unpack the browser: {e}");
+        if link {
+            let mut to = Vec::new();
+            (&mut f).take(4096).read_to_end(&mut to).map_err(unpacked)?;
+            let to = PathBuf::from(OsStr::from_bytes(&to));
+            if !link_stays_inside(&rel, &to) {
+                return Err(OUTSIDE.into());
+            }
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent).map_err(unpacked)?;
+            }
+            std::os::unix::fs::symlink(&to, &out).map_err(unpacked)?;
+            continue;
+        }
         if f.is_dir() {
             std::fs::create_dir_all(&out).map_err(unpacked)?;
             continue;
@@ -305,27 +352,42 @@ fn unzip(archive: &mut File, into: &Path, stop: &AtomicBool) -> Result<(), Strin
     Ok(())
 }
 
+/// A link at `rel` (inside the zip's top folder) to `to`: relative, and ending up inside that
+/// folder, by its words alone (what it passes through is checked the same way when unpacked).
+fn link_stays_inside(rel: &Path, to: &Path) -> bool {
+    let mut depth = rel.components().count() as i64 - 1; // the folder the link sits in
+    for c in to.components() {
+        match c {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => depth -= 1,
+            _ => return false,
+        }
+        // depth 0 is the zip's top folder itself: leaving it is never allowed
+        if depth < 1 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Some folder on the way to `rel` under `into` is a link.
+fn through_a_link(into: &Path, rel: &Path) -> bool {
+    let mut at = into.to_path_buf();
+    let parents = rel.parent().unwrap_or(Path::new(""));
+    parents.components().any(|c| {
+        at.push(c);
+        at.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+    })
+}
+
 /// Moves `from` to `to` in one step, never over anything already at `to`.
 fn place(from: &Path, to: &Path) -> Result<(), String> {
-    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap_or_default();
-    let (a, b) = (c(from), c(to));
-    // SAFETY: two NUL-ended paths that live across the call
-    let moved = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            a.as_ptr(),
-            libc::AT_FDCWD,
-            b.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    match moved {
-        0 => Ok(()),
-        _ => match std::io::Error::last_os_error() {
-            e if e.kind() == std::io::ErrorKind::AlreadyExists => Err(THERE.into()),
-            e => Err(format!("Could not put the browser in place: {e}")),
-        },
-    }
+    crate::platform::fs::rename_no_replace(from, to).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => THERE.into(),
+        _ => format!("Could not put the browser in place: {e}"),
+    })
 }
 
 #[cfg(test)]
@@ -335,6 +397,23 @@ mod tests {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::Ordering;
+
+    const LINUX: Target = Target {
+        os: Os::Linux,
+        arch: Arch::X86_64,
+    };
+    const MAC: Target = Target {
+        os: Os::Macos,
+        arch: Arch::Aarch64,
+    };
+    const WIN: Target = Target {
+        os: Os::Windows,
+        arch: Arch::X86_64,
+    };
+    const ARM: Target = Target {
+        os: Os::Linux,
+        arch: Arch::Aarch64,
+    };
 
     const FINGERPRINT: &str =
         "The download did not match the fingerprint kept in Wilco, so Wilco deleted it.";
@@ -395,6 +474,7 @@ mod tests {
         let from = serve(body.clone());
         let mut seen = Vec::new();
         let chrome = fetch(
+            LINUX,
             root.path(),
             &from,
             &sha(&body),
@@ -421,6 +501,7 @@ mod tests {
         let from = serve(browser_zip());
         let other = sha(b"another archive");
         let said = fetch(
+            LINUX,
             root.path(),
             &from,
             &other,
@@ -440,6 +521,7 @@ mod tests {
         let body = browser_zip();
         let from = serve(body.clone());
         let said = fetch(
+            LINUX,
             root.path(),
             &from,
             &sha(&body),
@@ -479,11 +561,123 @@ mod tests {
         let body = browser_zip();
         let from = serve(body.clone());
         let stop = AtomicBool::new(false);
-        let said = fetch(root.path(), &from, &sha(&body), &stop, &mut |_, _| {
-            stop.store(true, Ordering::SeqCst)
-        });
+        let said = fetch(
+            LINUX,
+            root.path(),
+            &from,
+            &sha(&body),
+            &stop,
+            &mut |_, _| stop.store(true, Ordering::SeqCst),
+        );
         assert_eq!(said, Err("Stopped.".into()));
         assert_eq!(left(root.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn chrome_for_testing_per_platform() {
+        assert_eq!(
+            url_on(MAC, "159.0.8154.112").unwrap(),
+            "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/chrome-mac-arm64.zip"
+        );
+        assert_eq!(
+            url_on(WIN, "159.0.8154.112").unwrap(),
+            "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/win64/chrome-win64.zip"
+        );
+        assert_eq!(
+            url_on(LINUX, "159.0.8154.112").unwrap(),
+            "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip"
+        );
+        assert_eq!(url_on(ARM, "159.0.8154.112"), None);
+        for t in [LINUX, MAC, WIN] {
+            let sha = cft(t).unwrap().2;
+            assert_eq!(sha.len(), 64);
+            assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        assert_eq!(cft(LINUX).unwrap().2, PIN_SHA256);
+    }
+
+    /// A zip of a Mac app: its frameworks hold links such as Versions/Current -> A.
+    fn app_zip(link_to: &str) -> Vec<u8> {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        let app = "chrome-mac-arm64/Google Chrome for Testing.app/Contents";
+        z.start_file(format!("{app}/MacOS/Google Chrome for Testing"), o)
+            .unwrap();
+        z.write_all(b"#!/bin/false\n").unwrap();
+        z.start_file(format!("{app}/Frameworks/F.framework/Versions/A/F"), o)
+            .unwrap();
+        z.write_all(b"lib").unwrap();
+        z.add_symlink(
+            format!("{app}/Frameworks/F.framework/Versions/Current"),
+            link_to,
+            o,
+        )
+        .unwrap();
+        z.finish().unwrap().into_inner()
+    }
+
+    fn serve_as(body: Vec<u8>, tail: &str) -> String {
+        serve(body).replace("/linux64/chrome-linux64.zip", tail)
+    }
+
+    #[test]
+    fn a_zip_symlink_inside_the_app_is_kept_and_one_pointing_out_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let body = app_zip("A");
+        let from = serve_as(body.clone(), "/mac-arm64/chrome-mac-arm64.zip");
+        let got = fetch(
+            MAC,
+            root.path(),
+            &from,
+            &sha(&body),
+            &AtomicBool::new(false),
+            &mut quiet,
+        )
+        .unwrap();
+        assert_eq!(Some(got), launch::fetched_browser(MAC, root.path()));
+        let current = root.path().join(
+            "browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/Frameworks/F.framework/Versions/Current",
+        );
+        assert_eq!(std::fs::read_link(&current).unwrap(), Path::new("A"));
+        assert_eq!(std::fs::read(current.join("F")).unwrap(), b"lib");
+        // a link that stays inside, and then an entry written through it
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        z.add_symlink("chrome-mac-arm64/up", "..", o).unwrap();
+        z.add_symlink("chrome-mac-arm64/x/l", "../up", o).unwrap();
+        z.start_file("chrome-mac-arm64/up/evil", o).unwrap();
+        z.write_all(b"x").unwrap();
+        let body = z.finish().unwrap().into_inner();
+        let root2 = tempfile::tempdir().unwrap();
+        let from = serve_as(body.clone(), "/mac-arm64/chrome-mac-arm64.zip");
+        let said = fetch(
+            MAC,
+            root2.path(),
+            &from,
+            &sha(&body),
+            &AtomicBool::new(false),
+            &mut quiet,
+        );
+        assert_eq!(said, Err(OUTSIDE.into()), "a link to the folder above");
+        for out in [
+            "../../../../../../../../etc",
+            "/etc",
+            "../../../../../../../../..",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let body = app_zip(out);
+            let from = serve_as(body.clone(), "/mac-arm64/chrome-mac-arm64.zip");
+            let said = fetch(
+                MAC,
+                root.path(),
+                &from,
+                &sha(&body),
+                &AtomicBool::new(false),
+                &mut quiet,
+            );
+            assert_eq!(said, Err(OUTSIDE.into()), "{out}");
+            assert_eq!(left(root.path()), Vec::<String>::new());
+        }
     }
 
     #[test]
@@ -508,6 +702,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let from = serve(body.clone());
             let said = fetch(
+                LINUX,
                 root.path(),
                 &from,
                 &sha(&body),
@@ -526,6 +721,7 @@ mod tests {
         let body = zip_of(&[("chrome-linux64/chrome-wrapper", b"x")]);
         let from = serve(body.clone());
         let said = fetch(
+            LINUX,
             root.path(),
             &from,
             &sha(&body),
@@ -551,14 +747,20 @@ mod tests {
             "https://storage.googleapis.com/other-bucket/1/linux64/chrome-linux64.zip",
             "http://127.0.0.2:80/linux64/chrome-linux64.zip",
         ] {
-            let said = fetch(root.path(), from, PIN_SHA256, &AtomicBool::new(false), &mut quiet);
+            let said = fetch(LINUX, root.path(), from, PIN_SHA256, &AtomicBool::new(false), &mut quiet);
             assert_eq!(
                 said,
                 Err("Wilco gets the browser only from Chrome for Testing's own address.".into()),
                 "{from}"
             );
         }
-        assert!(allowed(&url(PIN)));
+        for t in [LINUX, MAC, WIN] {
+            assert!(allowed(t, &url_on(t, PIN).unwrap()));
+        }
+        // each machine takes only its own zip
+        assert!(!allowed(LINUX, &url_on(MAC, PIN).unwrap()));
+        assert!(!allowed(MAC, &url_on(WIN, PIN).unwrap()));
+        assert!(!allowed(ARM, &url_on(LINUX, PIN).unwrap()));
     }
 
     #[test]
@@ -570,7 +772,7 @@ mod tests {
         std::fs::set_permissions(bin.join("brave"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         let said = get_in(
-            bin.as_os_str(),
+            launch::find_in(bin.as_os_str(), &t.path().join("data")),
             &t.path().join("data"),
             &AtomicBool::new(false),
             &mut quiet,
@@ -596,6 +798,7 @@ mod tests {
         let body = browser_zip();
         let from = serve(body.clone());
         fetch(
+            LINUX,
             root.path(),
             &from,
             &sha(&body),
@@ -667,7 +870,7 @@ mod tests {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
         assert_eq!(
-            url(PIN),
+            url_on(LINUX, PIN).unwrap(),
             format!("https://storage.googleapis.com/chrome-for-testing-public/{PIN}/linux64/chrome-linux64.zip")
         );
     }

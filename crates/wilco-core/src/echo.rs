@@ -141,6 +141,14 @@ impl Running {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl Running {
+    /// The program has not ended.
+    fn running(&self) -> bool {
+        self.waiter.as_ref().is_some_and(|w| !w.is_finished())
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Drop for Running {
     fn drop(&mut self) {
@@ -219,6 +227,7 @@ impl Echo {
     /// The room in a new folder under `base`, run by `cmd` (Wilco's own `voice-room`).
     fn load_in(base: &std::path::Path, cmd: Option<Command>) -> Result<Echo, String> {
         let mut cmd = cmd.ok_or("Wilco cannot find its own program to cancel echo with.")?;
+        tidy(base);
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let dir = base.join(format!("wilco-room-{}-{n}", std::process::id()));
@@ -232,14 +241,31 @@ impl Echo {
             source: room.clone(),
             sink: room,
         };
+        // ready once its sound unit runs, not when its FIFOs are made; a room that ended is
+        // said at once
         let began = Instant::now();
-        while began.elapsed() < Duration::from_secs(3) {
-            if echo.dir.join("mic").exists() {
+        while began.elapsed() < Duration::from_secs(3) && echo._process.running() {
+            if echo.dir.join(crate::room::READY).exists() {
                 return Ok(echo);
             }
             std::thread::sleep(Duration::from_millis(50));
         }
         Err("The echo canceller did not start.".into())
+    }
+}
+
+/// Rooms a Wilco that is gone left behind.
+#[cfg(target_os = "macos")]
+fn tidy(base: &std::path::Path) {
+    for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let gone = name
+            .strip_prefix("wilco-room-")
+            .and_then(|rest| rest.split('-').next()?.parse::<u32>().ok())
+            .is_some_and(|pid| !crate::platform::process::alive(pid));
+        if gone {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }
 
@@ -352,15 +378,40 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_mac_room_is_ready_once_its_fifos_are_there_and_goes_with_the_echo() {
+    fn a_mac_room_is_ready_once_its_unit_runs_and_goes_with_the_echo() {
         let d = tempfile::tempdir().unwrap();
         // a stand-in for `wilco voice-room <dir>`
-        let mut room = std::process::Command::new("sh");
-        room.args([
-            "-c",
-            r#"mkdir "$0" && mkfifo "$0/mic" "$0/speaker" && sleep 30"#,
-        ]);
+        let stand_in = |script: &str| {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        // FIFOs made, then the sound unit failed: never ready, and said at once
+        let began = std::time::Instant::now();
+        let failed = Echo::load_in(
+            d.path(),
+            Some(stand_in(
+                r#"mkdir "$0" && mkfifo "$0/mic" "$0/speaker" && exit 1"#,
+            )),
+        );
+        assert!(failed.is_err());
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+        // a room left by a Wilco that is gone goes; this Wilco's own stays
+        let dead = d.path().join("wilco-room-999999999-0");
+        let ours = d
+            .path()
+            .join(format!("wilco-room-{}-77", std::process::id()));
+        std::fs::create_dir_all(&dead).unwrap();
+        std::fs::create_dir_all(&ours).unwrap();
+        let room = stand_in(
+            r#"mkdir "$0" && mkfifo "$0/mic" "$0/speaker" && touch "$0/ready" && sleep 30"#,
+        );
         let e = Echo::load_in(d.path(), Some(room)).unwrap();
+        assert!(!dead.exists() && ours.exists());
         assert!(e.source.starts_with(crate::room::ROOM), "{}", e.source);
         assert_eq!(e.source, e.sink);
         let dir = e.dir.clone();

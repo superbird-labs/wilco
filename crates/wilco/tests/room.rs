@@ -23,6 +23,43 @@ fn wav(rate: u32, samples: &[i16]) -> Vec<u8> {
 }
 
 #[test]
+fn a_room_no_one_runs_is_said_plainly_and_never_waited_on_for_ever() {
+    let d = tempfile::tempdir().unwrap();
+    // its FIFOs are there, but the room's process is gone
+    let room = Room::make(&d.path().join("room")).unwrap();
+    let began = Instant::now();
+    let mut play = Command::new(env!("CARGO_BIN_EXE_wilco"))
+        .args([
+            "play",
+            "--target",
+            &format!("room:{}", room.dir.display()),
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = play
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&wav(16000, &[500; 1600]));
+    let until = Instant::now() + Duration::from_secs(5);
+    while play.try_wait().unwrap().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let done = play.try_wait().unwrap();
+    if done.is_none() {
+        let _ = play.kill();
+    }
+    let out = play.wait_with_output().unwrap();
+    assert!(done.is_some_and(|s| !s.success()), "it ended, failing");
+    assert!(began.elapsed() < Duration::from_secs(5));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("The voice room is gone"), "{err}");
+}
+
+#[test]
 fn the_voice_goes_into_the_room_and_the_mic_comes_out_of_it() {
     let d = tempfile::tempdir().unwrap();
     let room = Room::make(&d.path().join("room")).unwrap();
@@ -71,12 +108,17 @@ fn the_voice_goes_into_the_room_and_the_mic_comes_out_of_it() {
         );
         unsafe { libc::kill(rec.id() as i32, libc::SIGINT) };
         assert!(rec.wait().unwrap().success());
+        // what the player left in the FIFO reaches the speaker side before the room ends
+        let until = Instant::now() + Duration::from_secs(3);
+        while *played.lock().unwrap() < 12000 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         stop.store(true, SeqCst);
         pump.join().unwrap().unwrap();
     });
-    // nearly all of it reached the room's speaker side (24 kHz: 12000 samples)
+    // all of it reached the room's speaker side (24 kHz: 12000 samples)
     assert!(
-        *played.lock().unwrap() > 11000,
+        *played.lock().unwrap() >= 12000,
         "{}",
         played.lock().unwrap()
     );

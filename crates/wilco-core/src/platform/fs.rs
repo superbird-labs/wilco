@@ -151,6 +151,55 @@ pub fn create_private(p: &Path) -> io::Result<std::fs::File> {
     o.open(p)
 }
 
+/// Moves `from` to `to` in one step, never over anything already at `to` (AlreadyExists).
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+        let (a, b) = (c(from)?, c(to)?);
+        // SAFETY: two NUL-ended paths that live across the call
+        #[cfg(target_os = "linux")]
+        let moved = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                a.as_ptr(),
+                libc::AT_FDCWD,
+                b.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        // SAFETY: as above
+        #[cfg(target_os = "macos")]
+        let moved = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) };
+        match moved {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+        let w = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+        let (a, b) = (w(from), w(to));
+        // no MOVEFILE_REPLACE_EXISTING: a file there makes it fail
+        // SAFETY: two NUL-ended wide paths that live across the call
+        unsafe {
+            MoveFileExW(
+                windows::core::PCWSTR(a.as_ptr()),
+                windows::core::PCWSTR(b.as_ptr()),
+                MOVE_FILE_FLAGS(0),
+            )
+        }
+        .map_err(|e| match e.code().0 as u32 & 0xFFFF {
+            // ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS
+            183 | 80 => io::Error::from(io::ErrorKind::AlreadyExists),
+            _ => io::Error::other(e),
+        })
+    }
+}
+
 /// Opens `p` (a file, a folder or a link) in the person's own app for it, without waiting;
 /// the opener is reaped when it closes.
 pub fn open_path(p: &Path) -> io::Result<()> {
@@ -184,6 +233,24 @@ pub fn open_path(p: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_no_replace_never_overwrites() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        std::fs::write(&a, "new").unwrap();
+        std::fs::write(&b, "kept").unwrap();
+        let e = rename_no_replace(&a, &b).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "kept");
+        // a folder moves whole when nothing is there
+        let (d, e) = (t.path().join("d"), t.path().join("e"));
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("f"), "x").unwrap();
+        rename_no_replace(&d, &e).unwrap();
+        assert!(!d.exists() && e.join("f").exists());
+    }
 
     #[cfg(unix)]
     #[test]

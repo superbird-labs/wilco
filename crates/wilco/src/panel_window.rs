@@ -139,7 +139,10 @@ pub fn set_open(open: bool) {
     let Some(w) = window() else { return };
     if !open {
         // every way the panel goes says no to a waiting step
-        crate::working::say_no(&w.state::<crate::app::Shared>().working);
+        let shared = w.state::<crate::app::Shared>();
+        crate::working::say_no(&shared.working);
+        #[cfg(unix)]
+        crate::browse::say_no(&shared);
     }
     wilco_core::status::board().poke();
     if open {

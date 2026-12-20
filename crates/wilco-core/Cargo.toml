@@ -27,26 +27,31 @@ quick-xml = "0.42"
 url = "2"
 unicode-normalization = "0.1"
 zeroize = "1"
+# saved logins: sealed with a key kept in the OS keyring
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# the echo canceller's config file
-tempfile = "3"
 # the private desk: its virtual pointer and keyboard, and what its apps show (AT-SPI)
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 atspi = { version = "0.30", features = ["zbus"] }
-# saved logins: sealed with a key kept in the desktop keyring (Secret Service over D-Bus)
-chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# saved logins: the key kept in the desktop keyring (Secret Service over D-Bus)
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 # a deadline on the keyring's unlock dialog (both already under zbus)
 async-io = "2"
 futures-lite = "2"
-# the desk's pictures
-image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# the private folders Browse writes into
+tempfile = "3"
+# the desk's and Browse's pictures
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# saved logins: their key in the login Keychain
+keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(windows)'.dependencies]
 # job objects tie Wilco's helpers to it; the local clock and free disk space

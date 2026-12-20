@@ -138,10 +138,39 @@ fn read_wav(to: u32, each: &mut Each) -> Result<(), String> {
 #[cfg(unix)]
 fn play_into_room(dir: &std::path::Path) -> Result<(), String> {
     use std::io::Write;
-    let mut speaker = std::fs::OpenOptions::new()
-        .write(true)
-        .open(dir.join("speaker"))
-        .map_err(|e| format!("The voice room is gone: {e}"))?;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    const GONE: &str = "The voice room is gone. Talk again to start a new one.";
+    // without waiting: a room whose process ended has no reader, which a plain open would wait
+    // on for ever (ENXIO); a moment's grace for one still starting
+    let open = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(dir.join("speaker"))
+    };
+    let until = std::time::Instant::now() + Duration::from_millis(500);
+    let mut speaker = loop {
+        match open() {
+            Ok(f) => break f,
+            Err(e)
+                if e.raw_os_error() == Some(libc::ENXIO) && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(25))
+            }
+            Err(_) => return Err(GONE.into()),
+        }
+    };
+    // writes wait for the room again from here: it reads at the pace it plays
+    // SAFETY: flags of a descriptor this owns
+    unsafe {
+        let fd = speaker.as_raw_fd();
+        libc::fcntl(
+            fd,
+            libc::F_SETFL,
+            libc::fcntl(fd, libc::F_GETFL) & !libc::O_NONBLOCK,
+        );
+    }
     let began = std::time::Instant::now();
     let mut sent = 0u64;
     let ahead = |sent: u64| {
@@ -149,7 +178,7 @@ fn play_into_room(dir: &std::path::Path) -> Result<(), String> {
     };
     read_wav(RATE, &mut |s| {
         let b: Vec<u8> = s.iter().flat_map(|v| v.to_le_bytes()).collect();
-        speaker.write_all(&b).map_err(|e| e.to_string())?;
+        speaker.write_all(&b).map_err(|_| GONE.to_string())?;
         sent += s.len() as u64;
         std::thread::sleep(ahead(sent).saturating_sub(LEAD));
         Ok(())
