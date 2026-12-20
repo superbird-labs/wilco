@@ -1260,7 +1260,7 @@ pub async fn desk_seen(app: AppHandle) -> Option<String> {
             None => state.desk.lock().unwrap().as_ref()?.desk.clone(),
         };
         use base64::Engine as _;
-        computer::seen(&desk).map(|png| {
+        computer::seen(desk.as_ref()).map(|png| {
             format!(
                 "data:image/png;base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(png)

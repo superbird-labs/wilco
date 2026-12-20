@@ -61,6 +61,7 @@ impl Shell {
     ) -> Result<Shell, String> {
         sandbox::prepare(s)?;
         let argv = sandbox::line(s, unit, &s.root, &[]);
+        let env = sandbox::command_env(s, unit);
         let (root, named) = (s.root.clone(), unit.to_string());
         let mut r = [0u8; 8];
         getrandom::fill(&mut r).map_err(|e| e.to_string())?;
@@ -80,14 +81,22 @@ impl Shell {
                     .stdin(Stdio::piped())
                     .stderr(write.try_clone().map_err(|e| e.to_string())?)
                     .stdout(write);
+                if let Some(env) = env {
+                    cmd.env_clear().envs(env);
+                }
                 sandbox::harden(&mut cmd);
                 // cmd drops here with its copies of the pipe's write end
-                let mut child = cmd
-                    .spawn_held()
-                    .map_err(|e| format!("Could not start the sandbox: {e}."))?;
+                let mut child = match cmd.spawn_held() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        sandbox::ended(&named);
+                        return Err(format!("Could not start the sandbox: {e}."));
+                    }
+                };
                 if let Err(e) = sandbox::started(&named, &child) {
                     let _ = child.kill();
                     let _ = child.wait();
+                    sandbox::ended(&named);
                     return Err(e);
                 }
                 Ok::<_, String>((child, read))

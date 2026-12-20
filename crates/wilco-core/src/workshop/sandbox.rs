@@ -186,12 +186,20 @@ pub fn prepare(s: &Sandbox) -> Result<(), String> {
     fs::create_dir_all(s.root.join(".wilco/home")).map_err(fail)?;
     crate::workshop::git::exclude_wilco(&s.root).map_err(fail)?;
     #[cfg(target_os = "macos")]
+    // a profile names its folders in strings
+    if s.root.to_str().is_none() || s.data.to_str().is_none() {
+        return Err(NOT_UTF8.into());
+    }
+    #[cfg(not(target_os = "linux"))]
     {
-        // a profile names its folders in strings
-        if s.root.to_str().is_none() || s.data.to_str().is_none() {
-            return Err(NOT_UTF8.into());
-        }
         fs::create_dir_all(s.data.join("home")).map_err(fail)?;
+        #[cfg(windows)]
+        for d in ["Roaming", "Local"] {
+            fs::create_dir_all(s.data.join("home").join("AppData").join(d)).map_err(fail)?;
+        }
+        let temps = TEMPS.lock().unwrap();
+        let live: Vec<String> = temps.iter().map(|(u, _)| u.clone()).collect();
+        sweep_tmp(&s.data.join("tmp"), &live);
     }
     #[cfg(target_os = "linux")]
     if s.net {
@@ -208,7 +216,6 @@ pub fn prepare(s: &Sandbox) -> Result<(), String> {
 }
 
 /// Numbers in a version folder's name, for picking the newest.
-#[cfg(unix)]
 fn version(name: &str) -> Vec<u64> {
     name.split(|c: char| !c.is_ascii_digit())
         .filter_map(|n| n.parse().ok())
@@ -216,7 +223,6 @@ fn version(name: &str) -> Vec<u64> {
 }
 
 /// Toolchain folders in the real home, bound read-only, and their bins.
-#[cfg(unix)]
 fn toolchains(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut binds, mut bins) = (vec![], vec![]);
     let rustup = home.join(".rustup");
@@ -307,8 +313,9 @@ const JOB_MEMORY: u64 = 6 << 30;
 #[cfg(windows)]
 const JOB_PROCESSES: u32 = 512;
 
-/// macOS: each command's own temp folder (/tmp is the person's), by its unit name.
-#[cfg(target_os = "macos")]
+/// macOS and Windows: each command's own temp folder (the system's is the person's), by its
+/// unit name.
+#[cfg(not(target_os = "linux"))]
 static TEMPS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
 
 /// `unit` has ended and its process was reaped. On macOS what is left of its group goes, the
@@ -321,6 +328,9 @@ pub(crate) fn ended(unit: &str) {
     {
         scope(&["kill"], unit);
         GROUPS.lock().unwrap().retain(|(u, _)| u != unit);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
         let mut temps = TEMPS.lock().unwrap();
         if let Some(i) = temps.iter().position(|(u, _)| u == unit) {
             let _ = fs::remove_dir_all(&temps.remove(i).1);
@@ -328,6 +338,118 @@ pub(crate) fn ended(unit: &str) {
     }
     #[cfg(target_os = "linux")]
     let _ = unit;
+}
+
+/// `unit`'s own temp folder, empty: another command's beside it is left alone. `ended`
+/// removes it.
+#[cfg(not(target_os = "linux"))]
+fn fresh_tmp(s: &Sandbox, unit: &str) -> PathBuf {
+    // made and noted under the lock, so `prepare`'s sweep never takes it for a dead one
+    let mut temps = TEMPS.lock().unwrap();
+    let tmp = s.data.join("tmp").join(unit);
+    let _ = fs::remove_dir_all(&tmp);
+    let _ = fs::create_dir_all(&tmp);
+    temps.push((unit.to_string(), tmp.clone()));
+    tmp
+}
+
+/// The whole environment a command gets, where its line can't set it (Windows); None where
+/// the line does.
+pub(crate) fn command_env(s: &Sandbox, unit: &str) -> Option<Vec<(&'static str, String)>> {
+    #[cfg(windows)]
+    {
+        // never Wilco's environment, even with no Git Bash (`missing` says so first)
+        let bash = git_bash(&|k| std::env::var(k).ok()).unwrap_or_default();
+        let tmp = fresh_tmp(s, unit);
+        Some(windows_env(s, &tmp, &bash, &|k| std::env::var(k).ok()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (s, unit);
+        None
+    }
+}
+
+/// Windows: only what Windows and Git Bash need, never Wilco's own environment (the person's
+/// can hold tokens, and a command's output is shown): [`env`]'s, with a PATH of Git's and
+/// Windows' own folders and the toolchains, and every home and temp folder in the project's
+/// data. The toolchains' own homes pass through, or come from the real home, so they still
+/// work with USERPROFILE moved. Built on every OS so Linux runs its test.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_env(
+    s: &Sandbox,
+    tmp: &Path,
+    bash: &Path,
+    wilco: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, String)> {
+    let git = bash
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(Path::new(""));
+    let tool_home = |var: &str, dir: &str| {
+        wilco(var)
+            .map(PathBuf::from)
+            .or_else(|| Some(s.real_home.join(dir)).filter(|d| d.is_dir()))
+    };
+    let (cargo, rustup) = (
+        tool_home("CARGO_HOME", ".cargo"),
+        tool_home("RUSTUP_HOME", ".rustup"),
+    );
+    let (_, mut bins) = toolchains(&s.real_home);
+    if let Some(c) = cargo.as_ref().map(|c| c.join("bin")).filter(|b| b.is_dir()) {
+        if !bins.contains(&c) {
+            bins.insert(0, c);
+        }
+    }
+    let mut path = vec![
+        git.join("usr").join("bin"),
+        git.join("mingw64").join("bin"),
+        git.join("cmd"),
+    ];
+    path.extend(bins.iter().cloned());
+    let mut v: Vec<(&'static str, String)> = env(s, &bins)
+        .into_iter()
+        .filter(|(k, _)| !matches!(*k, "PATH" | "HOME" | "RUSTUP_HOME"))
+        .collect();
+    for k in ["SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT"] {
+        if let Some(x) = wilco(k) {
+            if k == "SystemRoot" {
+                path.push(Path::new(&x).join("System32"));
+            }
+            v.push((k, x));
+        }
+    }
+    let home = s.data.join("home");
+    let shown = |p: &Path| p.display().to_string();
+    let path: Vec<String> = path.iter().map(|p| shown(p)).collect();
+    v.extend([
+        ("PATH", path.join(";")),
+        ("HOME", shown(&home)),
+        ("USERPROFILE", shown(&home)),
+        ("APPDATA", shown(&home.join("AppData").join("Roaming"))),
+        ("LOCALAPPDATA", shown(&home.join("AppData").join("Local"))),
+        ("TEMP", shown(tmp)),
+        ("TMP", shown(tmp)),
+        // a program that asks for administrator runs without it instead of prompting
+        ("__COMPAT_LAYER", "RunAsInvoker".into()),
+    ]);
+    if let Some(c) = cargo {
+        v.push(("CARGO_HOME", shown(&c)));
+    }
+    if let Some(r) = rustup {
+        v.push(("RUSTUP_HOME", shown(&r)));
+    }
+    v
+}
+
+/// Removes the temp folders in `tmp` that are not `live`: a Wilco that died left them.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn sweep_tmp(tmp: &Path, live: &[String]) {
+    for e in fs::read_dir(tmp).into_iter().flatten().flatten() {
+        if !live.iter().any(|u| e.file_name() == u.as_str()) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// Notes that `unit` runs as `child`: on macOS the process group it leads (`harden` made it
@@ -431,7 +553,6 @@ pub fn bwrap_args(s: &Sandbox, cwd: &Path) -> Vec<String> {
 }
 
 /// The environment a command gets, and nothing else of Wilco's.
-#[cfg(unix)]
 fn env(s: &Sandbox, bins: &[PathBuf]) -> Vec<(&'static str, String)> {
     let mut path: Vec<String> = bins.iter().map(|b| b.display().to_string()).collect();
     #[cfg(target_os = "macos")]
@@ -568,11 +689,7 @@ pub(crate) fn line(s: &Sandbox, unit: &str, _cwd: &Path, bash_args: &[&str]) -> 
         net: s.net,
     };
     let (read, bins) = toolchains(&s.real_home);
-    // its own temp folder, empty: another command's beside it is left alone
-    let tmp = s.data.join("tmp").join(unit);
-    let _ = fs::remove_dir_all(&tmp);
-    let _ = fs::create_dir_all(&tmp);
-    TEMPS.lock().unwrap().push((unit.to_string(), tmp.clone()));
+    let tmp = fresh_tmp(s, unit);
     let profile = crate::workshop::seatbelt::profile(s, &tmp, &read);
     let mut v: Vec<String> = vec![
         "/usr/bin/sandbox-exec".into(),
@@ -797,22 +914,13 @@ pub fn harden(cmd: &mut Command) {
     }
 }
 
-/// Windows: the person's own environment, with no pager or editor that waits for keys, and a
-/// program that asks for administrator runs without it instead of prompting. No console window.
-/// Its job (see `started`) holds what it may use.
+/// Windows: no console window. Its environment is [`command_env`]'s, its job (see `started`)
+/// holds what it may use.
 #[cfg(windows)]
 pub fn harden(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.env("__COMPAT_LAYER", "RunAsInvoker")
-        .env("TERM", "xterm-256color")
-        .env("CARGO_TERM_COLOR", "always")
-        .env("FORCE_COLOR", "1")
-        .env("CLICOLOR_FORCE", "1")
-        .env("PAGER", "cat")
-        .env("GIT_PAGER", "cat")
-        .env("EDITOR", "false")
-        .creation_flags(CREATE_NO_WINDOW);
+    cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 /// Ties the child to the spawning thread and keeps this process's fds and keys from it.
@@ -868,13 +976,21 @@ pub fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(env) = command_env(s, unit) {
+        cmd.env_clear().envs(env);
+    }
     harden(&mut cmd);
-    let mut child = cmd
-        .spawn_held()
-        .map_err(|e| format!("Could not start the sandbox: {e}."))?;
+    let mut child = match cmd.spawn_held() {
+        Ok(c) => c,
+        Err(e) => {
+            ended(unit);
+            return Err(format!("Could not start the sandbox ({}): {e}.", argv[0]));
+        }
+    };
     if let Err(e) = started(unit, &child) {
         let _ = child.kill();
         let _ = child.wait();
+        ended(unit);
         return Err(e);
     }
     // bounded: a flood waits in the pipe, not in memory
@@ -1056,6 +1172,109 @@ pub fn missing() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_windows_command_gets_only_what_windows_and_git_bash_need() {
+        let t = tempfile::tempdir().unwrap();
+        let sb = Sandbox {
+            root: t.path().join("p"),
+            real_home: t.path().join("home"),
+            data: t.path().join("data"),
+            net: false,
+        };
+        let wilco = |k: &str| match k {
+            "SystemRoot" | "windir" => Some("C:/Windows".to_string()),
+            "SystemDrive" => Some("C:".to_string()),
+            "ComSpec" => Some("C:/Windows/System32/cmd.exe".to_string()),
+            "PATHEXT" => Some(".COM;.EXE;.BAT;.CMD".to_string()),
+            "WILCO_TEST_MARKER" | "GITHUB_TOKEN" | "USERPROFILE" | "PATH" => Some("x".into()),
+            _ => None,
+        };
+        let tmp = sb.data.join("tmp/u");
+        let env = windows_env(&sb, &tmp, Path::new("/g/bin/bash.exe"), &wilco);
+        let mut keys: Vec<&str> = env.iter().map(|(k, _)| *k).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "APPDATA",
+                "CARGO_TERM_COLOR",
+                "CLICOLOR_FORCE",
+                "ComSpec",
+                "EDITOR",
+                "FORCE_COLOR",
+                "GIT_PAGER",
+                "HOME",
+                "LANG",
+                "LOCALAPPDATA",
+                "PAGER",
+                "PATH",
+                "PATHEXT",
+                "SystemDrive",
+                "SystemRoot",
+                "TEMP",
+                "TERM",
+                "TMP",
+                "USERPROFILE",
+                "__COMPAT_LAYER",
+                "windir"
+            ]
+        );
+        let get = |k: &str| env.iter().find(|(n, _)| *n == k).unwrap().1.clone();
+        let home = sb.data.join("home");
+        assert_eq!(get("HOME"), home.display().to_string());
+        assert_eq!(get("USERPROFILE"), home.display().to_string());
+        assert!(Path::new(&get("APPDATA")).starts_with(&home));
+        assert!(Path::new(&get("LOCALAPPDATA")).starts_with(&home));
+        assert_eq!(get("TEMP"), tmp.display().to_string());
+        assert_eq!(get("TMP"), tmp.display().to_string());
+        assert_eq!(get("__COMPAT_LAYER"), "RunAsInvoker");
+        assert_eq!(get("ComSpec"), "C:/Windows/System32/cmd.exe");
+        let path: Vec<String> = get("PATH").split(';').map(String::from).collect();
+        let g = Path::new("/g");
+        assert_eq!(
+            path,
+            [
+                g.join("usr").join("bin"),
+                g.join("mingw64").join("bin"),
+                g.join("cmd"),
+                Path::new("C:/Windows").join("System32"),
+            ]
+            .map(|p| p.display().to_string())
+        );
+        // toolchains keep working: their homes pass through, and their bins are on the PATH
+        let cargo = t.path().join("cargo");
+        fs::create_dir_all(cargo.join("bin")).unwrap();
+        let tools = |k: &str| match k {
+            "CARGO_HOME" => Some(cargo.display().to_string()),
+            "RUSTUP_HOME" => Some("D:/rustup".to_string()),
+            k => wilco(k),
+        };
+        let env = windows_env(&sb, &tmp, Path::new("/g/bin/bash.exe"), &tools);
+        let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|v| v.1.clone());
+        assert_eq!(get("CARGO_HOME"), Some(cargo.display().to_string()));
+        assert_eq!(get("RUSTUP_HOME").as_deref(), Some("D:/rustup"));
+        assert!(get("PATH")
+            .unwrap()
+            .split(';')
+            .any(|p| Path::new(p) == cargo.join("bin")));
+    }
+
+    #[test]
+    fn temp_folders_a_dead_wilco_left_are_swept_and_live_ones_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let tmp = t.path().join("tmp");
+        for u in ["wilco-shop-p-0", "wilco-shop-p-1", "wilco-shop-p-2"] {
+            fs::create_dir_all(tmp.join(u).join("x")).unwrap();
+        }
+        sweep_tmp(&tmp, &["wilco-shop-p-1".to_string()]);
+        let left: Vec<_> = fs::read_dir(&tmp)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["wilco-shop-p-1"]);
+        sweep_tmp(&t.path().join("none"), &[]);
+    }
 
     #[test]
     fn git_bash_is_found_where_git_for_windows_puts_it() {
@@ -1518,6 +1737,59 @@ mod tests {
             assert_ne!(exit, Some(0), "internet off: {r}: {said}");
         }
         drop((v4, v6, outside, inside));
+    }
+
+    /// This computer's first address that is up and not loopback, as the network sees it.
+    #[cfg(target_os = "macos")]
+    fn outside_address() -> Option<std::net::Ipv4Addr> {
+        let mut found = None;
+        // SAFETY: the list getifaddrs gives is read, then freed once
+        unsafe {
+            let mut ifs: *mut libc::ifaddrs = std::ptr::null_mut();
+            if libc::getifaddrs(&mut ifs) != 0 {
+                return None;
+            }
+            let mut p = ifs;
+            while !p.is_null() && found.is_none() {
+                let a = (*p).ifa_addr;
+                let up = (*p).ifa_flags & libc::IFF_UP as u32 != 0;
+                if up && !a.is_null() && i32::from((*a).sa_family) == libc::AF_INET {
+                    let sin = a as *const libc::sockaddr_in;
+                    let ip = std::net::Ipv4Addr::from(u32::from_be((*sin).sin_addr.s_addr));
+                    found = (!ip.is_loopback()).then_some(ip);
+                }
+                p = (*p).ifa_next;
+            }
+            libc::freeifaddrs(ifs);
+        }
+        found
+    }
+
+    /// Real sandbox-exec, on a Mac (CI), and no network needed: with the internet on, a
+    /// connection out gets its replies, though nothing may come in unasked.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn with_the_internet_on_a_connection_out_gets_its_replies() {
+        use std::io::{BufRead, BufReader};
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("kite");
+        fs::create_dir_all(&root).unwrap();
+        let sb = sandbox_at(t.path(), root);
+        prepare(&sb).unwrap();
+        let ip = outside_address().expect("the runner has an address that is not loopback");
+        let server = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let answer = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&c).read_line(&mut line).unwrap();
+            c.write_all(format!("got {line}").as_bytes()).unwrap();
+            line
+        });
+        let (exit, said) = ran_in(&sb, &format!("printf 'hello\\n' | nc -w 3 {ip} {port}"));
+        assert_eq!(exit, Some(0), "{said}");
+        assert_eq!(answer.join().unwrap(), "hello\n");
+        assert!(said.contains("got hello"), "the reply came back: {said}");
     }
 
     #[cfg(unix)]

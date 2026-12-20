@@ -96,8 +96,10 @@ pub(crate) const LIMIT: usize = 10_000;
 
 const ADMIN: &str = "Wilco never runs commands as administrator.";
 
-/// Asks Windows for administrator: runas or gsudo by any spelling, or PowerShell's
-/// `-Verb RunAs`, even inside a quoted script. Checked on the whole text, so no quoting hides it.
+/// Asks Windows for administrator or another account: runas, gsudo or psexec by any
+/// spelling, `schtasks /ru`, or PowerShell's Start-Process with `-Verb RunAs` (or an
+/// abbreviation PowerShell takes, like `-v runas`) or `-Credential`, even inside a quoted
+/// script. Checked on the whole text, so no quoting hides it.
 fn elevates(cmd: &str) -> bool {
     let lower = cmd.to_lowercase();
     let words: Vec<&str> = lower
@@ -106,11 +108,25 @@ fn elevates(cmd: &str) -> bool {
         .collect();
     let named = |w: &str| {
         let w = w.rsplit(['/', '\\']).next().unwrap_or(w);
-        matches!(w.trim_end_matches(".exe"), "runas" | "gsudo")
+        matches!(
+            w.trim_end_matches(".exe"),
+            "runas" | "gsudo" | "psexec" | "psexec64"
+        )
     };
+    let has = |w: &str| words.contains(&w);
+    // a parameter PowerShell takes from its first letters: -v, -ve, -ver, -verb
+    let param = |w: &str, full: &str, least: usize| w.len() >= least && full.starts_with(w);
+    let verb = |w: &str| param(w, "-verb", 2);
+    let starts = has("start-process") || has("saps") || has("start");
     words.iter().any(|w| named(w))
         || words.windows(2).any(|w| w[0] == "-verb" && w[1] == "runas")
-        || words.contains(&"-verb:runas")
+        || (starts && words.windows(2).any(|w| verb(w[0]) && w[1] == "runas"))
+        || words.iter().any(|w| {
+            w.split_once(':')
+                .is_some_and(|(p, v)| verb(p) && v == "runas" && (starts || p == "-verb"))
+        })
+        || (starts && words.iter().any(|w| param(w, "-credential", 3)))
+        || (has("schtasks") && has("/ru"))
 }
 
 const AS_USER: &[&str] = &["sudo", "su", "doas", "pkexec", "run0", "runuser"];
@@ -2490,6 +2506,16 @@ mod tests {
             "start-process pwsh -verb runas",
             "pwsh -c 'Start-Process cmd -Verb RunAs'",
             "powershell -Command \"Start-Process notepad -Verb runAs\"",
+            "Start-Process cmd -Ve RunAs",
+            "start-process cmd -v runas",
+            "pwsh -c 'start cmd -ver runas'",
+            "saps cmd -Verb:RunAs",
+            "psexec -s cmd",
+            "C:/Tools/PsExec64.exe -i cmd",
+            "schtasks /create /ru SYSTEM /tn x /tr cmd",
+            "SCHTASKS /Create /RU admin /TN x /TR cmd",
+            "Start-Process cmd -Credential $c",
+            "saps cmd -cred $c",
         ] {
             let v = judge_command(c, "", &p);
             assert!(v.refused.is_some(), "{c}");
@@ -2504,6 +2530,11 @@ mod tests {
         // a word that only looks like it is fine
         assert!(judge_command("echo runaway", "", &p).refused.is_none());
         assert!(judge_command("grep -r verb src", "", &p).refused.is_none());
+        assert!(judge_command("grep -v running notes.txt", "", &p)
+            .refused
+            .is_none());
+        assert!(judge_command("schtasks /query", "", &p).refused.is_none());
+        assert!(judge_command("ls -v start", "", &p).refused.is_none());
     }
 
     #[test]

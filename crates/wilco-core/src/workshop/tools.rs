@@ -686,6 +686,9 @@ impl FileTool {
             );
             // the internet is for this one command
             sb.net = false;
+            if let Err(e) = &ran {
+                let _ = writeln!(log, "! {e}");
+            }
             ran.inspect_err(|e| {
                 emit(Event::CmdEnd {
                     who: "model".into(),
@@ -2797,6 +2800,12 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(err, "Could not start the sandbox: test.");
+        // the job's command log says why too: a run that never started is never silent
+        let log = std::fs::read_to_string(r.t.path().join("log")).unwrap();
+        assert!(
+            log.contains("$ echo cannot-start\n! Could not start the sandbox: test.\n"),
+            "{log}"
+        );
         let ev = r.events();
         assert!(matches!(ev[0], Event::CmdStart { .. }), "{ev:?}");
         assert_eq!(

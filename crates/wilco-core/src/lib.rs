@@ -7,11 +7,11 @@ pub mod calls;
 pub mod card;
 pub mod catalog;
 pub mod classify;
-#[cfg(target_os = "linux")]
 pub mod computer;
 pub mod config;
 pub mod docs;
 pub mod draw;
+pub mod driver;
 pub mod ears;
 pub mod echo;
 pub mod edits;

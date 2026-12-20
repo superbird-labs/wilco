@@ -3377,7 +3377,20 @@ mod tests {
             Some("Wrote src/a.rs and ran true.")
         );
         let w = sheet.workshop.unwrap();
-        assert_eq!((w.commands, w.ended, w.files.len()), (1, None, 1));
+        // a command that could not run says why here
+        let why: Vec<String> = got
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p["e"]["type"] == "cmd_end")
+            .map(|p| p["e"]["why"].to_string())
+            .collect();
+        assert_eq!(
+            (w.commands, w.ended, w.files.len()),
+            (1, None, 1),
+            "{why:?} {}",
+            String::from_utf8_lossy(&log)
+        );
         let g = s.shop.lock().unwrap();
         // Sessions opens the workshop on this project by its id
         assert_eq!(w.project_id, g.as_ref().unwrap().project.id);

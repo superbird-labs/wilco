@@ -48,7 +48,7 @@ jobs:
         with:
           key: ${{ matrix.os }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
 
   ui:
     runs-on: ubuntu-24.04

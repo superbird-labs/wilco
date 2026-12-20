@@ -53,6 +53,21 @@ fn a_command_runs_in_git_bash_in_the_project() {
 }
 
 #[test]
+fn nothing_of_wilcos_environment_reaches_a_command() {
+    // a variable only this test process has: a token in the person's environment stands in
+    std::env::set_var("WILCO_TEST_MARKER", "secret");
+    let (_t, sb) = project();
+    let (ran, shown) = run(
+        &sb,
+        "echo \"[$WILCO_TEST_MARKER]\"; echo \"$HOME\"",
+        &AtomicBool::new(false),
+    );
+    assert_eq!(ran.exit, Some(0), "{shown}");
+    assert!(shown.starts_with("[]"), "{shown}");
+    assert!(!shown.contains("secret"), "{shown}");
+}
+
+#[test]
 fn a_command_gets_no_more_than_its_memory() {
     let (_t, sb) = project();
     let (ran, shown) = run(

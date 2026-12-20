@@ -9,8 +9,8 @@ use std::io::{self, Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
 const FILE_READ_ATTRIBUTES: u32 = 0x80;
@@ -60,17 +60,34 @@ pub(crate) fn open_as_is(p: &Path, read: bool, share_delete: bool) -> io::Result
         .open(p)
 }
 
+/// A symlink or junction (a name-surrogate reparse tag), as std reads the tag. Other reparse
+/// points are files and folders like any: OneDrive's on-demand files, dedup, WSL's.
 pub(crate) fn is_link(m: &fs::Metadata) -> bool {
-    m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    m.file_type().is_symlink()
 }
 
+/// Names that are devices, not files, whatever their extension (`nul.txt` is NUL).
+const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
+
 /// A name Windows would read as another: a stream (`a:b`), trailing dots or spaces (`.git.`
-/// is `.git`), or a short name (`GIT~1` may be `.git`).
+/// is `.git`), a short name (`GIT~1` may be `.git`), or a device (`NUL`, `com1.txt`).
 fn aliased(name: &str) -> bool {
     let b = name.as_bytes();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_lowercase();
+    let port = ["com", "lpt"].iter().any(|p| {
+        stem.strip_prefix(p)
+            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+    });
     name.contains(':')
         || name.ends_with(['.', ' '])
         || b.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit())
+        || DEVICES.contains(&stem.as_str())
+        || port
 }
 
 /// The plain names of `rel`; None for `..`, a root, or a name Windows reads as another.
@@ -330,7 +347,28 @@ mod tests {
         ] {
             assert!(names(Path::new(n)).is_none(), "{n}");
         }
-        for n in ["src/main.rs", "a.b", "notes~draft.txt", ".gitignore"] {
+        for n in [
+            "NUL",
+            "nul.txt",
+            "src/Con",
+            "aux.tar.gz",
+            "COM1",
+            "lpt9.log",
+            "prn ",
+        ] {
+            assert!(names(Path::new(n)).is_none(), "{n}");
+        }
+        for n in [
+            "src/main.rs",
+            "a.b",
+            "notes~draft.txt",
+            ".gitignore",
+            "console.log",
+            "com10",
+            "com",
+            "auxiliary.rs",
+            "nullable.ts",
+        ] {
             assert!(names(Path::new(n)).is_some(), "{n}");
         }
     }
@@ -342,11 +380,12 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::create_dir_all(&out).unwrap();
         fs::write(out.join("secret"), "no").unwrap();
+        use crate::platform::process::HeldStart;
         let made = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(root.join("j"))
             .arg(&out)
-            .status();
+            .status_held();
         if !made.is_ok_and(|s| s.success()) {
             return;
         }
