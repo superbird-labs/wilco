@@ -81,11 +81,12 @@ impl<W> PutAway<W> {
         Ok(())
     }
 
-    /// Shows again what [`away`](Self::away) hid, once.
-    pub fn back(&self, show: impl Fn(&W)) {
-        for w in self.0.lock().unwrap().drain(..) {
-            show(&w);
-        }
+    /// Shows again what [`away`](Self::away) hid, once; true when anything came back (a Mac
+    /// then unhides the app itself, which keeps its windows out of sight while hidden).
+    pub fn back(&self, show: impl Fn(&W)) -> bool {
+        let away: Vec<W> = self.0.lock().unwrap().drain(..).collect();
+        away.iter().for_each(show);
+        !away.is_empty()
     }
 }
 
@@ -183,11 +184,13 @@ mod tests {
             assert!(!app.1.get(), "hidden during the action");
             assert!(!app.1.get(), "and still after it");
         }
-        // the job ends: back once
-        away.back(|w| {
+        // the job ends: back once, and said, so a Mac unhides the app too
+        let back = |w: &&W| {
             w.1.set(true);
             said.borrow_mut().push(format!("show {}", w.0));
-        });
+        };
+        assert!(away.back(back));
+        assert!(!away.back(back), "nothing left to bring back");
         assert!(app.1.get());
         assert_eq!(*said.borrow(), ["hide sheets", "show sheets"]);
         // a window that will not hide: nothing may act

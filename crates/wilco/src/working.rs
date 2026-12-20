@@ -481,11 +481,18 @@ fn start_work(
         state.stop_key.lock().unwrap().take();
         #[cfg(not(target_os = "linux"))]
         let _ = stop_key(&end_app, false);
-        // done, failed or stopped: the app's windows come back once
+        // done, failed or stopped: the app's windows come back once (on a Mac the app is
+        // still hidden from the last step: it shows again with them)
         #[cfg(not(target_os = "linux"))]
-        APP_AWAY.back(|w| {
+        let came_back = APP_AWAY.back(|w| {
             let _ = w.show();
         });
+        #[cfg(target_os = "macos")]
+        if came_back {
+            let _ = end_app.show();
+        }
+        #[cfg(target_os = "windows")]
+        let _ = came_back;
         *state.working.lock().unwrap() = None;
         let_go(state, started);
         state.busy.fetch_sub(1, Ordering::SeqCst);

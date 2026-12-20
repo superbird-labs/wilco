@@ -3401,6 +3401,11 @@ mod tests {
         // asked first, and that is a step of its own
         let steps = if cfg!(windows) { 3 } else { 2 };
         assert_eq!(sheet.steps.len(), steps, "{:?}", sheet.steps);
+        #[cfg(windows)]
+        assert_eq!(
+            (sheet.steps[1].tool.as_str(), sheet.steps[1].text.as_str()),
+            ("ask", "Asked to run true")
+        );
         assert_eq!(sheet.steps[0].file.as_deref(), Some("step-0.diff"));
         let diff = sheets::file(&sheets::root(), &sheet.id, "step-0.diff").unwrap();
         assert!(String::from_utf8_lossy(&diff).contains("+fn a() {}"));

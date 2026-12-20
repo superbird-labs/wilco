@@ -190,6 +190,7 @@ fn launch(
         let stopped = stop.load(Ordering::SeqCst);
         return Ok(Ran {
             exit: (!stopped).then_some(0),
+            signal: None,
             ms: 1,
             why: stopped.then(|| "Stopped".into()),
             head: "ok\n".into(),

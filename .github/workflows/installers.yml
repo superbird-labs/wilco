@@ -50,17 +50,18 @@ jobs:
           key: installers-${{ matrix.os }}
       - name: Tauri CLI
         run: cargo install tauri-cli --version '^2' --locked
-      # which keys are set, as yes or no: the secrets themselves stay in the steps that use them
+      # which keys are set, as true or false only: no secret's value reaches this step (GitHub
+      # does not let `if:` read secrets)
       - name: Signing keys
         id: keys
         shell: bash
         env:
-          MAC: ${{ secrets.APPLE_CERTIFICATE }}
+          MAC: ${{ secrets.APPLE_CERTIFICATE != '' }}
           NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
-          WIN: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WIN: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
         run: |
           sign=0
-          if { [ "$RUNNER_OS" = macOS ] && [ -n "$MAC" ]; } || { [ "$RUNNER_OS" = Windows ] && [ -n "$WIN" ]; }; then
+          if { [ "$RUNNER_OS" = macOS ] && [ "$MAC" = true ]; } || { [ "$RUNNER_OS" = Windows ] && [ "$WIN" = true ]; }; then
             sign=1
           fi
           notarize=0
@@ -83,7 +84,12 @@ jobs:
           Remove-Item $pfx
           $conf = @{ bundle = @{ windows = @{ certificateThumbprint = $cert.Thumbprint; digestAlgorithm = 'sha256'; timestampUrl = 'http://timestamp.digicert.com' } } } | ConvertTo-Json -Compress -Depth 4
           "WINDOWS_SIGN_CONFIG=$conf" >> $env:GITHUB_ENV
-      - name: Build, signed on macOS
+      # the compile sees no secret (every build script would); only the bundling signs
+      - name: Build for signing on macOS
+        if: runner.os == 'macOS' && steps.keys.outputs.sign == '1'
+        working-directory: crates/wilco
+        run: cargo tauri build --no-bundle -- --locked
+      - name: Bundle, signed on macOS
         if: runner.os == 'macOS' && steps.keys.outputs.sign == '1'
         shell: bash
         working-directory: crates/wilco
@@ -96,9 +102,11 @@ jobs:
           APPLE_PASSWORD: ${{ steps.keys.outputs.notarize == '1' && secrets.APPLE_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ steps.keys.outputs.notarize == '1' && secrets.APPLE_TEAM_ID || '' }}
         run: |
-          # an empty variable is still read as set: notarization only with all three
+          # an empty variable is still read as set: notarization only with all three, and the
+          # identity only when given (Tauri finds it in the certificate otherwise)
           [ -n "$APPLE_ID" ] || unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
-          cargo tauri build --bundles "$BUNDLES" -- --locked
+          [ -n "$APPLE_SIGNING_IDENTITY" ] || unset APPLE_SIGNING_IDENTITY
+          cargo tauri bundle --bundles "$BUNDLES"
       - name: Build, unsigned or signed on Windows
         if: runner.os == 'Windows' || steps.keys.outputs.sign != '1'
         shell: bash

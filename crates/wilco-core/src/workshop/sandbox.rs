@@ -142,6 +142,8 @@ impl Deadline {
 #[derive(Debug)]
 pub struct Ran {
     pub exit: Option<i32>,
+    /// The signal that ended it, when one did (Unix).
+    pub signal: Option<i32>,
     pub ms: u64,
     pub why: Option<String>,
     pub head: String,
@@ -980,6 +982,10 @@ pub fn run(
     out: &mut dyn FnMut(&str),
 ) -> Result<Ran, String> {
     prepare(s)?;
+    // a Mac's profile names real paths: a folder reached through /var (really /private/var)
+    // would leave the command unable to find where it is, and it aborts as it starts
+    #[cfg(target_os = "macos")]
+    let cwd = &crate::platform::fs::canonical(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let argv = command_line(s, unit, cwd, command);
     let start = Instant::now();
     let mut cmd = Command::new(&argv[0]);
@@ -1083,8 +1089,13 @@ pub fn run(
     let _ = o.log.flush();
     let left_out = o.bytes - (o.head.len() + o.tail.len().min(KEEP)) as u64;
     let tail = &o.tail[o.tail.len().saturating_sub(KEEP)..];
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(windows)]
+    let signal = None;
     Ok(Ran {
         exit: status.code(),
+        signal,
         ms: start.elapsed().as_millis() as u64,
         why,
         head: String::from_utf8_lossy(&o.head).into_owned(),
@@ -1709,6 +1720,45 @@ mod tests {
         assert!(!known, "a later Stop finds nothing to signal");
     }
 
+    /// On CI only (never the person's own reports): the newest crash report of a shell tool,
+    /// its exception and termination lines.
+    #[cfg(target_os = "macos")]
+    fn crash_reason() -> String {
+        if std::env::var_os("CI").is_none() {
+            return String::new();
+        }
+        let Some(dir) =
+            std::env::var_os("HOME").map(|h| Path::new(&h).join("Library/Logs/DiagnosticReports"))
+        else {
+            return String::new();
+        };
+        let newest = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                ["env", "bash", "sandbox-exec", "nc"]
+                    .iter()
+                    .any(|p| n.starts_with(p))
+            })
+            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+        let Some(r) = newest else {
+            return String::new();
+        };
+        let text = fs::read_to_string(r.path()).unwrap_or_default();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| {
+                ["asi", "termination", "exception", "indicator"]
+                    .iter()
+                    .any(|k| l.to_lowercase().contains(k))
+            })
+            .take(12)
+            .collect();
+        format!(", {}: {lines:?}", r.file_name().to_string_lossy())
+    }
+
     /// The exit of `command` run for real in `sb`'s sandbox, and what it said.
     #[cfg(target_os = "macos")]
     fn ran_in(sb: &Sandbox, command: &str) -> (Option<i32>, String) {
@@ -1730,144 +1780,35 @@ mod tests {
             .as_ref()
             .map(|w| format!(" ({w}, after {} ms)", r.ms))
             .unwrap_or_default();
-        #[cfg(target_os = "macos")]
-        let why = match (r.exit, r.why.is_none()) {
-            // ended by a signal: the same command line the run used (its env -i, toolchain reads
-            // and real paths), then with each network rule left out and each likely missing
-            // allow added in turn, says which rule it is; the system log says what was denied
-            (None, true) => {
-                let unit = "wilco-shop-test-why";
-                let cwd = crate::platform::fs::canonical(&sb.root).unwrap();
-                let run_as = |profile: Option<&str>, cmd: &str| {
-                    let mut argv = line(sb, unit, &cwd, &["-c", cmd]);
-                    if let Some(p) = profile {
-                        argv[2] = p.to_string();
-                    }
-                    let o = crate::platform::process::output(
-                        Command::new(&argv[0]).args(&argv[1..]).current_dir(&cwd),
-                    );
-                    ended(unit);
-                    match o {
-                        Ok(o) => format!(
-                            "{:?} {:?}",
-                            o.status,
-                            String::from_utf8_lossy(&o.stderr).trim()
-                        ),
-                        Err(e) => e.to_string(),
-                    }
-                };
-                let full = line(sb, unit, &cwd, &[])[2].clone();
-                ended(unit);
-                // the same folders with the internet off: no network rule at all
-                let off = Sandbox {
-                    root: sb.root.clone(),
-                    real_home: sb.real_home.clone(),
-                    data: sb.data.clone(),
-                    net: false,
-                };
-                let base = line(&off, unit, &cwd, &[])[2].clone();
-                ended(unit);
-                let lines: Vec<&str> = full.lines().collect();
-                let mut said = format!(
-                    " (again: {}; true: {}; curl: {}",
-                    run_as(None, command),
-                    run_as(None, "/usr/bin/true"),
-                    run_as(None, "curl -sS -m 3 -o /dev/null http://127.0.0.1:9/")
-                );
-                for (n, l) in lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, l)| l.contains("network"))
-                {
-                    let mut less = lines.clone();
-                    less.remove(n);
-                    said += &format!("; without {l}: {}", run_as(Some(&less.join("\n")), command));
-                }
-                said += &format!("; internet off: {}", run_as(Some(&base), "/usr/bin/true"));
-                let net: Vec<&str> = lines
-                    .iter()
-                    .copied()
-                    .filter(|l| l.contains("network"))
-                    .collect();
-                for l in &net {
-                    said += &format!(
-                        "; off plus only {l}: {}",
-                        run_as(Some(&format!("{base}\n{l}")), "/usr/bin/true")
-                    );
-                }
-                for add in [
-                    "(allow system-necp-client-action)",
-                    "(allow process-info*)",
-                    "(allow system-socket)",
-                    "(allow file-ioctl)",
-                    "(allow iokit-open)",
-                    "(allow user-preference-read)",
-                    "(allow ipc-posix-sem)",
-                    "(allow sysctl*)",
-                    "(allow mach-register)",
-                    r#"(allow file-read* (subpath "/private/var/run"))"#,
-                ] {
-                    said += &format!(
-                        "; with {add}: {}",
-                        run_as(Some(&format!("{full}\n{add}")), command)
-                    );
-                }
-                // what the sandbox denied these processes, and what they said as they aborted
-                let log = crate::platform::process::output(Command::new("/usr/bin/log").args([
-                    "show",
-                    "--style",
-                    "compact",
-                    "--last",
-                    "3m",
-                    "--predicate",
-                    r#"process == "nc" OR process == "curl" OR process == "sandbox-exec" OR process == "env" OR process == "bash" OR eventMessage CONTAINS "Sandbox: nc(" OR eventMessage CONTAINS "Sandbox: bash(" OR eventMessage CONTAINS "Sandbox: curl(" OR eventMessage CONTAINS "Sandbox: env(""#,
-                ]))
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default();
-                let log: Vec<&str> = log
-                    .lines()
-                    .filter(|l| !l.starts_with("Timestamp"))
-                    .collect();
-                said += &format!("; log: {:?}", &log[log.len().saturating_sub(60)..]);
-                // why it aborted, by the crash report macOS wrote
-                let reports = std::env::var_os("HOME")
-                    .map(|h| Path::new(&h).join("Library/Logs/DiagnosticReports"))
-                    .and_then(|d| fs::read_dir(d).ok())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter(|e| {
-                        let n = e.file_name().to_string_lossy().into_owned();
-                        ["env", "bash", "sandbox-exec", "nc", "true"]
-                            .iter()
-                            .any(|p| n.starts_with(p))
-                    })
-                    .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-                if let Some(r) = reports {
-                    let text = fs::read_to_string(r.path()).unwrap_or_default();
-                    let why: Vec<&str> = text
-                        .lines()
-                        .filter(|l| {
-                            [
-                                "asi",
-                                "abort",
-                                "termination",
-                                "exception",
-                                "indicator",
-                                "crashed",
-                            ]
-                            .iter()
-                            .any(|k| l.to_lowercase().contains(k))
-                        })
-                        .take(20)
-                        .collect();
-                    said += &format!("; report {}: {why:?}", r.file_name().to_string_lossy());
-                }
-                said + ")"
-            }
-            _ => why,
+        // a signal it died of, with on CI the reason macOS gave in its crash report
+        let why = match r.signal {
+            Some(n) => format!("{why} (signal {n}{})", crash_reason()),
+            None => why,
         };
         (r.exit, format!("{}{}{why}", r.head, r.tail))
+    }
+
+    /// Real sandbox-exec, on a Mac (CI): a project reached through a link (a temp folder's
+    /// /var is really /private/var) runs its commands like any other.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_project_named_through_a_link_still_runs_its_commands() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(t.path().starts_with("/var"), "{}", t.path().display());
+        let root = t.path().join("kite");
+        fs::create_dir_all(&root).unwrap();
+        for net in [false, true] {
+            let sb = Sandbox {
+                net,
+                ..sandbox_at(t.path(), root.clone())
+            };
+            prepare(&sb).unwrap();
+            assert_eq!(
+                ran_in(&sb, "echo hi"),
+                (Some(0), "hi\n".into()),
+                "net {net}"
+            );
+        }
     }
 
     /// Real sandbox-exec, on a Mac (CI): the internet on never reaches this computer itself.
@@ -1897,9 +1838,10 @@ mod tests {
             format!("nc -z -w 3 localhost {v4p}"),
             format!("nc -z -U {}", t.path().join("docker.sock").display()),
         ];
+        // refused by the sandbox: nc says so and exits, it never dies of a signal
         for r in &refused {
             let (exit, said) = ran_in(&sb, r);
-            assert_ne!(exit, Some(0), "{r}: {said}");
+            assert!(matches!(exit, Some(c) if c != 0), "{r}: {exit:?} {said}");
         }
         // with the internet off nothing at all, not even the project's own socket
         let off = Sandbox {
@@ -1908,7 +1850,10 @@ mod tests {
         };
         for r in refused.iter().chain([&"nc -z -U app.sock".to_string()]) {
             let (exit, said) = ran_in(&off, r);
-            assert_ne!(exit, Some(0), "internet off: {r}: {said}");
+            assert!(
+                matches!(exit, Some(c) if c != 0),
+                "internet off: {r}: {exit:?} {said}"
+            );
         }
         drop((v4, v6, outside, inside));
     }
@@ -2137,6 +2082,7 @@ mod tests {
     fn ran(head: &str, tail: &str, left_out: u64, bytes: u64) -> Ran {
         Ran {
             exit: Some(0),
+            signal: None,
             ms: 1500,
             why: None,
             head: head.into(),

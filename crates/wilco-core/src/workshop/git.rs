@@ -270,12 +270,19 @@ pub fn available() -> Result<(), String> {
 
 pub const REPLACED: &str = "The project's .git folder was replaced while the workshop had it open, so Wilco's git won't touch it. Close the project in the workshop and open it again.";
 
-/// The git folder (device, inode) of each project the workshop opened.
-static GIT_DIRS: std::sync::Mutex<BTreeMap<PathBuf, (u64, u64)>> =
+/// What tells one git folder from another: its (device, inode) and when it was made.
+type DirId = ((u64, u64), Option<std::time::SystemTime>);
+
+/// The git folder of each project the workshop opened.
+static GIT_DIRS: std::sync::Mutex<BTreeMap<PathBuf, DirId>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-fn id_of(dir: &Path) -> Option<(u64, u64)> {
-    crate::platform::fs::file_id(dir)
+fn id_of(dir: &Path) -> Option<DirId> {
+    // a folder made in place of a deleted one may get its inode number: its birth time differs
+    let born = std::fs::symlink_metadata(dir)
+        .and_then(|m| m.created())
+        .ok();
+    Some((crate::platform::fs::file_id(dir)?, born))
 }
 
 /// Notes the project's git folder as it is now: a different one found later
@@ -1753,12 +1760,16 @@ mod tests {
         plain(&p.root, &["init", "-q"]);
         remember_git_dir(&p.root);
         assert!(git(&p.root, &["status", "--porcelain"]).is_ok());
-        fs::remove_dir_all(p.root.join(".git")).unwrap();
-        plain(&p.root, &["init", "-q"]);
-        assert_eq!(
-            git(&p.root, &["status", "--porcelain"]),
-            Err(REPLACED.into())
-        );
+        // deleted and made again, many times: a freed inode number is often handed straight
+        // to the new folder, and that must still count as replaced
+        for _ in 0..20 {
+            fs::remove_dir_all(p.root.join(".git")).unwrap();
+            plain(&p.root, &["init", "-q"]);
+            assert_eq!(
+                git(&p.root, &["status", "--porcelain"]),
+                Err(REPLACED.into())
+            );
+        }
         // opened again: the new folder is the one Wilco knows
         remember_git_dir(&p.root);
         assert!(git(&p.root, &["status", "--porcelain"]).is_ok());
