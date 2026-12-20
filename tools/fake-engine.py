@@ -10,7 +10,8 @@
 #   windows, look, click on Send, focus Fields, type "hello" (the test app then
 #   moves the focus to its password field), type "hunter2" (refused), then a
 #   slow answer, one word a second, for Stop to cut.
-# It finds Send by asking the desk's own sway, as a model would by looking.
+# It finds Send by asking the desk's own sway, as a model would by looking (with no private desk,
+# the sway in SWAYSOCK: tools/check-screen.sh's stand-in for the person's own screen).
 # With FAKE_PLAY=browse (tools/check-browse-app.sh) it plays a Browse job on the check's
 # linia.test instead: see browse() below.
 import glob
@@ -31,6 +32,8 @@ COLS, ROWS = 16, 9
 
 def desk(*what):
     socks = glob.glob(os.path.join(os.environ["XDG_RUNTIME_DIR"], "wilco/desk/sway-ipc.*.sock"))
+    # tools/check-screen.sh: no private desk, "your screen" is the check's own sway
+    socks = socks or [s for s in [os.environ.get("SWAYSOCK")] if s]
     if not socks:
         return None
     out = subprocess.run(["swaymsg", "-s", socks[0], "-r", "-t", *what], capture_output=True, text=True)

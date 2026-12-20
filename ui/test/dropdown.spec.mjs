@@ -4856,6 +4856,88 @@ test('open an app on the desk: the person picks one from the installed apps', as
   assert.ok(await openApp.isHidden());
 });
 
+const SCREEN_HELP = 'Wilco acts on your own screen and asks before every action, whatever the approval setting. After Do it it brings the window to the front first, so a menu that was open closes. Super+Esc stops it.';
+
+test('the tray offers Your screen or the private desk, the private desk first', async () => {
+  const page = await open({ ...WORK, replies: { ...WORK.replies, desk_up: false, desk_seen: SEEN } });
+  await page.waitForSelector('#pc:not([hidden])');
+  await page.click('#pc');
+  await pcTray(page).waitFor();
+  const mode = pcTray(page).locator('.mode button');
+  assert.deepEqual(await mode.allInnerTexts(), ['Private desk', 'Your screen']);
+  assert.equal(await mode.nth(0).getAttribute('aria-pressed'), 'true', 'the private desk unless the person picks');
+  assert.equal(await page.locator('.tray .th .name').innerText(), 'Private desk');
+  assert.equal(await pcTray(page).locator('.help').innerText(), HELP);
+  await mode.nth(1).click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'screen_choice' && c[1]?.yours === true));
+  await page.waitForFunction(() => document.querySelector('.tray .th .name').textContent === 'Your screen');
+  assert.equal(await mode.nth(1).getAttribute('aria-pressed'), 'true');
+  assert.equal(await pcTray(page).locator('.help').innerText(), SCREEN_HELP, 'the help line states the menus limit');
+  assert.ok(await pcTray(page).locator('button.desk').isHidden(), 'no desk to start');
+  assert.ok(await pcTray(page).locator('button.apps').isHidden(), 'no apps to open there');
+  assert.equal(await page.locator('.foot .ready .line').innerText(), 'Qwen3.6 looks at your screen');
+  await page.screenshot({ path: `${SHOTS}/dropdown-pc-your-screen.png` });
+  // the job goes to the person's screen: no desk needed
+  await page.fill('#q', 'Press Send');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'work'));
+  assert.equal((await calls(page, 'work'))[0][1].kind, 'computer');
+  const stop = pcTray(page).locator('button.stop');
+  await stop.waitFor();
+  assert.equal(await stop.innerText(), 'Stop\nSuper+Esc');
+  assert.equal(await stop.locator('svg.act-stop').count(), 1, 'the filled stop square, as in the Browse tray');
+  assert.ok(await pcTray(page).locator('.mode').isHidden(), 'no switching while a job works');
+  await piece(page, { kind: 'Step', id: 'step1', tool: 'eye', text: 'Looking at your screen', done_text: 'Looked at the screen' });
+  const looking = pcTray(page).locator('.looking');
+  await looking.waitFor();
+  assert.equal(await looking.innerText(), 'Looking at your screen');
+  await piece(page, { kind: 'StepDone', id: 'step1' });
+  await page.waitForFunction(s => document.querySelector('.tray img.seen')?.src === s, SEEN);
+  assert.equal(await pcTray(page).locator('img.seen').getAttribute('alt'), 'Your screen as Wilco last saw it');
+  // a card asks: the tray folds to its header, and the whole card shows above it, buttons and all
+  // a crop the size the desk gives (it loads after the card is drawn)
+  const crop480 = await page.evaluate(() => { const c = document.createElement('canvas'); c.width = 400; c.height = 440; return c.toDataURL(); });
+  await piece(page, { kind: 'Step', id: 'step2', tool: 'monitor', text: 'Clicking F4', done_text: 'Clicked F4' },
+    { kind: 'Approve', id: 'step2', what: 'Click F4 in Mail', picture: crop480 });
+  const card = jobTrail(page).locator('.approve');
+  await page.waitForTimeout(300);
+  await card.waitFor();
+  await pcTray(page).waitFor({ state: 'hidden' });
+  assert.ok(await page.locator('.tray .th').isVisible(), 'the tray keeps its header');
+  const top = (await page.locator('.tray').boundingBox()).y;
+  for (const b of ['Do it', 'Not this']) {
+    const box = await card.locator('button', { hasText: b }).boundingBox();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= top, `${b} shows above the tray`);
+  }
+  const whole = await card.boundingBox();
+  assert.ok(whole.y >= 0 && whole.y + whole.height <= top, `the whole card shows, its words and crop too: ${JSON.stringify(whole)} above ${top}`);
+  assert.ok(await page.locator('#newest').isHidden(), 'no Newest over the card');
+  await page.screenshot({ path: `${SHOTS}/dropdown-pc-your-screen-card.png` });
+  await page.waitForTimeout(600);
+  await card.locator('button', { hasText: 'Do it' }).click();
+  await piece(page, { kind: 'Answered', id: 'step2' }, { kind: 'StepDone', id: 'step2' });
+  await pcTray(page).waitFor();
+  // the job ends: the last screenshot stays in the tray (in memory only), Stop goes
+  await piece(page, { kind: 'Words', text: 'Done.' }, { kind: 'Done' });
+  await stop.waitFor({ state: 'hidden' });
+  assert.ok(await pcTray(page).locator('img.seen').isVisible(), 'the last screenshot stays');
+  assert.ok(await pcTray(page).locator('.mode').isVisible());
+  // back to the private desk
+  await mode.nth(0).click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'screen_choice' && c[1]?.yours === false));
+  await page.waitForFunction(() => document.querySelector('.tray .th .name').textContent === 'Private desk');
+  assert.equal(await pcTray(page).locator('.help').innerText(), HELP);
+  assert.ok(await pcTray(page).locator('img.seen').isHidden(), 'the private desk is not up: no picture');
+});
+
+test('the tray opens on Your screen when the person chose it before', async () => {
+  const page = await open({ ...WORK, replies: { ...WORK.replies, screen_choice: true } });
+  await page.waitForSelector('#pc:not([hidden])');
+  await page.click('#pc');
+  await page.waitForFunction(() => document.querySelector('.tray .th .name')?.textContent === 'Your screen');
+  assert.equal(await pcTray(page).locator('.mode button[aria-pressed="true"]').innerText(), 'Your screen');
+});
+
 test('reload_with_the_desk_up_shows_stop_it', async () => {
   const page = await open({ ...WORK, replies: { ...WORK.replies, desk_up: true } });
   await page.waitForSelector('#pc:not([hidden])');
@@ -5778,4 +5860,33 @@ test('row_works_after_the_download', async () => {
   const row = page.locator('#tools .mi', { hasText: 'Browse' });
   assert.equal(await row.locator('.n span').innerText(), 'Qwen3.6');
   assert.equal(await row.locator('kbd').innerText(), '/browse');
+});
+
+test('what this computer cannot do is not shown, and asking for it says so in one line', async () => {
+  const can = { draw: 'Draw is not on Linux ARM yet.', voice: 'Read aloud and Talk are not on macOS yet.' };
+  const page = await open({ ...READY, pieces: [...words('Blue.'), { kind: 'Done' }], replies: { can } });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
+  for (const sel of ['#draw', '[data-job=draw]', '#mic', '#voice', '[data-job=talk]'])
+    assert.equal(await page.locator(sel).isVisible(), false, sel);
+  await page.fill('#q', 'a red kite over a field');
+  await page.keyboard.press('Alt+Enter');
+  assert.ok((await page.locator('.foot').innerText()).includes('Draw is not on Linux ARM yet.'));
+  assert.equal(await page.getAttribute('.card', 'data-mode'), 'ask');
+  // a typed draw is not drawn either
+  await page.fill('#q', 'draw a red kite');
+  await page.press('#q', 'Enter');
+  assert.ok((await page.locator('.foot').innerText()).includes('Draw is not on Linux ARM yet.'));
+  assert.equal((await calls(page, 'draw')).length, 0);
+  // an answer has no Read aloud
+  await page.fill('#q', 'What colour is the sky?');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.locator('.turn .aloud').isVisible(), false);
+});
+
+test('with no answer about this computer, everything shows as before', async () => {
+  const page = await open(READY);   // no `can` reply: invoke returns null
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
+  assert.equal(await page.locator('#draw').isVisible(), true);
+  assert.equal(await page.locator('#voice').isVisible(), true);
 });

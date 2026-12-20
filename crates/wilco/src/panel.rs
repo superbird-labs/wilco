@@ -40,8 +40,15 @@ pub fn install(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
 /// The panel is open, for threads that cannot touch GTK.
 pub static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The panel is aside for a look or an action on the person's own screen: opening it then only
+/// marks it open, and it shows when the action is done. Keys and clicks would reach it.
+static ASIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn set_open(open: bool) {
     OPEN.store(open, std::sync::atomic::Ordering::SeqCst);
+    if open && ASIDE.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     if !open {
         // every way the panel goes (Esc, the bar, the tray, the full app) says no to a waiting step
         PAGE.with(|p| {
@@ -71,6 +78,62 @@ pub fn set_open(open: bool) {
         }
     });
 }
+
+/// The panel steps aside (`away`) for a look or an action on the person's own screen, so the
+/// picture and the input reach their windows, and comes back after. Not a close: a step waiting
+/// keeps waiting, and a panel the person closed meanwhile stays closed; one opened meanwhile
+/// waits until it comes back. Returns once the desktop has taken the panel off the screen: a
+/// roundtrip with it (it has unmapped the surface then), and its own fade-out time `fade` (see
+/// `wilco_core::screen::fade_time`); an error when that is not known.
+pub fn aside(app: &tauri::AppHandle, away: bool, fade: std::time::Duration) -> Result<(), String> {
+    step_aside(away, fade, |f| {
+        app.run_on_main_thread(f).map_err(|e| e.to_string())
+    })
+}
+
+/// [`aside`], with `on_main` running a closure on GTK's thread.
+fn step_aside(
+    away: bool,
+    fade: std::time::Duration,
+    on_main: impl FnOnce(Box<dyn FnOnce() + Send>) -> Result<(), String>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    // here, not on GTK's thread: a back that never runs there must not keep the panel shut
+    ASIDE.store(away, SeqCst);
+    let (done, gone) = std::sync::mpsc::channel();
+    let asked = on_main(Box::new(move || {
+        let hidden = PANEL.with(|p| match p.borrow().as_ref() {
+            Some(w) if away => {
+                w.hide();
+                // the desktop has the unmap once this returns
+                WidgetExt::display(w).sync();
+                !w.is_visible()
+            }
+            Some(w) => {
+                if OPEN.load(SeqCst) {
+                    w.show_all();
+                    w.present();
+                }
+                true
+            }
+            None => true,
+        });
+        let _ = done.send(hidden);
+    }));
+    let hidden = asked.is_ok() && gone.recv_timeout(std::time::Duration::from_secs(2)) == Ok(true);
+    if !away {
+        return Ok(());
+    }
+    if !hidden {
+        return Err(NOT_ASIDE.into());
+    }
+    // and a frame drawn without it
+    std::thread::sleep(fade + std::time::Duration::from_millis(50));
+    Ok(())
+}
+
+pub const NOT_ASIDE: &str =
+    "Wilco's panel did not step aside, so Wilco did nothing: keys or clicks could reach it.";
 
 /// A Talk out loud asked for and not yet taken by the panel's page.
 pub static TALK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -206,6 +269,17 @@ pub fn panel_place() -> Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_is_never_left_aside_when_the_main_thread_fails() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let fails = |_: Box<dyn FnOnce() + Send>| Err("no main thread".to_string());
+        let no_fade = std::time::Duration::ZERO;
+        assert_eq!(step_aside(true, no_fade, fails), Err(NOT_ASIDE.into()));
+        assert!(ASIDE.load(SeqCst), "opening waits while an action may run");
+        assert_eq!(step_aside(false, no_fade, fails), Ok(()));
+        assert!(!ASIDE.load(SeqCst), "the panel can open again");
+    }
 
     #[test]
     fn a_talk_request_is_taken_once() {

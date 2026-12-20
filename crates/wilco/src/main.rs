@@ -252,6 +252,11 @@ fn main() -> ExitCode {
                 Some(_) if !working::desk_said_up() => println!("There is no private desk."),
                 Some(_) => app::run(false),
             },
+            // the running app stops its job; nothing is started for it
+            Cmd::Stop => match app::running() {
+                None => println!("Wilco is not running."),
+                Some(_) => app::run(false),
+            },
             Cmd::Autostart(on) => {
                 desktop::set_autostart(
                     &desktop::config_root(),

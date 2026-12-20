@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'wilco-*']
   pull_request:
 
 permissions:
@@ -16,21 +16,47 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust:
+  fmt:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
+  rust:
+    runs-on: ${{ matrix.os }}
+    # experimental targets may fail without failing the run, until their task makes them green
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            experimental: false
+          - os: ubuntu-24.04-arm
+            experimental: false
+          - os: macos-14
+            experimental: true
+          - os: windows-latest
+            experimental: true
+    steps:
+      - uses: actions/checkout@v7
       - name: System libraries for Tauri and layer-shell
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libgtk-layer-shell-dev libsoup-3.0-dev poppler-utils
+            libayatana-appindicator3-dev librsvg2-dev libgtk-layer-shell-dev libsoup-3.0-dev poppler-utils \
+            libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
+        with:
+          key: ${{ matrix.os }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 

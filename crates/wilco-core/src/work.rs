@@ -279,6 +279,12 @@ pub trait Tool: Send + Sync {
     fn runs_unasked(&self, _args: &Value, _ctx: &Asked) -> bool {
         false
     }
+    /// Acts on the person's own screen: every acting step shows its card, whatever the person's
+    /// approval setting, and `runs_unasked` is never asked. Any switch that lets steps run
+    /// unasked must leave these alone.
+    fn always_asks(&self) -> bool {
+        false
+    }
     /// Why an acting step could not be asked about: told to the model and shown on the step.
     fn why_not(&self, _args: &Value) -> String {
         "This step could not be shown to you first, so it did not run.".into()
@@ -1326,7 +1332,8 @@ fn steps(
         };
         let asked = tool.asks(&args, &yeses);
         // an action is never done unasked, unless the tool opts in for this mode
-        if tool.acts_on(&args) && asked.is_none() && !tool.runs_unasked(&args, &yeses) {
+        let unasked = !tool.always_asks() && tool.runs_unasked(&args, &yeses);
+        if tool.acts_on(&args) && asked.is_none() && !unasked {
             let why = tool.why_not(&args);
             // the same refusal again and again is a loop, as the same error is
             let seen = repeats.see(tool.name(), &args, &why, None);
@@ -2435,6 +2442,8 @@ pub(crate) mod tests {
         picture: Option<Vec<u8>>,
         /// gives no card for a call the person said yes to before
         quiet: bool,
+        /// acts on the person's own screen: never runs without a card
+        real: bool,
     }
     impl Tool for T {
         fn name(&self) -> &'static str {
@@ -2506,6 +2515,9 @@ pub(crate) mod tests {
         fn runs_unasked(&self, args: &Value, ctx: &Asked) -> bool {
             self.unasked && ctx.said_yes(self.name, args, &format!("covers {args}"))
         }
+        fn always_asks(&self) -> bool {
+            self.real
+        }
         fn why_not(&self, _: &Value) -> String {
             "No reason here".into()
         }
@@ -2546,6 +2558,7 @@ pub(crate) mod tests {
             always: None,
             picture: None,
             quiet: false,
+            real: false,
         }
     }
     fn press() -> T {
@@ -5952,6 +5965,30 @@ pub(crate) mod tests {
         assert_eq!(asked, 1, "{got:?}");
         assert_eq!(runs.load(Ordering::SeqCst), 2);
         assert_eq!(got.last(), Some(&Piece::done()));
+    }
+
+    #[test]
+    fn an_action_on_the_persons_screen_never_runs_without_a_card() {
+        // the same opt-in that lets a repeat run unasked elsewhere: here the repeat still asks
+        let (port, _) = engine(vec![
+            calls("c1", "press", "{\"n\":1}"),
+            calls("c2", "press", "{\"n\":1}"),
+            say("ok"),
+        ]);
+        let p = T {
+            unasked: true,
+            quiet: true,
+            real: true,
+            ..press()
+        };
+        let runs = p.runs.clone();
+        let (got, _) = go_answering(port, job(vec![p]), vec![true]);
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "the repeat never ran unasked"
+        );
+        assert!(got.contains(&failed("step2", "No reason here")), "{got:?}");
     }
 
     #[test]
