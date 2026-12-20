@@ -669,11 +669,11 @@ pub(crate) fn running_in(dir: &std::path::Path) -> Option<(i32, bool)> {
                 .trim()
                 .parse::<i32>()
                 .ok()?;
-            let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+            let exe = wilco_core::platform::process::exe_of(pid as u32)?;
             let name = exe.file_name()?.to_string_lossy().into_owned();
             // a binary replaced by an upgrade reads "horse (deleted)"
-            matches!(name.trim_end_matches(" (deleted)"), "wilco" | "horse")
-                .then_some((pid, i == 1))
+            let name = name.trim_end_matches(" (deleted)");
+            matches!(name.trim_end_matches(".exe"), "wilco" | "horse").then_some((pid, i == 1))
         })
 }
 

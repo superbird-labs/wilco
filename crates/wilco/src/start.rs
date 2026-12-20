@@ -88,7 +88,7 @@ pub fn bring_up(
         ids: list.iter().map(|m| m.id.clone()).collect(),
         upstream: engine.port,
         upstream_key: engine.key.clone(),
-        tts: bin.with_file_name("llama-tts"),
+        tts: bin.with_file_name(wilco_core::engines::bin("llama-tts")),
         models_dir: cfg.models_dir.clone(),
         voice: cfg
             .voice

@@ -1,6 +1,7 @@
 //! The official llama.cpp build for this machine: which one, where it comes
 //! from, and proof it arrived intact (GitHub's published sha256 digest).
 use crate::machine::{Machine, Vendor};
+use crate::platform::Os;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -8,15 +9,30 @@ use std::time::Duration;
 
 /// b13265 is the first official build we found that loads Cohere Transcribe (Listen).
 pub const LLAMA_BUILD: &str = "b13265";
-/// stable-diffusion.cpp, for Draw. Its Linux builds are Vulkan or CPU (no CUDA).
+/// stable-diffusion.cpp, for Draw. Its Linux and Windows builds are Vulkan or CPU (no CUDA),
+/// its macOS build Metal.
 pub const SD_BUILD: &str = "master-1243-999f489";
 
-pub fn sd_asset(v: Variant) -> String {
+pub const NO_DRAW: &str = "Draw is not on Linux ARM yet.";
+
+/// `name` as a program file here: `llama-server.exe` on Windows.
+pub fn bin(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// None on Linux aarch64: there is no drawing engine for it.
+pub fn sd_asset(v: Variant, arch: &str, os: Os) -> Option<String> {
     let commit = SD_BUILD.rsplit('-').next().unwrap_or_default();
-    match v {
-        Variant::Cpu => format!("sd-master-{commit}-bin-Linux-Ubuntu-24.04-x86_64.zip"),
-        _ => format!("sd-master-{commit}-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"),
-    }
+    Some(match (os, v) {
+        (Os::Macos, _) => format!("sd-master-{commit}-bin-Darwin-macOS-26.7.3-arm64.zip"),
+        (Os::Windows, Variant::Cpu) => format!("sd-master-{commit}-bin-win-cpu-x64.zip"),
+        (Os::Windows, _) => format!("sd-master-{commit}-bin-win-vulkan-x64.zip"),
+        (Os::Linux, _) if arch == "aarch64" => return None,
+        (Os::Linux, Variant::Cpu) => {
+            format!("sd-master-{commit}-bin-Linux-Ubuntu-24.04-x86_64.zip")
+        }
+        (Os::Linux, _) => format!("sd-master-{commit}-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +42,7 @@ pub enum Variant {
     Vulkan,
     Rocm,
     Cpu,
+    Metal,
 }
 
 impl Variant {
@@ -36,6 +53,15 @@ impl Variant {
             Variant::Vulkan => "vulkan",
             Variant::Rocm => "rocm-10.0",
             Variant::Cpu => "cpu",
+            Variant::Metal => "metal",
+        }
+    }
+
+    /// Its word in engine folder and file names: Windows' CUDA 12 build is 12.4.
+    pub fn dir_word(self, os: Os) -> &'static str {
+        match (os, self) {
+            (Os::Windows, Variant::Cuda12) => "cuda-12.4",
+            _ => self.as_str(),
         }
     }
 }
@@ -44,6 +70,20 @@ impl Variant {
 /// needs 570+), else Vulkan for any discrete card, else the CPU build.
 /// ROCm is never picked automatically yet: Vulkan covers AMD cards.
 pub fn variant_for(m: &Machine) -> Variant {
+    variant_on(m, std::env::consts::ARCH, crate::platform::Target::HERE.os)
+}
+
+/// A Mac always gets Metal. On aarch64 Linux there is no CUDA 12 build: a 570 to 579 driver
+/// gets Vulkan. Windows' CUDA 12 build (12.4) needs a 551+ driver.
+pub fn variant_on(m: &Machine, arch: &str, os: Os) -> Variant {
+    if os == Os::Macos {
+        return Variant::Metal;
+    }
+    let cuda12 = match os {
+        Os::Windows => 551,
+        _ if arch == "aarch64" => u32::MAX,
+        _ => 570,
+    };
     let has = |v: Vendor| m.cards.iter().any(|c| c.vendor == v);
     let major = m
         .nvidia_driver
@@ -51,23 +91,29 @@ pub fn variant_for(m: &Machine) -> Variant {
         .and_then(|d| d.split('.').next()?.parse::<u32>().ok());
     match major {
         Some(d) if has(Vendor::Nvidia) && d >= 580 => Variant::Cuda13,
-        Some(d) if has(Vendor::Nvidia) && d >= 570 => Variant::Cuda12,
+        Some(d) if has(Vendor::Nvidia) && d >= cuda12 => Variant::Cuda12,
         _ if has(Vendor::Nvidia) || has(Vendor::Amd) => Variant::Vulkan,
         _ => Variant::Cpu,
     }
 }
 
-pub fn asset_names(build: &str, v: Variant) -> Vec<String> {
-    match v {
-        Variant::Cpu => vec![format!("llama-{build}-bin-ubuntu-x64.tar.gz")],
-        Variant::Cuda12 | Variant::Cuda13 => vec![
-            format!("llama-{build}-bin-ubuntu-{}-x64.tar.gz", v.as_str()),
-            format!("cudart-llama-{build}-bin-ubuntu-{}-x64.tar.gz", v.as_str()),
+pub fn asset_names(build: &str, v: Variant, arch: &str, os: Os) -> Vec<String> {
+    let a = if arch == "aarch64" { "arm64" } else { "x64" };
+    let w = v.dir_word(os);
+    match (os, v) {
+        (Os::Macos, _) => vec![format!("llama-{build}-bin-macos-arm64.tar.gz")],
+        (Os::Windows, Variant::Cuda12 | Variant::Cuda13) => vec![
+            format!("llama-{build}-bin-win-{w}-x64.zip"),
+            // the CUDA runtime's name carries no build
+            format!("cudart-llama-bin-win-{w}-x64.zip"),
         ],
-        _ => vec![format!(
-            "llama-{build}-bin-ubuntu-{}-x64.tar.gz",
-            v.as_str()
-        )],
+        (Os::Windows, _) => vec![format!("llama-{build}-bin-win-{w}-x64.zip")],
+        (Os::Linux, Variant::Cpu) => vec![format!("llama-{build}-bin-ubuntu-{a}.tar.gz")],
+        (Os::Linux, Variant::Cuda12 | Variant::Cuda13) => vec![
+            format!("llama-{build}-bin-ubuntu-{w}-{a}.tar.gz"),
+            format!("cudart-llama-{build}-bin-ubuntu-{w}-{a}.tar.gz"),
+        ],
+        (Os::Linux, _) => vec![format!("llama-{build}-bin-ubuntu-{w}-{a}.tar.gz")],
     }
 }
 
@@ -275,27 +321,29 @@ pub fn ensure_llama_in(
     root: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<PathBuf, String> {
-    let v = variant_for(m);
+    let (arch, os) = (std::env::consts::ARCH, crate::platform::Target::HERE.os);
+    let v = variant_on(m, arch, os);
     let dir = root
         .join("engines")
-        .join(format!("{LLAMA_BUILD}-{}", v.as_str()));
-    let assets = asset_names(LLAMA_BUILD, v);
+        .join(format!("{LLAMA_BUILD}-{}", v.dir_word(os)));
+    let assets = asset_names(LLAMA_BUILD, v, arch, os);
     ensure_release(
         &dir,
         "ggml-org/llama.cpp",
         LLAMA_BUILD,
         &assets,
-        "llama-server",
+        &bin("llama-server"),
         on_progress,
         &AtomicBool::new(false),
     )
 }
 
-fn sd_dir(m: &Machine) -> PathBuf {
-    let kind = if sd_asset(variant_for(m)).ends_with("-vulkan.zip") {
-        "vulkan"
-    } else {
-        "cpu"
+fn sd_dir(m: &Machine, arch: &str, os: Os) -> PathBuf {
+    let v = variant_on(m, arch, os);
+    let kind = match sd_asset(v, arch, os) {
+        _ if v == Variant::Metal => "metal",
+        Some(a) if a.contains("vulkan") => "vulkan",
+        _ => "cpu",
     };
     data_root()
         .join("engines")
@@ -304,23 +352,39 @@ fn sd_dir(m: &Machine) -> PathBuf {
 
 /// The drawing engine is downloaded already.
 pub fn sd_ready(m: &Machine) -> bool {
-    find_file(&sd_dir(m), "sd-server").is_some()
+    sd_ready_on(m, std::env::consts::ARCH, crate::platform::Target::HERE.os)
 }
 
-/// `sd-server` for Draw, under `<data>/engines/sd-<commit>-<vulkan|cpu>/`.
+fn sd_ready_on(m: &Machine, arch: &str, os: Os) -> bool {
+    sd_asset(variant_on(m, arch, os), arch, os).is_some()
+        && find_file(&sd_dir(m, arch, os), &bin("sd-server")).is_some()
+}
+
+/// `sd-server` for Draw, under `<data>/engines/sd-<commit>-<vulkan|cpu|metal>/`.
 /// Stopped by `stop`, its download carries on next time.
 pub fn ensure_sd(
     m: &Machine,
     on_progress: &mut dyn FnMut(u64, u64),
     stop: &AtomicBool,
 ) -> Result<PathBuf, String> {
-    let asset = sd_asset(variant_for(m));
+    let os = crate::platform::Target::HERE.os;
+    ensure_sd_on(m, std::env::consts::ARCH, os, on_progress, stop)
+}
+
+fn ensure_sd_on(
+    m: &Machine,
+    arch: &str,
+    os: Os,
+    on_progress: &mut dyn FnMut(u64, u64),
+    stop: &AtomicBool,
+) -> Result<PathBuf, String> {
+    let asset = sd_asset(variant_on(m, arch, os), arch, os).ok_or(NO_DRAW)?;
     ensure_release(
-        &sd_dir(m),
+        &sd_dir(m, arch, os),
         "leejet/stable-diffusion.cpp",
         SD_BUILD,
         &[asset],
-        "sd-server",
+        &bin("sd-server"),
         on_progress,
         stop,
     )
@@ -333,6 +397,144 @@ pub fn ensure_llama(m: &Machine, on_progress: &mut dyn FnMut(u64, u64)) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Os;
+
+    const MAC: (&str, Os) = ("aarch64", Os::Macos);
+    const WIN: (&str, Os) = ("x86_64", Os::Windows);
+    const ARM: (&str, Os) = ("aarch64", Os::Linux);
+
+    #[test]
+    fn a_mac_always_gets_metal() {
+        let (a, o) = MAC;
+        assert_eq!(variant_on(&machine(vec![], None), a, o), Variant::Metal);
+        assert_eq!(variant_on(&nvidia("620.1"), a, o), Variant::Metal);
+        assert_eq!(
+            asset_names("b13265", Variant::Metal, a, o),
+            ["llama-b13265-bin-macos-arm64.tar.gz"]
+        );
+    }
+
+    #[test]
+    fn windows_nvidia_gets_cuda_with_its_runtime() {
+        let (a, o) = WIN;
+        assert_eq!(variant_on(&nvidia("581.57"), a, o), Variant::Cuda13);
+        assert_eq!(
+            asset_names("b13265", Variant::Cuda13, a, o),
+            [
+                "llama-b13265-bin-win-cuda-13.5-x64.zip",
+                "cudart-llama-bin-win-cuda-13.5-x64.zip"
+            ]
+        );
+        assert_eq!(variant_on(&nvidia("552.22"), a, o), Variant::Cuda12);
+        assert_eq!(
+            asset_names("b13265", Variant::Cuda12, a, o),
+            [
+                "llama-b13265-bin-win-cuda-12.4-x64.zip",
+                "cudart-llama-bin-win-cuda-12.4-x64.zip"
+            ]
+        );
+        assert_eq!(variant_on(&nvidia("546.01"), a, o), Variant::Vulkan);
+        assert_eq!(Variant::Cuda12.dir_word(Os::Windows), "cuda-12.4");
+        assert_eq!(Variant::Cuda12.dir_word(Os::Linux), "cuda-12.8");
+    }
+
+    #[test]
+    fn windows_without_nvidia_is_vulkan_or_cpu() {
+        let (a, o) = WIN;
+        assert_eq!(
+            variant_on(&machine(vec![card(Vendor::Amd)], None), a, o),
+            Variant::Vulkan
+        );
+        assert_eq!(variant_on(&machine(vec![], None), a, o), Variant::Cpu);
+        assert_eq!(
+            asset_names("b13265", Variant::Vulkan, a, o),
+            ["llama-b13265-bin-win-vulkan-x64.zip"]
+        );
+        assert_eq!(
+            asset_names("b13265", Variant::Cpu, a, o),
+            ["llama-b13265-bin-win-cpu-x64.zip"]
+        );
+    }
+
+    #[test]
+    fn linux_arm_assets() {
+        let (a, o) = ARM;
+        assert_eq!(variant_on(&nvidia("575.1"), a, o), Variant::Vulkan);
+        assert_eq!(
+            asset_names("b13265", Variant::Vulkan, a, o),
+            ["llama-b13265-bin-ubuntu-vulkan-arm64.tar.gz"]
+        );
+        assert_eq!(
+            asset_names("b13265", Variant::Cpu, a, o),
+            ["llama-b13265-bin-ubuntu-arm64.tar.gz"]
+        );
+        assert_eq!(
+            asset_names("b13265", Variant::Cuda13, a, o),
+            [
+                "llama-b13265-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+                "cudart-llama-b13265-bin-ubuntu-cuda-13.5-arm64.tar.gz"
+            ]
+        );
+        assert_eq!(sd_asset(Variant::Cpu, a, o), None);
+    }
+
+    #[test]
+    fn drawing_engines_for_mac_and_windows() {
+        let sd = |v, (a, o): (&str, Os)| sd_asset(v, a, o).unwrap();
+        assert_eq!(
+            sd(Variant::Metal, MAC),
+            "sd-master-999f489-bin-Darwin-macOS-26.7.3-arm64.zip"
+        );
+        let vk = "sd-master-999f489-bin-win-vulkan-x64.zip";
+        assert_eq!(sd(Variant::Vulkan, WIN), vk);
+        assert_eq!(sd(Variant::Cuda13, WIN), vk);
+        assert_eq!(
+            sd(Variant::Cpu, WIN),
+            "sd-master-999f489-bin-win-cpu-x64.zip"
+        );
+    }
+
+    #[test]
+    fn no_drawing_engine_means_not_ready_and_a_plain_line() {
+        let m = machine(vec![], None);
+        assert!(!sd_ready_on(&m, "aarch64", Os::Linux));
+        let r = ensure_sd_on(
+            &m,
+            "aarch64",
+            Os::Linux,
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        );
+        assert_eq!(r, Err(NO_DRAW.to_string()));
+    }
+
+    #[test]
+    fn engine_programs_carry_the_platform_suffix() {
+        assert_eq!(
+            bin("llama-server"),
+            format!("llama-server{}", std::env::consts::EXE_SUFFIX)
+        );
+    }
+
+    #[test]
+    fn a_zip_unpacks_into_a_folder_with_a_space_in_its_name() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let zip_path = d.path().join("e.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        z.start_file("sd-server.exe", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(b"MZ").unwrap();
+        z.finish().unwrap();
+        let dest = d.path().join("Application Support").join("wilco é");
+        std::fs::create_dir_all(&dest).unwrap();
+        unzip(&zip_path, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("sd-server.exe")).unwrap(), b"MZ");
+        assert_eq!(
+            find_file(&d.path().join("Application Support"), "sd-server.exe"),
+            Some(dest.join("sd-server.exe"))
+        );
+    }
 
     #[cfg(unix)]
     #[test]
@@ -367,15 +569,15 @@ mod tests {
     #[test]
     fn the_drawing_engine_is_vulkan_on_a_graphics_card_and_cpu_without() {
         assert_eq!(
-            sd_asset(Variant::Cuda13),
+            sd_asset(Variant::Cuda13, "x86_64", Os::Linux).unwrap(),
             "sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"
         );
         assert_eq!(
-            sd_asset(Variant::Vulkan),
+            sd_asset(Variant::Vulkan, "x86_64", Os::Linux).unwrap(),
             "sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"
         );
         assert_eq!(
-            sd_asset(Variant::Cpu),
+            sd_asset(Variant::Cpu, "x86_64", Os::Linux).unwrap(),
             "sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64.zip"
         );
     }
@@ -405,38 +607,54 @@ mod tests {
 
     #[test]
     fn nvidia_driver_620_gets_cuda13() {
-        assert_eq!(variant_for(&nvidia("620.85.02")), Variant::Cuda13);
+        assert_eq!(
+            variant_on(&nvidia("620.85.02"), "x86_64", Os::Linux),
+            Variant::Cuda13
+        );
     }
     #[test]
     fn nvidia_driver_570_gets_cuda12() {
-        assert_eq!(variant_for(&nvidia("570.10")), Variant::Cuda12);
+        assert_eq!(
+            variant_on(&nvidia("570.10"), "x86_64", Os::Linux),
+            Variant::Cuda12
+        );
     }
     #[test]
     fn old_nvidia_driver_gets_vulkan() {
-        assert_eq!(variant_for(&nvidia("535.1")), Variant::Vulkan);
+        assert_eq!(
+            variant_on(&nvidia("535.1"), "x86_64", Os::Linux),
+            Variant::Vulkan
+        );
     }
     #[test]
     fn nvidia_card_without_driver_gets_vulkan() {
         assert_eq!(
-            variant_for(&machine(vec![card(Vendor::Nvidia)], None)),
+            variant_on(
+                &machine(vec![card(Vendor::Nvidia)], None),
+                "x86_64",
+                Os::Linux
+            ),
             Variant::Vulkan
         );
     }
     #[test]
     fn amd_card_gets_vulkan() {
         assert_eq!(
-            variant_for(&machine(vec![card(Vendor::Amd)], None)),
+            variant_on(&machine(vec![card(Vendor::Amd)], None), "x86_64", Os::Linux),
             Variant::Vulkan
         );
     }
     #[test]
     fn no_card_gets_cpu() {
-        assert_eq!(variant_for(&machine(vec![], None)), Variant::Cpu);
+        assert_eq!(
+            variant_on(&machine(vec![], None), "x86_64", Os::Linux),
+            Variant::Cpu
+        );
     }
     #[test]
     fn cuda13_assets_include_cudart() {
         assert_eq!(
-            asset_names("b13171", Variant::Cuda13),
+            asset_names("b13171", Variant::Cuda13, "x86_64", Os::Linux),
             vec![
                 "llama-b13171-bin-ubuntu-cuda-13.5-x64.tar.gz".to_string(),
                 "cudart-llama-b13171-bin-ubuntu-cuda-13.5-x64.tar.gz".to_string()
@@ -446,11 +664,11 @@ mod tests {
     #[test]
     fn vulkan_and_cpu_asset_names() {
         assert_eq!(
-            asset_names("b13171", Variant::Vulkan),
+            asset_names("b13171", Variant::Vulkan, "x86_64", Os::Linux),
             vec!["llama-b13171-bin-ubuntu-vulkan-x64.tar.gz".to_string()]
         );
         assert_eq!(
-            asset_names("b13171", Variant::Cpu),
+            asset_names("b13171", Variant::Cpu, "x86_64", Os::Linux),
             vec!["llama-b13171-bin-ubuntu-x64.tar.gz".to_string()]
         );
     }

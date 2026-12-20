@@ -99,7 +99,7 @@ pub fn can_on(t: Target) -> Can {
         },
         // Intel Macs are not a target: their row is Apple silicon's
         (Os::Macos, _) => Can {
-            draw: Some("Draw is not on macOS yet."),
+            draw: None,
             voice: Some("Read aloud and Talk are not on macOS yet."),
             browse: Some("Browse is not on macOS yet."),
             get_browser: None,
@@ -116,7 +116,7 @@ pub fn can_on(t: Target) -> Can {
         },
         // ARM64 Windows is not a target: its row is x64's
         (Os::Windows, _) => Can {
-            draw: Some("Draw is not on Windows yet."),
+            draw: None,
             voice: Some("Read aloud and Talk are not on Windows yet."),
             browse: Some("Browse is not on Windows yet."),
             get_browser: None,
@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(
             can_on(ALL[2]),
             Can {
-                draw: Some("Draw is not on macOS yet."),
+                draw: None,
                 voice: Some("Read aloud and Talk are not on macOS yet."),
                 browse: Some("Browse is not on macOS yet."),
                 get_browser: None,
@@ -226,7 +226,7 @@ mod tests {
         assert_eq!(
             can_on(ALL[3]),
             Can {
-                draw: Some("Draw is not on Windows yet."),
+                draw: None,
                 voice: Some("Read aloud and Talk are not on Windows yet."),
                 browse: Some("Browse is not on Windows yet."),
                 get_browser: None,
@@ -242,6 +242,17 @@ mod tests {
                 stop_keys: "Ctrl+Alt+Esc",
             }
         );
+    }
+
+    #[test]
+    fn draw_works_on_mac_and_windows_now() {
+        for os in [Os::Macos, Os::Windows] {
+            let t = Target {
+                os,
+                arch: Arch::X86_64,
+            };
+            assert_eq!(can_on(t).draw, None);
+        }
     }
 
     #[test]

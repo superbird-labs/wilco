@@ -195,7 +195,7 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
     if shown != u64::MAX {
         eprintln!();
     }
-    let tts = server.with_file_name("llama-tts");
+    let tts = server.with_file_name(wilco_core::engines::bin("llama-tts"));
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let s2 = stop.clone();
     // Ctrl-C ends the engine or the player too, and no half-made file is left

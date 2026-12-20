@@ -431,17 +431,15 @@ impl Gateway {
             }
         };
         let stream = v["stream_format"] == "audio";
-        let served =
-            crate::voices::resident(&tts.with_file_name("llama-server"), &voice).and_then(|r| {
-                let res = crate::speak::from_server(
-                    r.port,
-                    &r.key,
-                    voice.speaker.as_deref(),
-                    text,
-                    stream,
-                )?;
-                Ok((r, res))
-            });
+        let served = crate::voices::resident(
+            &tts.with_file_name(crate::engines::bin("llama-server")),
+            &voice,
+        )
+        .and_then(|r| {
+            let res =
+                crate::speak::from_server(r.port, &r.key, voice.speaker.as_deref(), text, stream)?;
+            Ok((r, res))
+        });
         if let Ok((_held, res)) = served {
             if res.status() == 200 {
                 let _ = stream_reply(req, 200, "audio/wav", res.into_reader());

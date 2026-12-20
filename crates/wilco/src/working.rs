@@ -838,7 +838,11 @@ pub(crate) fn pick(
     let routes = state.shelf.routes();
     let (aliases, engine) = {
         let r = routes.read().unwrap();
-        (r.aliases.clone(), r.tts.with_file_name("llama-server"))
+        (
+            r.aliases.clone(),
+            r.tts
+                .with_file_name(wilco_core::engines::bin("llama-server")),
+        )
     };
     let local = state.shelf.local.lock().unwrap().clone();
     // checked in this job, so a result that could not be written is not checked again
@@ -1174,7 +1178,11 @@ fn model_for(state: &Shared, eyes: bool) -> Result<String, (&'static str, bool)>
     let (aliases, engine) = {
         let r = state.shelf.routes();
         let r = r.read().unwrap();
-        (r.aliases.clone(), r.tts.with_file_name("llama-server"))
+        (
+            r.aliases.clone(),
+            r.tts
+                .with_file_name(wilco_core::engines::bin("llama-server")),
+        )
     };
     let local = state.shelf.local.lock().unwrap().clone();
     model_from(
@@ -1561,7 +1569,7 @@ fn check_now(id: &str, app: &AppHandle) -> Result<bool, String> {
         .read()
         .unwrap()
         .tts
-        .with_file_name("llama-server");
+        .with_file_name(wilco_core::engines::bin("llama-server"));
     let (port, key) = state.link();
     // Stop ends it, as it ends an answer
     let cut = Arc::new(AtomicBool::new(false));
@@ -1639,6 +1647,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn lease(dir: &std::path::Path) -> std::path::PathBuf {
         let fx = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1648,6 +1657,7 @@ mod tests {
         std::fs::copy(fx, &p).unwrap();
         p
     }
+    #[cfg(target_os = "linux")]
     fn read(p: &std::path::Path) -> Held {
         Held::of(wilco_core::docs::read(p, &AtomicBool::new(false), &mut |_, _| {}).unwrap())
     }
@@ -1659,6 +1669,7 @@ mod tests {
     fn asked(q: &str) -> Vec<(String, String)> {
         vec![("user".into(), q.into())]
     }
+    #[cfg(target_os = "linux")]
     fn last(job: &work::Job) -> String {
         job.messages.last().unwrap()["content"]
             .as_str()
@@ -1733,6 +1744,8 @@ mod tests {
         assert_eq!(unique(&h, "notes"), "notes (2)");
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn go_on_and_again_keep_the_documents() {
         let d = tempfile::tempdir().unwrap();
@@ -1831,6 +1844,8 @@ mod tests {
         );
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_moved_file_still_answers() {
         let d = tempfile::tempdir().unwrap();
@@ -1871,6 +1886,8 @@ mod tests {
         assert_eq!(names, ["search_documents", "read_pages"]);
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_what_fits_in_40_percent_goes_in() {
         let d = tempfile::tempdir().unwrap();
@@ -2488,6 +2505,8 @@ mod tests {
         assert_eq!(ctx_from(Some(12_288), port, "k", "m"), 12_288);
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_unknown_context_still_brings_passages() {
         let d = tempfile::tempdir().unwrap();

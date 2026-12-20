@@ -161,18 +161,24 @@ pub fn open_path(p: &Path) -> io::Result<()> {
     #[cfg(windows)]
     let opener = "explorer.exe";
     let mut cmd = std::process::Command::new(opener);
-    // Wilco's job would close the person's window with Wilco
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(windows::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB.0);
-    }
     cmd.arg(p)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|mut c| drop(std::thread::spawn(move || c.wait())))
+        .stderr(std::process::Stdio::null());
+    // Wilco's job would close the person's window with Wilco; a job that allows no breakaway
+    // (one Wilco was started in) refuses the flag, and then it opens without it
+    #[cfg(windows)]
+    let spawned = {
+        use std::os::windows::process::CommandExt;
+        let away = windows::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB.0;
+        match cmd.creation_flags(away).spawn() {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => cmd.creation_flags(0).spawn(),
+            r => r,
+        }
+    };
+    #[cfg(not(windows))]
+    let spawned = cmd.spawn();
+    spawned.map(|mut c| drop(std::thread::spawn(move || c.wait())))
 }
 
 #[cfg(test)]
@@ -204,6 +210,8 @@ mod tests {
         }
     }
 
+    // TZ and tzset are unix: Windows reads its zone from the system
+    #[cfg(unix)]
     #[test]
     fn local_time_of_a_known_second() {
         extern "C" {
@@ -222,6 +230,19 @@ mod tests {
                 sec: 0
             }
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_time_is_within_a_day_of_utc() {
+        // 2025-12-20 00:00 UTC: every zone is between 12h behind and 14h ahead
+        let t = local_time(1_766_188_800);
+        assert_eq!((t.year, t.month), (2025, 12));
+        assert!(
+            (t.day == 19 && t.hour >= 12) || (t.day == 20 && t.hour <= 14),
+            "{t:?}"
+        );
+        assert_eq!(t.sec, 0);
     }
 
     #[cfg(target_os = "linux")]

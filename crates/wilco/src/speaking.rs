@@ -210,7 +210,7 @@ fn voice(
             // the voice kept running; llama-tts makes each sentence if it cannot start
             let resident = voices::resident(&server, &voice).ok();
             let _ = on.send(Said::Speaking { own: false });
-            let tts = server.with_file_name("llama-tts");
+            let tts = server.with_file_name(wilco_core::engines::bin("llama-tts"));
             let at = resident.as_ref().map(|r| (r.port, r.key.clone()));
             // a spoken answer's sentences and their words, in the order they are said, for
             // where the voice is (a reading or a sample tells nothing of it)

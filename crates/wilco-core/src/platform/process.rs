@@ -76,10 +76,55 @@ pub fn kill_group(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// The program process `pid` runs, or None when there is no such process (or it is not ours
+/// to look at).
+pub fn exe_of(pid: u32) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let n =
+            unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        (n > 0).then(|| std::ffi::OsStr::from_bytes(&buf[..n as usize]).into())
+    }
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = vec![0u16; 32_768];
+        let mut n = buf.len() as u32;
+        let r = QueryFullProcessImageNameW(
+            h,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut n,
+        );
+        let _ = CloseHandle(h);
+        r.ok()?;
+        Some(std::ffi::OsString::from_wide(&buf[..n as usize]).into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use super::*;
+
+    #[test]
+    fn the_program_of_a_process_is_found_by_its_pid() {
+        let me = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let found = exe_of(std::process::id()).unwrap().canonicalize().unwrap();
+        assert_eq!(found, me);
+        assert_eq!(exe_of(u32::MAX - 1), None);
+    }
 
     #[cfg(unix)]
     #[test]
