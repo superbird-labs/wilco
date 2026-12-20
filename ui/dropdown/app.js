@@ -1026,7 +1026,7 @@ function showField() {
   const reads = toolsHere.documents?.who, looks = toolsHere.computer?.who, browses = toolsHere.browse?.who;
   const [id, line, act] = {
     computer: [looks, `${named(looks) || 'Wilco'} looks at ${pc.yours ? 'your screen' : 'the private desk'}`, looks ? `Ask ${named(looks)}` : 'Ask'],
-    browse: [browses, `${named(browses) || 'Wilco'} browses ${canHere.private_desk ? 'in a browser of its own' : 'on the private desk'}`, browses ? `Ask ${named(browses)}` : 'Ask'],
+    browse: [browses, `${named(browses) || 'Wilco'} browses ${canHere.private_desk ? 'in the background' : 'on the private desk'}`, browses ? `Ask ${named(browses)}` : 'Ask'],
     documents: [reads, `${named(reads) || 'Wilco'} reads them, slow and careful`, reads ? `Ask ${named(reads)}` : 'Ask'],
     recording: [roleIds.listen, `${named(roleIds.listen) || 'Wilco'} writes it out`, 'Write it out'],
     photo: [roleIds.see, `${named(roleIds.see)} looks at it`, `Ask ${named(roleIds.see)}`],

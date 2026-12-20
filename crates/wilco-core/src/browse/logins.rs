@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
 use std::collections::HashMap;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
@@ -363,8 +364,9 @@ pub struct Logins {
 /// `dir` is `folders::data_dir()/logins`; it is made (or made private again) here.
 pub fn open(dir: PathBuf, keyring: Box<dyn Keyring>) -> Logins {
     // a folder that can't be made shows when saving
-    let _ = std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)));
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     Logins {
         dir,
         keyring,
@@ -394,6 +396,7 @@ impl Logins {
 
     /// Written whole to a private temp file in the same folder, then renamed over the old one.
     /// The folder is a real folder of this user's, open to nobody else; tightened once if not.
+    #[cfg(unix)]
     fn private(&self) -> Result<(), String> {
         let ours = |m: &std::fs::Metadata| m.is_dir() && m.uid() == unsafe { libc::getuid() };
         let ok = || {
@@ -406,20 +409,33 @@ impl Logins {
         ok().then_some(()).ok_or_else(|| NOT_PRIVATE.to_string())
     }
 
+    /// On Windows the person's own app data folder is theirs alone already: the folder need only
+    /// be a real one, never a link or junction to somewhere else.
+    #[cfg(windows)]
+    fn private(&self) -> Result<(), String> {
+        std::fs::symlink_metadata(&self.dir)
+            .is_ok_and(|m| m.is_dir())
+            .then_some(())
+            .ok_or_else(|| NOT_PRIVATE.to_string())
+    }
+
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         self.private()?;
         let why = |e: std::io::Error| format!("Wilco can't write its saved logins: {e}.");
         let mut f = tempfile::NamedTempFile::new_in(&self.dir).map_err(why)?;
+        #[cfg(unix)]
         f.as_file()
             .set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(why)?;
         f.write_all(bytes).map_err(why)?;
         f.as_file().sync_all().map_err(why)?;
         f.persist(self.dir.join(name)).map_err(|e| why(e.error))?;
-        // the rename itself reaches the disk
+        // the rename itself reaches the disk (Windows opens no folder as a file; NTFS logs it)
+        #[cfg(unix)]
         std::fs::File::open(&self.dir)
             .and_then(|d| d.sync_all())
-            .map_err(why)
+            .map_err(why)?;
+        Ok(())
     }
 
     fn write_rows(&self, rows: &[Row]) -> Result<(), String> {
@@ -549,6 +565,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::BTreeMap;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
@@ -726,6 +743,7 @@ mod tests {
         assert!(l.save("A", "", &signed_in()).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn files_are_private() {
         let t = private();
@@ -1179,6 +1197,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_is_not_private_is_tightened_or_refused() {
         let t = private();

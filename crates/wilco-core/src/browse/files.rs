@@ -105,11 +105,7 @@ fn too_big() -> io::Error {
 /// through a link.
 pub fn place(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let src = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(from)?;
+    let src = crate::platform::fs::open_no_follow(from)?;
     if src.metadata()?.len() > MOST_FILE {
         return Err(too_big());
     }
@@ -121,12 +117,11 @@ pub fn place(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
             1 => dir.join(&name),
             n => dir.join(format!("{stem} ({n}){ext}")),
         };
-        let mut out = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(&path)
-        {
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o644);
+        let mut out = match o.open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -250,15 +245,15 @@ pub fn sweep_parts(cache: &Path) {
 /// A fresh private folder (0700) for one browser's unfinished downloads,
 /// `<cache>/wilco/browse-downloads/<random>`.
 pub fn parts(cache: &Path) -> io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
     let base = cache.join("wilco").join("browse-downloads");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&base)?;
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&base)?;
     sweep(&base);
     let dir = base.join(super::launch::random_name());
-    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    crate::platform::fs::private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -315,6 +310,7 @@ mod tests {
         // a link in there is never followed
         let elsewhere = tempfile::tempdir().unwrap();
         fs::write(elsewhere.path().join("keep"), "x").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(elsewhere.path(), base.join("link")).unwrap();
         sweep_parts(cache.path());
         assert!(!base.join("young").exists());
@@ -324,6 +320,7 @@ mod tests {
     }
     use crate::browse::cdp::fake_browser;
     use serde_json::Value;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -393,14 +390,17 @@ mod tests {
         assert_eq!(placed, dir.join("bashrc"));
         assert!(!t.path().join(".bashrc").exists());
         // a link already standing at the name is never written through
-        let target = t.path().join("target");
-        fs::write(&target, "mine").unwrap();
-        std::os::unix::fs::symlink(&target, dir.join("x.txt")).unwrap();
-        assert_eq!(
-            place(&part("x"), &dir, "x.txt").unwrap(),
-            dir.join("x (2).txt")
-        );
-        assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
+        #[cfg(unix)]
+        {
+            let target = t.path().join("target");
+            fs::write(&target, "mine").unwrap();
+            std::os::unix::fs::symlink(&target, dir.join("x.txt")).unwrap();
+            assert_eq!(
+                place(&part("x"), &dir, "x.txt").unwrap(),
+                dir.join("x (2).txt")
+            );
+            assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
+        }
         // a part over the file cap is refused and nothing is left in the folder
         let big = t.path().join("big");
         fs::File::create(&big)
@@ -411,6 +411,7 @@ mod tests {
         assert!(!dir.join("big.iso").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn placed_files_are_not_executable() {
         let t = tempfile::tempdir().unwrap();
@@ -527,8 +528,11 @@ mod tests {
         let b = parts(&cache).unwrap();
         assert_ne!(a, b, "each browser its own");
         assert_eq!(a.parent().unwrap(), cache.join("wilco/browse-downloads"));
-        let mode = fs::metadata(&a).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&a).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        }
         // where Wilco puts it: the person's cache on disk, never the runtime folder (tmpfs)
         assert_eq!(Some(cache_dir()), dirs::cache_dir());
         if let Some(run) = dirs::runtime_dir() {
@@ -625,9 +629,12 @@ mod tests {
             Err("gone.pdf is not a file.".into())
         );
         // never through a link, even to a file
-        let link = t.path().join("link.pdf");
-        std::os::unix::fs::symlink(&small, &link).unwrap();
-        assert_eq!(uploads_ok(&[link]), Err("link.pdf is not a file.".into()));
+        #[cfg(unix)]
+        {
+            let link = t.path().join("link.pdf");
+            std::os::unix::fs::symlink(&small, &link).unwrap();
+            assert_eq!(uploads_ok(&[link]), Err("link.pdf is not a file.".into()));
+        }
         // a name with direction marks is shown cleaned
         let odd = t.path().join("a\u{202e}fdp.exe");
         assert_eq!(uploads_ok(&[odd]), Err("afdp.exe is not a file.".into()));

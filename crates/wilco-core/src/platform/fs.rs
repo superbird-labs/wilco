@@ -151,6 +151,36 @@ pub fn create_private(p: &Path) -> io::Result<std::fs::File> {
     o.open(p)
 }
 
+/// What [`open_no_follow`] says of a link.
+pub const LINK: &str = "It is a link, and Wilco opens no file through a link.";
+
+/// Opens file `p` to read, never through a link at its end: a symlink, or a reparse point (a
+/// junction, a symlink) on Windows, is refused.
+pub fn open_no_follow(p: &Path) -> io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW);
+        o.open(p)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        // the reparse point itself is opened (a folder's too), and then refused
+        o.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0);
+        let f = o.open(p)?;
+        if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(io::Error::other(LINK));
+        }
+        Ok(f)
+    }
+}
+
 /// Moves `from` to `to` in one step, never over anything already at `to` (AlreadyExists).
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -233,6 +263,37 @@ pub fn open_path(p: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_never_followed() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("f"), "x").unwrap();
+        std::os::unix::fs::symlink(t.path().join("f"), t.path().join("l")).unwrap();
+        assert!(open_no_follow(&t.path().join("l")).is_err());
+        assert!(open_no_follow(&t.path().join("f")).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reparse_point_is_never_followed() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, j) = (t.path().join("d"), t.path().join("j"));
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("f"), "x").unwrap();
+        let made = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&j)
+            .arg(&d)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let e = open_no_follow(&j).unwrap_err();
+        assert_eq!(e.to_string(), LINK);
+        assert!(open_no_follow(&d.join("f")).is_ok());
+    }
 
     #[test]
     fn rename_no_replace_never_overwrites() {

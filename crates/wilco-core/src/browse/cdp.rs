@@ -502,14 +502,14 @@ pub(crate) fn fake_browser(
     answers: impl Fn(&Value) -> Option<Value> + Send + 'static,
 ) -> (Arc<Cdp>, Sent, impl Fn(Value)) {
     use std::io::BufRead;
-    let (cdp_reads, mut to_cdp) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (cdp_reads, mut to_cdp) = std::io::pipe().unwrap();
     let events = Mutex::new(to_cdp.try_clone().unwrap());
     let tell = move |m: Value| {
         let mut b = serde_json::to_vec(&m).unwrap();
         b.push(0);
         events.lock().unwrap().write_all(&b).unwrap();
     };
-    let (cdp_writes, from_cdp) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (from_cdp, cdp_writes) = std::io::pipe().unwrap();
     let cdp = Cdp::over(cdp_reads, cdp_writes);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -537,7 +537,8 @@ pub(crate) fn fake_browser(
     (cdp, rx, tell)
 }
 
-#[cfg(test)]
+// its pipes time out, which only unix sockets do
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::BufRead;

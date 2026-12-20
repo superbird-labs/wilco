@@ -81,7 +81,7 @@ fn start_with(
     let (address, host) = address_of(site).ok_or(NOT_A_SITE)?;
     let fence = proxy::start(Arc::new(Mutex::new(home)), names)
         .map_err(|e| format!("Could not start the sign-in browser's network fence: {e}"))?;
-    let launched = launch::launch(cmd, runtime, fence.addr)?;
+    let launched = launch::launch_shown(cmd, runtime, fence.addr)?;
     let cdp = launched.cdp.clone();
     let say = |e: super::cdp::CdpError| e.to_string();
     let tabs: Arc<Mutex<(bool, HashSet<String>)>> = Arc::default();

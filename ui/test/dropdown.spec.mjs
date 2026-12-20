@@ -5314,14 +5314,14 @@ test('browse_row_only_when_it_works_and_says_why', async () => {
   await page.screenshot({ path: `${SHOTS}/dropdown-browse-off.png` });
 });
 
-test('with no private desk, the Browse line says the crew has a browser of its own', async () => {
+test('with no private desk, the Browse line says the crew browses in the background', async () => {
   const line = 'There is no private desk on macOS: Use this computer works on your screen.';
   const page = await open({ ...BWORK, replies: { ...BWORK.replies, can: { private_desk: line } } });
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
   await page.fill('#q', '/browse');
   await page.press('#q', 'Enter');
   await bTray(page).waitFor();
-  assert.equal(await page.locator('.foot .ready .line').innerText(), 'Qwen3.6 browses in a browser of its own');
+  assert.equal(await page.locator('.foot .ready .line').innerText(), 'Qwen3.6 browses in the background');
 });
 
 test('slash_browse_runs_the_browse_job_with_the_task', async () => {

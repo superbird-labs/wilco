@@ -56,9 +56,7 @@ impl Shared {
             checking: Mutex::new(None),
             #[cfg(target_os = "linux")]
             shop: Mutex::new(None),
-            #[cfg(unix)]
             browse: Default::default(),
-            #[cfg(unix)]
             signing: Mutex::new(None),
         }
     }
@@ -122,10 +120,8 @@ pub(crate) struct Shared {
     #[cfg(target_os = "linux")]
     pub(crate) shop: Mutex<Option<crate::workshop::Open>>,
     /// The crew's browser and the person's Browse switch.
-    #[cfg(unix)]
     pub(crate) browse: Arc<wilco_core::browse::Slot>,
     /// Signing in to a site by hand on the desk, until Save this login or Cancel.
-    #[cfg(unix)]
     pub(crate) signing: Mutex<Option<crate::browse::Signing>>,
 }
 
@@ -471,7 +467,6 @@ pub(crate) fn stop_answer(state: &Shared) {
         a.stop();
     }
     // a keyring unlock dialog waited on is given up
-    #[cfg(unix)]
     crate::browse::KEYRING_STOP.store(true, Ordering::SeqCst);
     let desk_or_none = match state.working.lock().unwrap().as_ref() {
         Some(w) => {
@@ -482,12 +477,9 @@ pub(crate) fn stop_answer(state: &Shared) {
     };
     // Stop ends a Browse job and closes the crew's browser with it, or an idle one; the working
     // lock is let go first (the idle closer holds the crew, then working)
-    #[cfg(unix)]
     if desk_or_none {
         crate::browse::close_soon(&state.browse);
     }
-    #[cfg(not(unix))]
-    let _ = desk_or_none;
     if let Some(c) = state.checking.lock().unwrap().as_ref() {
         c.store(true, Ordering::SeqCst);
     }
@@ -808,10 +800,8 @@ pub(crate) fn quit(app: &AppHandle) {
     }
     #[cfg(target_os = "linux")]
     crate::workshop::close(app);
-    #[cfg(unix)]
     crate::browse::close(&shared.browse);
     // a sign-in under way keeps nothing
-    #[cfg(unix)]
     crate::browse::cancel_login(&shared);
     say_state("off");
     #[cfg(target_os = "linux")]
@@ -929,9 +919,7 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             checking: Mutex::new(None),
             #[cfg(target_os = "linux")]
             shop: Mutex::new(None),
-            #[cfg(unix)]
             browse: crate::browse::slot(),
-            #[cfg(unix)]
             signing: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
@@ -1016,39 +1004,22 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::working::open_app,
             #[cfg(target_os = "linux")]
             crate::working::desk_up,
-            #[cfg(unix)]
             crate::browse::browse_view,
-            #[cfg(unix)]
             crate::browse::browse_take_over,
-            #[cfg(unix)]
             crate::browse::browse_give_back,
-            #[cfg(unix)]
             crate::browse::browse_mode,
-            #[cfg(unix)]
             crate::browse::browse_dialog,
-            #[cfg(unix)]
             crate::browse::browse_held,
-            #[cfg(unix)]
             crate::browse::login_add,
-            #[cfg(unix)]
             crate::browse::login_save,
-            #[cfg(unix)]
             crate::browse::login_cancel,
-            #[cfg(unix)]
             crate::browse::logins,
-            #[cfg(unix)]
             crate::browse::login_set,
-            #[cfg(unix)]
             crate::browse::login_remove,
-            #[cfg(unix)]
             crate::browse::browse_pick_login,
-            #[cfg(unix)]
             crate::browse::browse_about,
-            #[cfg(unix)]
             crate::browse::browser_to_get,
-            #[cfg(unix)]
             crate::browse::get_browser,
-            #[cfg(unix)]
             crate::browse::stop_get_browser,
             crate::sheets::keep_call_sheet,
             crate::settings::settings,
@@ -1159,15 +1130,12 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             if let Some(rt) = wilco_core::platform::fs::runtime_dir() {
                 wilco_core::browse::launch::sweep(&rt.join("wilco/desk"));
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             if let Some(d) = crate::browse::profiles_dir() {
                 wilco_core::browse::launch::sweep(&d);
             }
-            #[cfg(unix)]
             wilco_core::browse::files::sweep_parts(&wilco_core::browse::files::cache_dir());
-            #[cfg(unix)]
             let _ = crate::browse::APP.set(handle.clone());
-            #[cfg(unix)]
             crate::browse::idle_closer(handle.clone());
             // logout or `wilco quit` (SIGTERM, SIGHUP) quits like the menu does
             let h = handle.clone();

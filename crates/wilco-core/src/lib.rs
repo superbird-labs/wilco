@@ -2,7 +2,6 @@
 pub mod anthropic;
 pub mod apps;
 pub mod ask;
-#[cfg(unix)]
 pub mod browse;
 pub mod calls;
 pub mod card;
@@ -28,12 +27,10 @@ pub mod link;
 pub mod listen;
 pub mod live;
 pub mod machine;
-#[cfg(unix)]
 mod marks;
 pub mod models;
 pub mod modelscope;
 // the fence Browse and the workshop connect through
-#[cfg(unix)]
 pub mod net;
 pub mod nudge;
 pub mod passages;

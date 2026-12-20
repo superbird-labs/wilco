@@ -106,6 +106,12 @@ fn the_voice_goes_into_the_room_and_the_mic_comes_out_of_it() {
             "the player ends when its sound has been played: {:?}",
             began.elapsed()
         );
+        // the recorder still has the room's last mic pieces to write: stop it once it has them
+        let until = Instant::now() + Duration::from_secs(3);
+        let len = || std::fs::metadata(&out).map_or(0, |m| m.len());
+        while len() <= 44 + 16000 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         unsafe { libc::kill(rec.id() as i32, libc::SIGINT) };
         assert!(rec.wait().unwrap().success());
         // what the player left in the FIFO reaches the speaker side before the room ends

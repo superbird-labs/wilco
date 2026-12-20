@@ -141,7 +141,6 @@ pub fn set_open(open: bool) {
         // every way the panel goes says no to a waiting step
         let shared = w.state::<crate::app::Shared>();
         crate::working::say_no(&shared.working);
-        #[cfg(unix)]
         crate::browse::say_no(&shared);
     }
     wilco_core::status::board().poke();

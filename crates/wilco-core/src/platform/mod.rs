@@ -122,9 +122,9 @@ pub fn can_on(t: Target) -> Can {
         (Os::Windows, _) => Can {
             draw: None,
             voice: None,
-            browse: Some("Browse is not on Windows yet."),
+            browse: None,
             get_browser: None,
-            saved_logins: Some("Saved logins are not on Windows yet."),
+            saved_logins: None,
             code: Some("The workshop is not on Windows yet."),
             private_desk: Some(
                 "There is no private desk on Windows: Use this computer works on your screen.",
@@ -251,9 +251,9 @@ mod tests {
             Can {
                 draw: None,
                 voice: None,
-                browse: Some("Browse is not on Windows yet."),
+                browse: None,
                 get_browser: None,
-                saved_logins: Some("Saved logins are not on Windows yet."),
+                saved_logins: None,
                 code: Some("The workshop is not on Windows yet."),
                 private_desk: Some(
                     "There is no private desk on Windows: Use this computer works on your screen."

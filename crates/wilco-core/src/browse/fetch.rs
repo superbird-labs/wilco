@@ -9,8 +9,8 @@ use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -138,13 +138,11 @@ pub fn fetch(
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     let part = dir.join(".part");
-    let mut out = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+    let mut o = OpenOptions::new();
+    o.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let mut out = o
         .open(&part)
         .map_err(|e| format!("Could not write {}: {e}", part.display()))?;
     if out.try_lock().is_err() {
@@ -164,7 +162,7 @@ pub fn fetch(
         if !chrome.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Err(NO_BROWSER.to_string());
         }
-        std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o755))
+        crate::platform::fs::set_runnable(&chrome, Some(0o755))
             .map_err(|e| format!("Could not unpack the browser: {e}"))?;
         place(&unpack.path().join(folder), &home)
     });
@@ -274,7 +272,7 @@ fn look_up(
 /// fetch is unpacking. A link named like one goes, never what it points at.
 fn sweep(dir: &Path) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if !e.file_name().as_bytes().starts_with(b".unpack-") {
+        if !e.file_name().to_string_lossy().starts_with(".unpack-") {
             continue;
         }
         let _ = match e.path().symlink_metadata() {
@@ -298,13 +296,14 @@ fn unzip(archive: &mut File, folder: &str, into: &Path, stop: &AtomicBool) -> Re
             return Err(STOPPED.into());
         }
         let mut f = z.by_index(i).map_err(broken)?;
-        let rel = Path::new(OsStr::from_bytes(f.name_raw())).to_path_buf();
+        let rel = path_of(f.name_raw());
         let mut parts = rel.components();
         let inside = parts.next() == Some(Component::Normal(OsStr::new(folder)))
             && rel.components().all(|c| matches!(c, Component::Normal(_)));
-        let kind = f.unix_mode().unwrap_or(0) as libc::mode_t & libc::S_IFMT;
-        let link = kind == libc::S_IFLNK;
-        let plain = f.is_dir() || (f.is_file() && (kind == 0 || kind == libc::S_IFREG));
+        // the archive's unix file kind: S_IFMT, S_IFLNK, S_IFREG
+        let kind = f.unix_mode().unwrap_or(0) & 0o170000;
+        let link = kind == 0o120000;
+        let plain = f.is_dir() || (f.is_file() && (kind == 0 || kind == 0o100000));
         if !inside || !(plain || link) {
             return Err(OUTSIDE.into());
         }
@@ -317,14 +316,19 @@ fn unzip(archive: &mut File, folder: &str, into: &Path, stop: &AtomicBool) -> Re
         if link {
             let mut to = Vec::new();
             (&mut f).take(4096).read_to_end(&mut to).map_err(unpacked)?;
-            let to = PathBuf::from(OsStr::from_bytes(&to));
+            let to = path_of(&to);
             if !link_stays_inside(&rel, &to) {
                 return Err(OUTSIDE.into());
             }
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent).map_err(unpacked)?;
             }
+            #[cfg(unix)]
             std::os::unix::fs::symlink(&to, &out).map_err(unpacked)?;
+            // Windows' zip holds none, and a link there needs rights the person may lack
+            #[cfg(windows)]
+            return Err(OUTSIDE.into());
+            #[cfg(unix)]
             continue;
         }
         if f.is_dir() {
@@ -335,13 +339,11 @@ fn unzip(archive: &mut File, folder: &str, into: &Path, stop: &AtomicBool) -> Re
             std::fs::create_dir_all(parent).map_err(unpacked)?;
         }
         // run permission as the archive gives it, nothing more (no setuid, nobody else writes)
-        let mode = f.unix_mode().map_or(0o644, |m| m & 0o755);
-        let mut w = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&out)
-            .map_err(unpacked)?;
+        let mut w = OpenOptions::new();
+        w.write(true).create_new(true);
+        #[cfg(unix)]
+        w.mode(f.unix_mode().map_or(0o644, |m| m & 0o755));
+        let mut w = w.open(&out).map_err(unpacked)?;
         let left = MOST_UNPACKED - written;
         let n = std::io::copy(&mut (&mut f).take(left + 1), &mut w).map_err(unpacked)?;
         written += n;
@@ -352,23 +354,35 @@ fn unzip(archive: &mut File, folder: &str, into: &Path, stop: &AtomicBool) -> Re
     Ok(())
 }
 
-/// A link at `rel` (inside the zip's top folder) to `to`: relative, and ending up inside that
-/// folder, by its words alone (what it passes through is checked the same way when unpacked).
+/// A zip entry's name as a path: its bytes on unix, as Linux always read them; UTF-8 elsewhere.
+fn path_of(name: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(OsStr::from_bytes(name))
+    }
+    #[cfg(windows)]
+    {
+        PathBuf::from(String::from_utf8_lossy(name).into_owned())
+    }
+}
+
+/// A link at `rel` (inside the zip's top folder) to `to`: relative, its `..` only at the start
+/// and no more of them than the folders between the link and the top folder. A `..` after a
+/// name could pass through a link, whose words say nothing of where it leads.
 fn link_stays_inside(rel: &Path, to: &Path) -> bool {
-    let mut depth = rel.components().count() as i64 - 1; // the folder the link sits in
+    let room = rel.components().count() as i64 - 2; // folders between the link and the top
+    let mut ups = 0;
+    let mut named = false;
     for c in to.components() {
         match c {
-            Component::Normal(_) => depth += 1,
+            Component::ParentDir if !named => ups += 1,
+            Component::Normal(_) => named = true,
             Component::CurDir => {}
-            Component::ParentDir => depth -= 1,
             _ => return false,
         }
-        // depth 0 is the zip's top folder itself: leaving it is never allowed
-        if depth < 1 {
-            return false;
-        }
     }
-    true
+    ups <= room
 }
 
 /// Some folder on the way to `rel` under `into` is a link.
@@ -395,6 +409,7 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::io::Write;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::Ordering;
 
@@ -483,8 +498,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(chrome, root.path().join("browser/chrome-linux64/chrome"));
-        let mode = std::fs::metadata(&chrome).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o755, "made runnable");
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(&chrome).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "made runnable");
+        }
         assert_eq!(std::fs::read(&chrome).unwrap(), b"#!/bin/false\n");
         assert_eq!(
             left(root.path()),
@@ -596,6 +614,7 @@ mod tests {
         assert_eq!(cft(LINUX).unwrap().2, PIN_SHA256);
     }
 
+    #[cfg(unix)]
     /// A zip of a Mac app: its frameworks hold links such as Versions/Current -> A.
     fn app_zip(link_to: &str) -> Vec<u8> {
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -616,10 +635,12 @@ mod tests {
         z.finish().unwrap().into_inner()
     }
 
+    #[cfg(unix)]
     fn serve_as(body: Vec<u8>, tail: &str) -> String {
         serve(body).replace("/linux64/chrome-linux64.zip", tail)
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_zip_symlink_inside_the_app_is_kept_and_one_pointing_out_is_refused() {
         let root = tempfile::tempdir().unwrap();
@@ -640,7 +661,54 @@ mod tests {
         );
         assert_eq!(std::fs::read_link(&current).unwrap(), Path::new("A"));
         assert_eq!(std::fs::read(current.join("F")).unwrap(), b"lib");
-        // a link that stays inside, and then an entry written through it
+        // words that seem to come back inside: b -> ../../c, then a -> b/../../.. leaves the folder
+        for links in [
+            &[("q/b", "../../c"), ("q/a", "b/../../..")][..],
+            &[("x", "y/../../..")][..],
+        ] {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let o = zip::write::SimpleFileOptions::default();
+            for (at, to) in links {
+                z.add_symlink(format!("chrome-mac-arm64/p/{at}"), *to, o)
+                    .unwrap();
+            }
+            let body = z.finish().unwrap().into_inner();
+            let root2 = tempfile::tempdir().unwrap();
+            let from = serve_as(body.clone(), "/mac-arm64/chrome-mac-arm64.zip");
+            let said = fetch(
+                MAC,
+                root2.path(),
+                &from,
+                &sha(&body),
+                &AtomicBool::new(false),
+                &mut quiet,
+            );
+            assert_eq!(said, Err(OUTSIDE.into()), "{links:?}");
+        }
+        // a link that stays inside, then an entry written through it
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        z.add_directory("chrome-mac-arm64/sub", o).unwrap();
+        z.add_symlink("chrome-mac-arm64/l", "sub", o).unwrap();
+        z.start_file("chrome-mac-arm64/l/evil", o).unwrap();
+        z.write_all(b"x").unwrap();
+        let body = z.finish().unwrap().into_inner();
+        let root2 = tempfile::tempdir().unwrap();
+        let from = serve_as(body.clone(), "/mac-arm64/chrome-mac-arm64.zip");
+        let said = fetch(
+            MAC,
+            root2.path(),
+            &from,
+            &sha(&body),
+            &AtomicBool::new(false),
+            &mut quiet,
+        );
+        assert_eq!(said, Err(OUTSIDE.into()), "written through an inside link");
+        assert!(!root2
+            .path()
+            .join("browser/chrome-mac-arm64/sub/evil")
+            .exists());
+        // a link that leaves, and then an entry written through it
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let o = zip::write::SimpleFileOptions::default();
         z.add_symlink("chrome-mac-arm64/up", "..", o).unwrap();
@@ -769,6 +837,7 @@ mod tests {
         let bin = t.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("brave"), "").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(bin.join("brave"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         let said = get_in(
@@ -784,6 +853,7 @@ mod tests {
         assert!(!t.path().join("data").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn stale_unpack_folders_are_swept() {
         let root = tempfile::tempdir().unwrap();

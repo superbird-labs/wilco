@@ -6,8 +6,9 @@ use serde_json::json;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::net::SocketAddr;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -125,8 +126,17 @@ fn find_on(t: Target, env: &dyn Fn(&str) -> Option<String>, data_root: &Path) ->
 }
 
 fn runs(p: &Path) -> bool {
-    p.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    // no run bit on Windows: a file is enough
+    #[cfg(windows)]
+    {
+        p.is_file()
+    }
 }
 
 /// [`find`] on Linux with `path` as `PATH`.
@@ -141,8 +151,10 @@ pub(crate) fn find_in(path: &OsStr, data_root: &Path) -> Option<PathBuf> {
     find_on(linux, &|k| (k == "PATH").then(|| path.clone()), data_root)
 }
 
-pub fn flags(profile: &Path, proxy: SocketAddr) -> Vec<String> {
-    vec![
+/// The browser's flags. `shown`: a window the person sees (a sign-in); off Linux every other
+/// browser is headless, the private desk's counterpart there.
+pub fn flags(profile: &Path, proxy: SocketAddr, shown: bool) -> Vec<String> {
+    let mut f = vec![
         format!("--user-data-dir={}", profile.display()),
         "--remote-debugging-pipe".into(),
         #[cfg(target_os = "linux")]
@@ -177,9 +189,21 @@ pub fn flags(profile: &Path, proxy: SocketAddr) -> Vec<String> {
         // the owner's Google check (2026-12-20): Google's sign-in refuses a browser whose
         // navigator.webdriver is on ("This browser or app may not be secure")
         "--disable-blink-features=AutomationControlled".into(),
-        // the first window opens blank, not the new tab page, which fetches from Google
-        "about:blank".into(),
-    ]
+    ];
+    if cfg!(not(target_os = "linux")) && !shown {
+        f.push("--headless=new".into());
+    }
+    #[cfg(target_os = "linux")]
+    let _ = shown;
+    // the first window opens blank, not the new tab page, which fetches from Google
+    f.push("about:blank".into());
+    f
+}
+
+/// Chrome's flag for a DevTools pipe on two inherited Windows handles: it reads `read` and
+/// writes `write`.
+pub fn io_pipes_flag(read: usize, write: usize) -> String {
+    format!("--remote-debugging-io-pipes={read},{write}")
 }
 
 pub struct Launched {
@@ -188,8 +212,12 @@ pub struct Launched {
     pub version: String,
     /// None once closed. Its pid is the process group's id.
     child: Option<Child>,
+    /// The browser and everything it starts, ended together on close (Windows has no groups).
+    #[cfg(windows)]
+    job: Option<crate::platform::job::Job>,
 }
 
+#[cfg(unix)]
 /// A pipe whose two ends sit at fd 10 or above, close-on-exec: never on 3 or 4, so the
 /// `dup2` into the child's 3 and 4 cannot clobber one end with the other.
 fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
@@ -233,38 +261,47 @@ pub(super) fn random_name() -> String {
 /// The browsers' shared log, appended to; past 1 MB it starts over, so it never grows for good in
 /// the runtime folder (memory).
 fn log_file(path: &Path) -> std::io::Result<File> {
-    let big = std::fs::metadata(path).is_ok_and(|m| m.len() > 1 << 20);
+    // emptied through a handle of its own: Windows refuses set_len on an append-only one
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > 1 << 20) {
+        File::create(path)?;
+    }
     File::options()
         .create(true)
         .append(true)
         .truncate(false)
         .open(path)
-        .and_then(|f| {
-            if big {
-                f.set_len(0)?;
-            }
-            Ok(f)
-        })
 }
 
 /// Starts `cmd` (the browser, already pointed at the desk) with a fresh profile in `runtime`,
 /// the pipe on fds 3/4 and only our flags after its own, and checks it used that profile.
-pub fn launch(mut cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Launched, String> {
+pub fn launch(cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Launched, String> {
+    launch_as(cmd, runtime, proxy, false)
+}
+
+/// [`launch`] in a window the person sees: off Linux, only for signing in.
+pub fn launch_shown(cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Launched, String> {
+    launch_as(cmd, runtime, proxy, true)
+}
+
+fn launch_as(
+    mut cmd: Command,
+    runtime: &Path,
+    proxy: SocketAddr,
+    shown: bool,
+) -> Result<Launched, String> {
     let log_path = runtime.join("browse.log");
     let did_not_start = format!(
         "The browser did not start. Its log is in {}.",
         log_path.display()
     );
     let profile = runtime.join(format!("browse-{}", random_name()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&profile)
-        .map_err(|e| format!("Could not make the crew's browser profile: {e}"))?;
+    let private = crate::platform::fs::private_dir;
+    private(&profile).map_err(|e| format!("Could not make the crew's browser profile: {e}"))?;
     let started = Instant::now();
     let spawned = (|| {
         // no guessing the next page, no search engine: the browser opens no connection unasked
         let default = profile.join("Default");
-        std::fs::DirBuilder::new().mode(0o700).create(&default)?;
+        private(&default)?;
         std::fs::write(default.join("Preferences"), PREFERENCES)?;
         let kept: Vec<_> = PASSES
             .iter()
@@ -274,7 +311,28 @@ pub fn launch(mut cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Lau
                 Some((k, v?))
             })
             .collect();
-        cmd.env_clear().envs(kept).env("PATH", "/usr/bin:/bin");
+        cmd.env_clear().envs(kept);
+        #[cfg(unix)]
+        cmd.env("PATH", "/usr/bin:/bin");
+        // what Windows itself needs to start a program (Winsock reads SystemRoot), and its own
+        // folders on PATH
+        #[cfg(windows)]
+        {
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+            let mut path = std::path::PathBuf::from(&root)
+                .join("System32")
+                .into_os_string();
+            path.push(";");
+            path.push(&root);
+            cmd.env("SystemRoot", &root)
+                .env("windir", &root)
+                .env("PATH", path);
+            if let Some(d) = std::env::var_os("SystemDrive") {
+                cmd.env("SystemDrive", d);
+            }
+            cmd.env("TEMP", profile.join("cache"))
+                .env("TMP", profile.join("cache"));
+        }
         // its own HOME and XDG folders: no wrapper reads the person's *-flags.conf, NSS never
         // opens the real ~/.pki
         for (var, dir) in [
@@ -284,34 +342,15 @@ pub fn launch(mut cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Lau
             ("XDG_DATA_HOME", "data"),
         ] {
             let dir = profile.join(dir);
-            std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            private(&dir)?;
             cmd.env(var, dir);
         }
         let log = log_file(&log_path)?;
-        let (to_browser_r, to_browser_w) = pipe()?;
-        let (from_browser_r, from_browser_w) = pipe()?;
-        let (fd3, fd4) = (to_browser_r.as_raw_fd(), from_browser_w.as_raw_fd());
-        // SAFETY: only dup2 between fork and exec, which is async-signal-safe
-        unsafe {
-            cmd.pre_exec(move || {
-                // dup2 leaves 3 and 4 open across exec; every other fd stays close-on-exec
-                if libc::dup2(fd3, 3) < 0 || libc::dup2(fd4, 4) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        cmd.args(flags(&profile, proxy))
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log);
-        let child = cmd.spawn()?;
-        // the browser's ends now live in the browser only, so its exit closes the pipe
-        drop((to_browser_r, from_browser_w));
-        Ok::<_, std::io::Error>((child, File::from(from_browser_r), File::from(to_browser_w)))
+        spawn(cmd, flags(&profile, proxy, shown), log)
     })();
-    let (child, from_browser, to_browser) = match spawned {
+    #[cfg(unix)]
+    let spawned = spawned.map(|(child, from, to)| (child, from, to, ()));
+    let (child, from_browser, to_browser, _job) = match spawned {
         Ok(s) => s,
         Err(_) => {
             let _ = std::fs::remove_dir_all(&profile);
@@ -323,6 +362,8 @@ pub fn launch(mut cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Lau
         profile,
         version: String::new(),
         child: Some(child),
+        #[cfg(windows)]
+        job: Some(_job),
     };
     match b.cdp.send("Browser.getVersion", json!({}), None, START) {
         Ok(v) => b.version = v["product"].as_str().unwrap_or_default().to_string(),
@@ -339,13 +380,90 @@ pub fn launch(mut cmd: Command, runtime: &Path, proxy: SocketAddr) -> Result<Lau
     Ok(b)
 }
 
+/// Starts the browser with the DevTools pipe on its fds 3 and 4, in a process group of its own.
+#[cfg(unix)]
+fn spawn(mut cmd: Command, flags: Vec<String>, log: File) -> std::io::Result<(Child, File, File)> {
+    let (to_browser_r, to_browser_w) = pipe()?;
+    let (from_browser_r, from_browser_w) = pipe()?;
+    let (fd3, fd4) = (to_browser_r.as_raw_fd(), from_browser_w.as_raw_fd());
+    // SAFETY: only dup2 between fork and exec, which is async-signal-safe
+    unsafe {
+        cmd.pre_exec(move || {
+            // dup2 leaves 3 and 4 open across exec; every other fd stays close-on-exec
+            if libc::dup2(fd3, 3) < 0 || libc::dup2(fd4, 4) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    cmd.args(flags)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    let child = cmd.spawn()?;
+    // the browser's ends now live in the browser only, so its exit closes the pipe
+    drop((to_browser_r, from_browser_w));
+    Ok((child, File::from(from_browser_r), File::from(to_browser_w)))
+}
+
+/// Starts the browser with the DevTools pipe on two inherited handles, in a job of its own that
+/// ends it and all it starts when closed.
+#[cfg(windows)]
+fn spawn(
+    mut cmd: Command,
+    flags: Vec<String>,
+    log: File,
+) -> std::io::Result<(Child, File, File, crate::platform::job::Job)> {
+    use std::os::windows::io::{AsRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+    let (to_browser_r, to_browser_w) = std::io::pipe()?;
+    let (from_browser_r, from_browser_w) = std::io::pipe()?;
+    // only the browser's ends are inherited; ours stay as std made them, not inheritable
+    // shortcut: a process another thread spawns while these are inheritable inherits them too;
+    // use PROC_THREAD_ATTRIBUTE_HANDLE_LIST if a stray end ever keeps a browser's pipe open
+    for h in [to_browser_r.as_raw_handle(), from_browser_w.as_raw_handle()] {
+        // SAFETY: a handle this function owns
+        unsafe { SetHandleInformation(HANDLE(h), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
+            .map_err(std::io::Error::other)?;
+    }
+    let (r, w) = (
+        to_browser_r.as_raw_handle() as usize,
+        from_browser_w.as_raw_handle() as usize,
+    );
+    let job = crate::platform::job::Job::new(true, None, None)?;
+    cmd.args(flags)
+        .arg(io_pipes_flag(r, w))
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    let child = cmd.spawn()?;
+    // shortcut: what the browser starts before it is in the job is only in Wilco's own job (it
+    // ends with Wilco, not on close); start it suspended if one is ever seen left behind
+    if let Err(e) = job.add(&child) {
+        let mut child = child;
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
+    drop((to_browser_r, from_browser_w));
+    Ok((
+        child,
+        File::from(OwnedHandle::from(from_browser_r)),
+        File::from(OwnedHandle::from(to_browser_w)),
+        job,
+    ))
+}
+
 /// Whether anything is left in process group `pgid`.
+#[cfg(unix)]
 fn group_alive(pgid: i32) -> bool {
     // SAFETY: signal 0 only asks
     unsafe { libc::killpg(pgid, 0) == 0 }
 }
 
 /// Whether a command line (NUL- or space-separated) names `path` itself or a file in it.
+#[cfg(unix)]
 fn names(cmdline: &[u8], path: &[u8]) -> bool {
     let sep = |b: Option<&u8>| matches!(b, None | Some(0 | b' ' | b'='));
     cmdline.windows(path.len()).enumerate().any(|(i, w)| {
@@ -357,7 +475,7 @@ fn names(cmdline: &[u8], path: &[u8]) -> bool {
 
 /// This user's processes whose command line names `profile`: what left the group (crashpad
 /// calls setsid) still belongs to this browser.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn naming(profile: &Path) -> Vec<i32> {
     let path = profile.as_os_str().as_encoded_bytes();
     // SAFETY: getuid cannot fail
@@ -372,7 +490,7 @@ fn naming(profile: &Path) -> Vec<i32> {
 }
 
 /// No /proc on a Mac: `ps` lists each process's pid, owner and command line (one, or all).
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn processes(pid: Option<i32>) -> Vec<(i32, u32, Vec<u8>)> {
     let mut ps = Command::new("/bin/ps");
     ps.args(["-ww", "-o", "pid=,uid=,command="]);
@@ -399,7 +517,7 @@ fn processes(pid: Option<i32>) -> Vec<(i32, u32, Vec<u8>)> {
 }
 
 /// Sends `sig` to `pid` if it still names `profile`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn signal_naming(pid: i32, profile: &Path, sig: i32) -> bool {
     let path = profile.as_os_str().as_encoded_bytes();
     // shortcut: no pidfd on a Mac, so a pid reused between this look and the signal could be
@@ -458,6 +576,7 @@ fn signal_naming(pid: i32, profile: &Path, sig: i32) -> bool {
         } == 0
 }
 
+#[cfg(unix)]
 /// Ends every process `naming` finds: TERM, up to 2 s, then KILL. Not our children, so their
 /// new parent reaps them.
 fn end_naming(profile: &Path) {
@@ -490,6 +609,8 @@ pub fn sweep(runtime: &Path) {
         let ours = e.file_name().to_string_lossy().starts_with("browse-");
         // the entry's own type: a link is never followed
         if ours && e.file_type().is_ok_and(|t| t.is_dir()) {
+            // on Windows the browser died with the Wilco whose job held it
+            #[cfg(unix)]
             end_naming(&e.path());
             let _ = std::fs::remove_dir_all(e.path());
         }
@@ -510,10 +631,38 @@ impl Launched {
         let Some(mut child) = self.child.take() else {
             return;
         };
-        let pgid = child.id() as i32;
         let _ = self
             .cdp
             .send("Browser.close", json!({}), None, Duration::from_secs(3));
+        #[cfg(unix)]
+        self.end_group(&mut child);
+        #[cfg(windows)]
+        {
+            let end = Instant::now() + Duration::from_secs(3);
+            while child.try_wait().is_ok_and(|s| s.is_none()) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // renderers and helpers left behind a closed browser go with its job
+            if let Some(job) = self.job.take() {
+                job.kill();
+            }
+            let _ = child.wait();
+            // the files of processes just ended are let go a moment later
+            let end = Instant::now() + Duration::from_secs(2);
+            while std::fs::remove_dir_all(&self.profile).is_err()
+                && self.profile.exists()
+                && Instant::now() < end
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+
+    /// The main process and its whole group, then what left the group naming the profile.
+    #[cfg(unix)]
+    fn end_group(&self, child: &mut Child) {
+        let pgid = child.id() as i32;
         // the main process reaped as soon as it exits, so a zombie never counts as the group
         let gone_within = |child: &mut Child, limit: Duration, whole: bool| {
             let end = Instant::now() + limit;
@@ -528,19 +677,18 @@ impl Launched {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        gone_within(&mut child, Duration::from_secs(3), false);
+        gone_within(child, Duration::from_secs(3), false);
         // renderers, zygotes and crashpad stay behind a closed browser: the group goes too
         if group_alive(pgid) {
             // SAFETY: pgid is the group the browser was started in
             unsafe { libc::killpg(pgid, libc::SIGTERM) };
         }
-        if !gone_within(&mut child, Duration::from_secs(2), true) {
+        if !gone_within(child, Duration::from_secs(2), true) {
             // SAFETY: as above
             unsafe { libc::killpg(pgid, libc::SIGKILL) };
         }
         let _ = child.wait();
         end_naming(&self.profile);
-        let _ = std::fs::remove_dir_all(&self.profile);
     }
 }
 
@@ -570,6 +718,7 @@ mod tests {
         writeln!(log_file(&p).unwrap(), "next").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "next\n");
     }
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[cfg(target_os = "linux")]
@@ -578,6 +727,7 @@ mod tests {
         let f = flags(
             Path::new("/run/desk/browse-ab12"),
             "127.0.0.1:4321".parse().unwrap(),
+            false,
         );
         assert_eq!(
             f,
@@ -620,6 +770,7 @@ mod tests {
     fn program(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -630,6 +781,8 @@ mod tests {
         let fetched = data.join("browser/chrome-linux64/chrome");
         program(&bin.join("brave"));
         program(&fetched);
+        // no run bit on Windows: there any file is one
+        #[cfg(unix)]
         std::fs::write(bin.join("chromium"), "not a program").unwrap();
         assert_eq!(
             find_in(bin.as_os_str(), &data),
@@ -640,6 +793,7 @@ mod tests {
         assert_eq!(find_in(OsStr::new(""), t.path()), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn names_matches_the_exact_path_only() {
         let p = b"/run/d/browse-ab";
@@ -655,6 +809,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_pid_is_signalled_only_while_it_still_names_the_profile() {
         let t = tempfile::tempdir().unwrap();
@@ -683,6 +838,7 @@ mod tests {
         assert!(!signal_naming(pid, &profile, libc::SIGKILL), "gone");
     }
 
+    #[cfg(unix)]
     #[test]
     fn stale_profiles_and_what_still_names_them_go_at_start() {
         let t = tempfile::tempdir().unwrap();
@@ -808,8 +964,28 @@ mod tests {
     }
 
     #[test]
+    fn the_pipe_flag_names_both_handles() {
+        assert_eq!(
+            io_pipes_flag(0x1a4, 0x1b0),
+            "--remote-debugging-io-pipes=420,432"
+        );
+    }
+
+    #[test]
+    fn off_linux_the_crew_browses_headless_and_only_a_sign_in_shows() {
+        let f = |shown| flags(Path::new("/p"), "127.0.0.1:1".parse().unwrap(), shown);
+        let headless = |v: Vec<String>| v.iter().any(|a| a == "--headless=new");
+        // the private desk's counterpart: never a window on the person's screen
+        assert_eq!(headless(f(false)), cfg!(not(target_os = "linux")));
+        assert!(
+            !headless(f(true)),
+            "the person signs in on a window they see"
+        );
+    }
+
+    #[test]
     fn no_wayland_flag_off_linux() {
-        let f = flags(Path::new("/p"), "127.0.0.1:1".parse().unwrap());
+        let f = flags(Path::new("/p"), "127.0.0.1:1".parse().unwrap(), false);
         let wayland = f.iter().any(|a| a == "--ozone-platform=wayland");
         assert_eq!(wayland, cfg!(target_os = "linux"));
         // a Mac's Chrome would ask for the Keychain's "Chrome Safe Storage" the first time

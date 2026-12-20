@@ -158,7 +158,6 @@ fn no_computer(kind: &str, desk_up: bool, yours: bool) -> Option<&'static str> {
     (kind == "computer" && !desk_up && !yours).then_some(NO_DESK)
 }
 
-#[cfg(unix)]
 /// A computer job's messages: the task alone. Earlier answers may carry words from a page or
 /// a document (removed since or not); none of them reach the model that acts.
 fn computer_messages(messages: &[(String, String)]) -> Result<Vec<Value>, String> {
@@ -515,8 +514,8 @@ fn start_work(
             let (mut job, signed_out) = match browse {
                 #[cfg(target_os = "linux")]
                 true => browse_job(&state, &m, ctx, &messages, &*desk.ok_or(NO_DESK)?)?,
-                // no private desk on a Mac: the browser opens beside the person's windows
-                #[cfg(target_os = "macos")]
+                // no private desk on a Mac: the crew's browser runs headless
+                #[cfg(not(target_os = "linux"))]
                 true => browse_job(&state, &m, ctx, &messages, &())?,
                 _ => (
                     job_now(&kind, &m, ctx, tools, &messages, &state.attached, desk)?,
@@ -571,7 +570,6 @@ fn start_work(
             }
             // a step that saved a PDF offers Read it under its tile
             let read = match &p {
-                #[cfg(unix)]
                 Piece::StepDone { id, .. } if browse => {
                     let saved = s.browse.saved.lock().unwrap().take();
                     crate::browse::read_it(saved).map(|path| Piece::ReadIt {
@@ -580,7 +578,6 @@ fn start_work(
                     })
                 }
                 // what a failed step saved is not offered later under another
-                #[cfg(unix)]
                 Piece::StepFailed { .. } if browse => {
                     s.browse.saved.lock().unwrap().take();
                     None
@@ -612,7 +609,6 @@ fn start_work(
                 messages: msgs.clone(),
             });
         }
-        #[cfg(unix)]
         if browse {
             // the 10 minutes without a Browse job start now; Sessions name the login it used
             if let Some(c) = s.browse.crew.lock().unwrap().as_mut() {
@@ -727,7 +723,6 @@ pub(crate) fn claim(state: &Shared, started: Instant, w: Working) -> Result<(), 
     Ok(())
 }
 
-#[cfg(unix)]
 /// The Browse job: the task alone, with where the crew's browser is when it is open, on the
 /// crew's browser (opened on `place` when none is).
 fn browse_job(
@@ -777,7 +772,6 @@ fn signed_out_tile(line: String) -> [Piece; 2] {
     ]
 }
 
-#[cfg(unix)]
 /// What Sessions keep of a saved login a Browse job used: its name, never its contents.
 pub(crate) fn login_step(name: &str) -> StepRecord {
     StepRecord {
@@ -1116,10 +1110,7 @@ pub async fn tools_available(app: AppHandle) -> Vec<ToolState> {
         // the platform's table says what is missing here
         #[cfg(not(target_os = "linux"))]
         let (eyes, sandbox, place) = (model_for(&state, true), None, None);
-        #[cfg(unix)]
         let browser = crate::browse::browser().is_some();
-        #[cfg(not(unix))]
-        let browser = true;
         let mut v = tools_here(who, eyes, browser);
         v.push(code_tool(sandbox, model_for(&state, false), place));
         apply_can(&mut v, &wilco_core::platform::can());
@@ -1223,8 +1214,6 @@ fn tools_here(
     eyes: Result<String, (&'static str, bool)>,
     browser: bool,
 ) -> Vec<ToolState> {
-    #[cfg(not(unix))]
-    let _ = browser;
     let tool = |id: &str, works, who, why: Option<&str>| ToolState {
         id: id.into(),
         works,
@@ -1242,7 +1231,6 @@ fn tools_here(
     // both act on the private desk with a model that sees; Browse also needs a browser
     for id in ["computer", "browse"] {
         v.push(match eyes.clone() {
-            #[cfg(unix)]
             _ if id == "browse" && !browser => ToolState {
                 fix: Some("get_browser".into()),
                 ..tool(id, false, None, Some(crate::browse::NO_BROWSER))

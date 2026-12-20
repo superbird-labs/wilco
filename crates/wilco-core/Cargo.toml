@@ -29,6 +29,10 @@ unicode-normalization = "0.1"
 zeroize = "1"
 # saved logins: sealed with a key kept in the OS keyring
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# the private folders Browse writes into
+tempfile = "3"
+# the desk's and Browse's pictures
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # the private desk: its virtual pointer and keyboard, and what its apps show (AT-SPI)
@@ -44,10 +48,6 @@ futures-lite = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# the private folders Browse writes into
-tempfile = "3"
-# the desk's and Browse's pictures
-image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # saved logins: their key in the login Keychain
@@ -56,6 +56,8 @@ keyring = { version = "3", features = ["apple-native"] }
 [target.'cfg(windows)'.dependencies]
 # job objects tie Wilco's helpers to it; the local clock and free disk space
 windows = { version = "0.62", features = ["Win32_System_JobObjects", "Win32_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_Graphics_Dxgi", "Win32_System_Registry"] }
+# saved logins: their key in Credential Manager
+keyring = { version = "3", features = ["windows-native"] }
 
 [dev-dependencies]
 tempfile = "3"
