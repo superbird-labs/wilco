@@ -5634,6 +5634,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
+ "tauri-utils",
  "tempfile",
  "tiny_http",
  "ureq 2.12.1",

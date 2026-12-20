@@ -1859,6 +1859,8 @@ mod tests {
             "alt+space",
             "ctrl+Escape",
             "ctrl+shift+Escape",
+            // Wilco's own stop keys: pressed by Wilco, they would stop its own job
+            "ctrl+alt+Escape",
             "ctrl+alt+Delete",
             "ctrl+v",
             "shift+f10",
@@ -2319,6 +2321,8 @@ mod tests {
         stuck: AtomicBool,
         /// Every action that reached the screen.
         acts: Mutex<Vec<String>>,
+        /// The window acted on is one Wilco cannot drive: each action says this line.
+        refuse: Option<&'static str>,
     }
 
     impl Fake {
@@ -2329,6 +2333,7 @@ mod tests {
                 last: Mutex::new(None),
                 stuck: AtomicBool::new(stuck),
                 acts: Mutex::new(vec![]),
+                refuse: None,
             })
         }
     }
@@ -2357,6 +2362,7 @@ mod tests {
             }])
         }
         fn focus(&self, id: i64, stop: &AtomicBool) -> Result<Window, String> {
+            self.refuse.map_or(Ok(()), |r| Err(r.to_string()))?;
             let ws = self.windows(stop)?;
             ws.into_iter().find(|w| w.id == id).ok_or("gone".into())
         }
@@ -2370,6 +2376,7 @@ mod tests {
             _: Button,
             _: &AtomicBool,
         ) -> Result<(), String> {
+            self.refuse.map_or(Ok(()), |r| Err(r.to_string()))?;
             self.clicks.lock().unwrap().push(at);
             self.acts.lock().unwrap().push("click".into());
             Ok(())
@@ -2381,6 +2388,7 @@ mod tests {
             _: bool,
             _: &AtomicBool,
         ) -> Result<(), String> {
+            self.refuse.map_or(Ok(()), |r| Err(r.to_string()))?;
             self.acts.lock().unwrap().push("scroll".into());
             Ok(())
         }
@@ -2390,10 +2398,12 @@ mod tests {
             _: &mut dyn FnMut(usize) -> Result<(), String>,
         ) -> Result<(), String> {
             assert!(self.role.is_none(), "a password field is never typed into");
+            self.refuse.map_or(Ok(()), |r| Err(r.to_string()))?;
             self.acts.lock().unwrap().push("type".into());
             Ok(())
         }
         fn keys(&self, k: &Combo, _: &AtomicBool) -> Result<(), String> {
+            self.refuse.map_or(Ok(()), |r| Err(r.to_string()))?;
             self.acts.lock().unwrap().push(format!("keys {}", k.key));
             Ok(())
         }
@@ -2484,6 +2494,35 @@ mod tests {
             assert_eq!(
                 tool(name).run(&args, &no).err().as_deref(),
                 Some("Wilco could not move its panel out of the way."),
+                "{name}"
+            );
+        }
+        assert_eq!(*fake.acts.lock().unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_window_run_as_administrator_is_refused_with_its_line() {
+        use crate::platform::screen_win_math::ELEVATED;
+        let fake = Arc::new(Fake {
+            refuse: Some(ELEVATED),
+            ..Arc::try_unwrap(Fake::new(None, false)).ok().unwrap()
+        });
+        let tools = tools(fake.clone());
+        let tool = |n: &str| tools.iter().find(|t| t.name() == n).unwrap();
+        let (no, asked) = (AtomicBool::new(false), Asked { approved: &[] });
+        for (name, args) in [
+            ("click", json!({"cell": "F4"})),
+            ("scroll", json!({"cell": "F4", "direction": "down"})),
+            ("type", json!({"text": "linia"})),
+            ("keys", json!({"keys": "Return"})),
+            ("focus", json!({"window": 7})),
+        ] {
+            tool("look").run(&json!({}), &no).unwrap();
+            assert!(tool(name).asks(&args, &asked).is_some(), "{name}");
+            // the person's plain line, as Windows' refusal is
+            assert_eq!(
+                tool(name).run(&args, &no).err().as_deref(),
+                Some(ELEVATED),
                 "{name}"
             );
         }

@@ -6,6 +6,28 @@
 pub const ELEVATED: &str =
     "That window runs as administrator, so Windows does not let Wilco click or type in it. Do this step yourself.";
 
+/// Said when the window is one of Windows' own security prompts.
+pub const SECURE: &str = "That is Windows' own security prompt: Wilco never acts on it.";
+
+/// Whether Wilco may act on a top-level window of class `class` and title `title`, owned by
+/// process `pid`: never Windows' security prompts, never a window above Wilco's integrity
+/// level. `integrity(None)` is Wilco's own level, `integrity(Some(pid))` another process's.
+pub fn may_act(
+    class: &str,
+    title: &str,
+    pid: u32,
+    integrity: impl Fn(Option<u32>) -> Option<u32>,
+) -> Result<(), &'static str> {
+    if never_reachable(class, title) {
+        return Err(SECURE);
+    }
+    // medium, a normal user's, when Wilco's own cannot be read
+    let ours = integrity(None).unwrap_or(0x2000);
+    // a process Wilco cannot even read runs above it
+    let theirs = integrity(Some(pid)).unwrap_or(u32::MAX);
+    drivable(ours, theirs)
+}
+
 /// `at`, a point of the virtual screen (all screens, `(x, y, width, height)`, `at` counted from
 /// its top left), in SendInput's absolute units: 0 to 65535 across the virtual desktop.
 pub fn to_absolute(at: (u32, u32), virtual_screen: (i32, i32, i32, i32)) -> (i32, i32) {
@@ -73,6 +95,40 @@ mod tests {
         ));
         assert!(!never_reachable("Windows.UI.Core.CoreWindow", "Calculator"));
         assert!(!never_reachable("Notepad", "notes.txt - Notepad"));
+    }
+
+    #[test]
+    fn an_elevated_or_unreadable_window_is_refused_and_a_security_prompt_never_touched() {
+        const MEDIUM: u32 = 0x2000;
+        const HIGH: u32 = 0x3000;
+        let level = |admin: Option<u32>| {
+            move |p: Option<u32>| match p {
+                None => Some(MEDIUM),
+                Some(7) => admin,
+                Some(_) => Some(MEDIUM),
+            }
+        };
+        assert_eq!(may_act("Notepad", "a.txt", 7, level(Some(MEDIUM))), Ok(()));
+        assert_eq!(
+            may_act("Notepad", "a.txt", 7, level(Some(HIGH))),
+            Err(ELEVATED)
+        );
+        assert_eq!(
+            may_act("TaskManagerWindow", "Task Manager", 7, level(None)),
+            Err(ELEVATED)
+        );
+        assert_eq!(
+            may_act(
+                "Credential Dialog Xaml Host",
+                "Windows Security",
+                9,
+                level(None)
+            ),
+            Err(SECURE)
+        );
+        // Wilco itself elevated drives an elevated window
+        let both_high = |_: Option<u32>| Some(HIGH);
+        assert_eq!(may_act("Notepad", "a.txt", 7, both_high), Ok(()));
     }
 
     #[test]

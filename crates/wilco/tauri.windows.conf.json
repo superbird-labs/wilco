@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["msi", "nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "category": "Utility",
+    "shortDescription": "Every kind of AI, running on your own computer: talk, draw, listen, read aloud",
+    "resources": {
+      "../../LICENSE": "LICENSE",
+      "../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+      "../wilco-core/src/browse/LICENSE-ego-lite.txt": "LICENSE-ego-lite.txt"
+    }
+  }
+}

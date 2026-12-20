@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Wilco listens only while you talk to it or record.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Wilco sees your screen only during a job you start with Your screen, and each action asks you first.</string>
+	<key>NSAccessibilityUsageDescription</key>
+	<string>Wilco clicks and types on your screen only during a job you start with Your screen, and each action asks you first.</string>
+</dict>
+</plist>

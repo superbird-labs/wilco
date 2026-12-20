@@ -2,6 +2,7 @@
 
 All notable changes to Wilco are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+<<<<<<< ours
 ## Unreleased
 
 ### Added
@@ -42,6 +43,15 @@ Super Power Horse is now Wilco, with a new look.
 - `tools/check-no-horse.sh`, which fails if the old name is left anywhere a person can see it.
 
 ### Changed
+=======
+Installers for macOS and Windows.
+
+- macOS (Apple silicon, macOS 14 or later): a `.dmg` with Wilco in the menu bar and no Dock icon. It asks for the microphone, and for Screen Recording and Accessibility only for Your screen.
+- Windows 10 and 11 (x64): an `.msi` and a setup `.exe`.
+- CI builds both on every push. They are signed (and notarized on the Mac) once the signing keys are added; until then they are built unsigned, and the job says so.
+
+Super Power Horse is now Wilco.
+>>>>>>> theirs
 
 - The command is `wilco`, with every subcommand as before. `horse` still works for this release, as a link to `wilco`.
 - Settings and data move on the first start: `~/.config/super-power-horse` becomes `~/.config/wilco` and `~/.local/share/super-power-horse` becomes `~/.local/share/wilco`, renamed in place, never copied. If both exist, the new one is used and nothing is deleted; if the old one is on another disk it stays where it is, is used there, and the log says so. Settings that pointed into the old data folder are pointed into the new one. The key is kept, so apps already set up keep working.

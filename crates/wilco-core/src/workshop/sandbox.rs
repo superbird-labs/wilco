@@ -1732,25 +1732,58 @@ mod tests {
             .unwrap_or_default();
         #[cfg(target_os = "macos")]
         let why = match (r.exit, r.why.is_none()) {
-            // ended by a signal: the same profile run by hand says which, and sandbox-exec's own words
+            // ended by a signal: the same profile run by hand, then each network rule left out
+            // in turn, says which rule it is, with sandbox-exec's own words
             (None, true) => {
                 let tmp = tempfile::tempdir().unwrap();
-                let o = crate::platform::process::output(
-                    Command::new("/usr/bin/sandbox-exec")
-                        .args([
-                            "-p",
-                            &crate::workshop::seatbelt::profile(sb, tmp.path(), &[]),
-                        ])
-                        .args(["/bin/sh", "-c", command])
-                        .current_dir(&sb.root),
-                )
-                .unwrap();
-                format!(
-                    " (by hand: {:?}, said {:?} {:?})",
-                    o.status,
-                    String::from_utf8_lossy(&o.stdout),
-                    String::from_utf8_lossy(&o.stderr)
-                )
+                let full = crate::workshop::seatbelt::profile(sb, tmp.path(), &[]);
+                let by_hand = |profile: &str, cmd: &str| {
+                    let o = crate::platform::process::output(
+                        Command::new("/usr/bin/sandbox-exec")
+                            .args(["-p", profile, "/bin/sh", "-c", cmd])
+                            .current_dir(&sb.root),
+                    )
+                    .unwrap();
+                    format!(
+                        "{:?} {:?}",
+                        o.status,
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )
+                };
+                let lines: Vec<&str> = full.lines().collect();
+                let mut said = format!(
+                    " (by hand: {}; true alone: {}",
+                    by_hand(&full, command),
+                    by_hand(&full, "/usr/bin/true")
+                );
+                for (n, l) in lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.contains("network"))
+                {
+                    let mut less = lines.clone();
+                    less.remove(n);
+                    said += &format!("; without {l}: {}", by_hand(&less.join("\n"), command));
+                }
+                said += &format!(
+                    "; curl: {}",
+                    by_hand(&full, "curl -sS -m 3 -o /dev/null http://127.0.0.1:9/")
+                );
+                // what the sandbox denied meanwhile, by its own log
+                let denied = crate::platform::process::output(Command::new("/usr/bin/log").args([
+                    "show",
+                    "--style",
+                    "compact",
+                    "--last",
+                    "2m",
+                    "--predicate",
+                    r#"sender == "Sandbox" OR eventMessage CONTAINS "deny""#,
+                ]))
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+                let denied: Vec<&str> = denied.lines().filter(|l| l.contains("deny")).collect();
+                said += &format!("; denied: {:?}", &denied[denied.len().saturating_sub(40)..]);
+                said + ")"
             }
             _ => why,
         };

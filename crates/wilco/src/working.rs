@@ -718,11 +718,21 @@ pub fn screen_access(ask: bool) -> Result<(), String> {
     }
 }
 
-/// The stop keys a Your screen job holds: `can().stop_keys`, as the shortcut plugin names them.
-#[cfg(target_os = "macos")]
-const STOP_KEYS: &str = "Command+Escape";
-#[cfg(target_os = "windows")]
-const STOP_KEYS: &str = "Control+Alt+Escape";
+/// Takes the stop `keys` unless this Wilco holds them already (`ours`), through `register`.
+/// Ok(true): taken now. Another app holding them: the line, and the job must not start.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn hold_stop<E>(
+    keys: &str,
+    ours: bool,
+    register: impl FnOnce() -> Result<(), E>,
+) -> Result<bool, String> {
+    if ours {
+        return Ok(false);
+    }
+    register()
+        .map(|_| true)
+        .map_err(|_| wilco_core::platform::screen_perm::stop_taken(keys))
+}
 
 /// The stop keys stop the job while it runs (`on`), set again when lost (new panel keys let
 /// all go), and let go when the job ends. Only what this set is let go: the person's stay.
@@ -731,23 +741,26 @@ const STOP_KEYS: &str = "Control+Alt+Escape";
 fn stop_key(app: &AppHandle, on: bool) -> Result<(), String> {
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
     static HELD: AtomicBool = AtomicBool::new(false);
+    // as the shortcut plugin reads them: "Cmd+Esc", "Ctrl+Alt+Esc"
+    let keys = wilco_core::platform::can().stop_keys;
     let g = app.global_shortcut();
     if !on {
         if HELD.swap(false, Ordering::SeqCst) {
-            let _ = g.unregister(STOP_KEYS);
+            let _ = g.unregister(keys);
         }
         return Ok(());
     }
-    if g.is_registered(STOP_KEYS) {
-        return Ok(());
+    let taken = hold_stop(keys, g.is_registered(keys), || {
+        g.on_shortcut(keys, |app, _, e| {
+            if e.state == ShortcutState::Pressed {
+                crate::app::stop_answer(&app.state::<Shared>());
+            }
+        })
+    })?;
+    if taken {
+        HELD.store(true, Ordering::SeqCst);
     }
-    let set = g.on_shortcut(STOP_KEYS, |app, _, e| {
-        if e.state == ShortcutState::Pressed {
-            crate::app::stop_answer(&app.state::<Shared>());
-        }
-    });
-    HELD.store(set.is_ok(), Ordering::SeqCst);
-    set.map_err(|_| wilco_core::platform::screen_perm::stop_taken(STOP_KEYS))
+    Ok(())
 }
 
 /// The person's own screen for one job, with the stop keys to stop it. Wilco's panel steps
@@ -761,16 +774,17 @@ fn own_screen(app: &AppHandle) -> Result<Arc<Desk>, String> {
             crate::panel::aside(&a, true, std::time::Duration::from_millis(250))?;
             #[cfg(target_os = "macos")]
             a.hide().map_err(|_| crate::panel::NOT_ASIDE.to_string())?;
-            // the hide runs on the main thread later: seen gone, or nothing acts
+            // the hide runs on the main thread later: Wilco seen gone from the screen and from
+            // the front, or nothing acts
             #[cfg(target_os = "macos")]
-            {
-                let shown = wilco_core::platform::screen_mac::MacScreen::wilco_shown;
-                if !wilco_core::platform::screen_perm::gone_within(
-                    shown,
-                    std::time::Duration::from_secs(2),
-                ) {
-                    return Err(crate::panel::NOT_ASIDE.into());
-                }
+            let shown = wilco_core::platform::screen_mac::MacScreen::wilco_shown;
+            #[cfg(target_os = "windows")]
+            let shown = wilco_core::platform::screen_win::WinScreen::wilco_shown;
+            if !wilco_core::platform::screen_perm::gone_within(
+                shown,
+                std::time::Duration::from_secs(2),
+            ) {
+                return Err(crate::panel::NOT_ASIDE.into());
             }
             return stop_key(&a, true);
         }
@@ -1707,6 +1721,21 @@ fn check_and_keep(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_key_another_app_holds_refuses_the_start() {
+        let taken = hold_stop("Ctrl+Alt+Esc", false, || Err("HotKey already registered"));
+        assert_eq!(
+            taken,
+            Err("Ctrl+Alt+Esc stops a job on your screen, and another app holds it. Free it, then try again.".into())
+        );
+        assert_eq!(hold_stop("Cmd+Esc", false, || Ok::<(), ()>(())), Ok(true));
+        // held by this Wilco already: not taken again
+        let again = hold_stop("Cmd+Esc", true, || -> Result<(), ()> {
+            panic!("registered twice")
+        });
+        assert_eq!(again, Ok(false));
+    }
     use serde_json::json;
 
     #[test]

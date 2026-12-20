@@ -1,0 +1,19 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "icon": ["icons/icon.icns", "icons/icon.png"],
+    "category": "Utility",
+    "shortDescription": "Every kind of AI, running on your own computer: talk, draw, listen, read aloud",
+    "macOS": {
+      "minimumSystemVersion": "14.0",
+      "infoPlist": "Info.plist",
+      "entitlements": "entitlements.plist",
+      "files": {
+        "Resources/LICENSE": "../../LICENSE",
+        "Resources/THIRD-PARTY-NOTICES.md": "../../THIRD-PARTY-NOTICES.md",
+        "Resources/LICENSE-ego-lite.txt": "../wilco-core/src/browse/LICENSE-ego-lite.txt"
+      }
+    }
+  }
+}

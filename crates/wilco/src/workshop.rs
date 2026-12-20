@@ -3296,12 +3296,20 @@ mod tests {
     #[cfg(windows)]
     fn yes_until_the_end(s: &Shared) {
         let until = Instant::now() + std::time::Duration::from_secs(90);
+        let mut asked = false;
         loop {
             // the lock only for the look: the job takes it too
             let mut g = s.working.lock().unwrap();
-            let Some(w) = g.as_mut() else { return };
+            let Some(w) = g.as_mut() else {
+                assert!(
+                    asked,
+                    "no command asked: Windows has no sandbox, so each must"
+                );
+                return;
+            };
             if let Some(id) = w.pending.clone() {
                 crate::working::answer(w, &id, true).unwrap();
+                asked = true;
             }
             drop(g);
             assert!(Instant::now() < until, "the job did not end");

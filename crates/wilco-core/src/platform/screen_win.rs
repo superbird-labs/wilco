@@ -3,7 +3,7 @@
 //! `computer`) ask before every action; this only sees and acts. The arithmetic and rules
 //! are in `screen_win_math`, which every OS tests.
 
-use super::screen_win_math::{drivable, never_reachable, to_absolute, utf16_inputs};
+use super::screen_win_math::{may_act, never_reachable, to_absolute, utf16_inputs};
 use crate::computer::{win_key, Button, Combo, Element, Seen, Window};
 use crate::driver::{Aside, Driver, Field, FieldNow, StepAside};
 use image::RgbaImage;
@@ -49,7 +49,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const NOT_IN_FRONT: &str = "That window did not come to the front. Look again.";
 const NO_CAPTURE: &str = "Windows did not give a picture of the screen. Try again.";
-const SECURE: &str = "That is Windows' own security prompt: Wilco never acts on it.";
 const BLOCKED: &str = "Windows did not take Wilco's input. Look again.";
 
 /// A window as the screen lists it.
@@ -68,6 +67,15 @@ pub struct WinScreen {
 }
 
 impl WinScreen {
+    /// Whether Wilco is still in front or has a window showing.
+    pub fn wilco_shown() -> bool {
+        let me = std::process::id();
+        pid_of(front()) == me
+            || top_windows().into_iter().any(|h| unsafe {
+                pid_of(h) == me && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()
+            })
+    }
+
     /// `aside(true)` steps Wilco's panel away and confirms it is hidden; `aside(false)` brings it back.
     pub fn new(aside: impl Fn(bool) -> Result<(), String> + Send + Sync + 'static) -> WinScreen {
         // pictures and input in the same pixels on every screen; a process set already says no
@@ -172,22 +180,15 @@ fn integrity(pid: Option<u32>) -> Option<u32> {
 fn reachable(h: HWND) -> Result<(), String> {
     let class = text_of(|b| unsafe { GetClassNameW(h, b) });
     let title = text_of(|b| unsafe { GetWindowTextW(h, b) });
-    if never_reachable(&class, &title) {
-        return Err(SECURE.into());
-    }
-    let ours = integrity(None).unwrap_or(0x2000);
-    // a process Wilco cannot even read runs above it
-    let theirs = integrity(Some(pid_of(h))).unwrap_or(u32::MAX);
-    drivable(ours, theirs).map_err(String::from)
+    may_act(&class, &title, pid_of(h), integrity).map_err(String::from)
 }
 
 fn front() -> HWND {
     unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) }
 }
 
-/// The windows on screen, front to back: the person's apps only, never Wilco's own, minimized
-/// ones or Windows' security prompts.
-fn listed() -> Vec<Win> {
+/// Every top-level window, front to back.
+fn top_windows() -> Vec<HWND> {
     unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
         let all = &mut *(all.0 as *mut Vec<HWND>);
         all.push(h);
@@ -197,7 +198,14 @@ fn listed() -> Vec<Win> {
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut Vec<HWND> as isize));
     }
+    all
+}
+
+/// The windows on screen, front to back: the person's apps only, never Wilco's own, minimized
+/// ones or Windows' security prompts.
+fn listed() -> Vec<Win> {
     let me = std::process::id();
+    let all = top_windows();
     all.into_iter()
         .filter_map(|h| unsafe {
             let tool = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
@@ -266,7 +274,7 @@ fn capture() -> Result<RgbaImage, String> {
         }
     }
     // shortcut: GDI only; a window that shows black here wants Windows Graphics Capture
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
         px[3] = 255;
     }
