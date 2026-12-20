@@ -27,20 +27,10 @@ jobs:
 
   rust:
     runs-on: ${{ matrix.os }}
-    # experimental targets may fail without failing the run, until their task makes them green
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            experimental: false
-          - os: ubuntu-24.04-arm
-            experimental: false
-          - os: macos-14
-            experimental: false
-          - os: windows-latest
-            experimental: true
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
       - name: System libraries for Tauri and layer-shell

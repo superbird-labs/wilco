@@ -285,6 +285,7 @@ mod tests {
             .contains("one recording"));
         assert!(USAGE.contains("listen"));
     }
+    #[cfg(unix)]
     #[test]
     fn file_names_that_are_not_utf8_are_kept_as_they_are() {
         use std::ffi::OsString;

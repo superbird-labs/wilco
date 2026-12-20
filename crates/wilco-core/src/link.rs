@@ -376,7 +376,12 @@ pub fn add_file(
     }
     let size = std::fs::metadata(&real).map_err(|e| e.to_string())?.len();
     if link {
-        std::os::unix::fs::symlink(&real, &dest).map_err(|e| {
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&real, &dest);
+        // needs Developer Mode or admin rights; without them the error says so
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&real, &dest);
+        linked.map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 there()
             } else {

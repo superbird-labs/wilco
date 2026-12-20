@@ -1229,6 +1229,7 @@ mod tests {
         assert_eq!(remembered(&mut missed, "n", || Some(5)), Some(5));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_bar_file_is_replaced_whole_never_written_in_place() {
         use std::os::unix::fs::MetadataExt;

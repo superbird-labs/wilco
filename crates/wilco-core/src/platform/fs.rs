@@ -68,6 +68,34 @@ pub struct LocalTime {
 }
 
 /// Second `secs` since 1970 on the person's clock.
+#[cfg(windows)]
+pub fn local_time(secs: i64) -> LocalTime {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // 100 ns steps since 1601
+    let t = (secs + 11_644_473_600).max(0) as u64 * 10_000_000;
+    let ft = FILETIME {
+        dwLowDateTime: t as u32,
+        dwHighDateTime: (t >> 32) as u32,
+    };
+    let (mut utc, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        let _ = FileTimeToSystemTime(&ft, &mut utc);
+        if SystemTimeToTzSpecificLocalTime(None, &utc, &mut here).is_err() {
+            here = utc;
+        }
+    }
+    LocalTime {
+        year: here.wYear.into(),
+        month: here.wMonth.into(),
+        day: here.wDay.into(),
+        hour: here.wHour.into(),
+        min: here.wMinute.into(),
+        sec: here.wSecond.into(),
+    }
+}
+
+/// Second `secs` since 1970 on the person's clock.
 #[cfg(unix)]
 pub fn local_time(secs: i64) -> LocalTime {
     let t = secs as libc::time_t;
@@ -94,6 +122,35 @@ pub fn free_space(p: &Path) -> io::Result<u64> {
     Ok((v.f_bavail as u64).saturating_mul(v.f_frsize as u64))
 }
 
+/// Free bytes on the disk that holds `p`, for this user.
+#[cfg(windows)]
+pub fn free_space(p: &Path) -> io::Result<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut free = 0u64;
+    unsafe {
+        GetDiskFreeSpaceExW(
+            &windows::core::HSTRING::from(p),
+            Some(&mut free),
+            None,
+            None,
+        )
+    }
+    .map_err(io::Error::other)?;
+    Ok(free)
+}
+
+/// Creates file `p` that only this user can read, never replacing or following anything there.
+pub fn create_private(p: &Path) -> io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    o.open(p)
+}
+
 /// Opens `p` (a file, a folder or a link) in the person's own app for it, without waiting;
 /// the opener is reaped when it closes.
 pub fn open_path(p: &Path) -> io::Result<()> {
@@ -101,8 +158,16 @@ pub fn open_path(p: &Path) -> io::Result<()> {
     let opener = "xdg-open";
     #[cfg(target_os = "macos")]
     let opener = "open";
-    std::process::Command::new(opener)
-        .arg(p)
+    #[cfg(windows)]
+    let opener = "explorer.exe";
+    let mut cmd = std::process::Command::new(opener);
+    // Wilco's job would close the person's window with Wilco
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(windows::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB.0);
+    }
+    cmd.arg(p)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -166,6 +231,23 @@ mod tests {
         assert_eq!(runtime_dir_of(Some("/r".into())), Some(PathBuf::from("/r")));
         assert_eq!(runtime_dir_of(Some("".into())), None);
         assert_eq!(runtime_dir_of(None), None);
+    }
+
+    #[test]
+    fn create_private_never_replaces() {
+        use std::io::Write;
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("secret");
+        create_private(&p).unwrap().write_all(b"mine").unwrap();
+        let again = create_private(&p).unwrap_err();
+        assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&p).unwrap(), b"mine");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]

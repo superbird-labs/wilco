@@ -31,12 +31,39 @@ pub fn spawn_tied(cmd: &mut Command) -> std::io::Result<Child> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0).spawn()
     }
+    // the job `job::tie_children_to_us` put Wilco in ties it
+    #[cfg(windows)]
+    {
+        cmd.spawn()
+    }
 }
 
-/// Asks `child` to finish, as Ctrl-C would.
-#[cfg(unix)]
+/// Asks `child` to finish, as Ctrl-C would. Nothing on Windows: a console program cannot be
+/// sent Ctrl-C alone there.
 pub fn interrupt(child: &Child) {
-    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT)
+    };
+    #[cfg(windows)]
+    let _ = child;
+}
+
+/// Asks process `pid` to quit, as logging out does (on Windows: ends it).
+pub fn terminate(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGTERM)
+    };
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+            let _ = TerminateProcess(h, 1);
+            let _ = CloseHandle(h);
+        }
+    }
 }
 
 /// Kills `child` and everything in its process group, then reaps it.
@@ -51,6 +78,7 @@ pub fn kill_group(child: &mut Child) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]

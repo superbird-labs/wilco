@@ -664,6 +664,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         assert!(peaks(b"not a wav").is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_recording_whose_name_is_not_utf8_is_written_down() {
         use std::os::unix::ffi::OsStrExt;
@@ -748,6 +749,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         assert_eq!(r, Err("Stopped.".to_string()));
     }
 
+    #[cfg(unix)]
     /// A stand-in for pw-record: writes what it "hears" until interrupted, like the real one.
     fn fake_recorder(dir: &Path, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -757,6 +759,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         p
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_microphone_records_until_finished_into_a_private_file() {
         let d = tempfile::tempdir().unwrap();
@@ -778,6 +781,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_microphone_that_cannot_start_says_so() {
         let d = tempfile::tempdir().unwrap();
@@ -788,6 +792,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         assert!(e.starts_with("Nothing was recorded."), "{e}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_recorder_that_will_not_stop_is_ended_anyway() {
         let d = tempfile::tempdir().unwrap();
@@ -806,6 +811,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_cancelled_recording_leaves_nothing() {
         let d = tempfile::tempdir().unwrap();

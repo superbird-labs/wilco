@@ -1292,9 +1292,11 @@ mod tests {
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{seen}");
     }
 
+    #[cfg(unix)]
     /// The voice server is one per process: speech tests take turns.
     static ONE_VOICE: Mutex<()> = Mutex::new(());
 
+    #[cfg(unix)]
     #[test]
     fn speech_comes_back_as_a_wav_made_by_the_voice() {
         use std::os::unix::fs::PermissionsExt;
@@ -1342,6 +1344,7 @@ mod tests {
         assert_eq!(speech(&long).status, 413);
     }
 
+    #[cfg(unix)]
     #[test]
     fn speech_uses_the_chosen_voice_running_as_a_server_and_a_new_choice_counts_at_once() {
         use std::os::unix::fs::PermissionsExt;

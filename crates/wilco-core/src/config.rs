@@ -3,7 +3,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// The person's own name, face and character line for one model.
@@ -109,11 +108,7 @@ pub fn load_or_create_at(path: &Path) -> Result<Config, String> {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)
+            let mut f = crate::platform::fs::create_private(path)
                 .map_err(|e| format!("Could not save settings to {}: {e}", path.display()))?;
             f.write_all(serde_json::to_string_pretty(&c).unwrap().as_bytes())
                 .map_err(|e| e.to_string())?;
@@ -131,11 +126,7 @@ fn update_at(path: &Path, change: impl FnOnce(&mut Config)) -> Result<(), String
     change(&mut c);
     let tmp = path.with_extension("json.tmp");
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
+    let mut f = crate::platform::fs::create_private(&tmp)
         .map_err(|e| format!("Could not save settings to {}: {e}", tmp.display()))?;
     f.write_all(serde_json::to_string_pretty(&c).unwrap().as_bytes())
         .and_then(|_| f.sync_all())
@@ -325,6 +316,7 @@ pub fn merged_aliases(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -336,6 +328,7 @@ mod tests {
         let c = load_or_create_at(&p).unwrap();
         assert_eq!(c.models_dir, Path::new("/somewhere/models"));
         assert_eq!(c.key, key);
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
@@ -349,6 +342,7 @@ mod tests {
         let c = load_or_create_at(&p).unwrap();
         assert!(c.key.starts_with("wilco-"));
         assert_eq!(c.gateway_port, 4321);
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
@@ -390,6 +384,7 @@ mod tests {
         let back = load_or_create_at(&p).unwrap();
         assert_eq!(back.key, c.key);
         assert_eq!(back.aliases.unwrap()["talk"], "lfm3-1.7b");
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600

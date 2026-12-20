@@ -4,7 +4,6 @@
 //! disk, never copied); when both exist the new one is used and nothing is
 //! deleted.
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -95,7 +94,7 @@ pub fn settle(
             new.to_path_buf(),
             Some(format!("Moved {} to {}", old.display(), new.display())),
         ),
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => (
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => (
             old.to_path_buf(),
             Some(format!(
                 "{} is on another disk than {}, so it was not moved (it is never copied); still using {}",
@@ -152,11 +151,7 @@ pub fn rewrite_paths(file: &Path, old: &Path, new: &Path) -> std::io::Result<boo
     }
     let tmp = file.with_extension("json.tmp");
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = crate::platform::fs::create_private(&tmp)?;
     f.write_all(serde_json::to_string_pretty(&v).unwrap().as_bytes())?;
     f.sync_all()?;
     std::fs::rename(&tmp, file)?;
@@ -212,7 +207,7 @@ mod tests {
         let (_t, old, new) = layout();
         std::fs::create_dir_all(&old).unwrap();
         let (dir, note) = settle(&old, &new, |_, _| {
-            Err(std::io::Error::from_raw_os_error(libc::EXDEV))
+            Err(std::io::ErrorKind::CrossesDevices.into())
         });
         assert_eq!(dir, old);
         assert!(note.unwrap().contains("another disk"));

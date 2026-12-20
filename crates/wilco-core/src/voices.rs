@@ -526,6 +526,7 @@ mod tests {
         assert!(!got.model.exists());
     }
 
+    #[cfg(unix)]
     /// A llama-server stand-in: answers /health, and notes how it was started.
     fn fake_server(dir: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -556,6 +557,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         p
     }
 
+    #[cfg(unix)]
     fn alive(port: u16) -> bool {
         ureq::get(&format!("http://127.0.0.1:{port}/health"))
             .timeout(Duration::from_millis(500))
@@ -563,6 +565,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             .is_ok()
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_voice_stays_running_while_held_and_stops_when_idle() {
         let d = tempfile::tempdir().unwrap();
@@ -610,6 +613,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         assert!(!alive(port), "stopped once nobody held it for a while");
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_ends_the_voice_even_while_held() {
         let d = tempfile::tempdir().unwrap();
@@ -630,6 +634,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         assert!(!alive(a.port));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_server_that_answers_without_the_key_is_not_taken_for_the_voice() {
         use std::os::unix::fs::PermissionsExt;
@@ -661,6 +666,7 @@ http.server.HTTPServer(("127.0.0.1", int(a[a.index("--port") + 1])), H).serve_fo
         assert!(e.contains("not the voice"), "{e}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_voice_that_cannot_start_says_why() {
         use std::os::unix::fs::PermissionsExt;

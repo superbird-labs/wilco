@@ -5,7 +5,6 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::ffi::OsStr;
 use std::io::Read;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -102,7 +101,6 @@ pub fn read_with(
     progress: &mut dyn FnMut(u32, u32),
     lim: &Limits,
 ) -> Result<Doc, String> {
-    use std::os::unix::fs::OpenOptionsExt;
     let deadline = Instant::now() + lim.time;
     let name = clean_name(&path.file_name().unwrap_or_default().to_string_lossy());
     let ext = path
@@ -110,9 +108,14 @@ pub fn read_with(
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     // O_NONBLOCK so a FIFO cannot hang the open; only the opened file is judged and read from here on
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut f = o
         .open(path)
         .map_err(|_| "Wilco could not open this file.".to_string())?;
     let meta = f.metadata().map_err(|_| CANT_READ.to_string())?;
@@ -133,7 +136,15 @@ pub fn read_with(
             return Err("This file is named .docx but is a PDF. Give it a .pdf name.".into());
         }
         // poppler opens the very file checked above, not whatever the path names by then
-        let same = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), f.as_raw_fd()));
+        #[cfg(target_os = "linux")]
+        let same = {
+            use std::os::fd::AsRawFd;
+            PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), f.as_raw_fd()))
+        };
+        // shortcut: no /proc here, so poppler reads the path again; a file swapped in between
+        // is read instead. Upgrade with the pdftotext helper, which reads the open file.
+        #[cfg(not(target_os = "linux"))]
+        let same = path.to_path_buf();
         (true, read_pdf(&same, stop, progress, lim, deadline)?)
     } else if head.starts_with(b"PK\x03\x04") {
         if len > lim.file {
@@ -404,7 +415,6 @@ fn run(
     cap: usize,
     mem: u64,
 ) -> Result<Vec<u8>, String> {
-    use std::os::unix::process::CommandExt;
     if stop.load(Ordering::SeqCst) {
         return Err(STOPPED.into());
     }
@@ -417,7 +427,9 @@ fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: setrlimit is async-signal-safe; a crafted file cannot make poppler eat all memory
+    #[cfg(unix)]
     unsafe {
+        use std::os::unix::process::CommandExt;
         cmd.pre_exec(move || {
             let l = libc::rlimit {
                 rlim_cur: mem,
@@ -436,6 +448,21 @@ fn run(
             CANT_READ.to_string()
         }
     })?;
+    // the same bound on Windows: a job that holds poppler's memory, gone with it.
+    // shortcut: poppler runs unbounded until it is added, a moment after it starts; upgrade to a
+    // suspended start if that moment matters.
+    #[cfg(windows)]
+    let _job = {
+        let job = crate::platform::job::Job::new(true, Some(mem), None);
+        match job.and_then(|j| j.add(&child).map(|_| j)) {
+            Ok(j) => j,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CANT_READ.into());
+            }
+        }
+    };
     let mut so = child.stdout.take().expect("piped");
     let mut se = child.stderr.take().expect("piped");
     let over = std::sync::Arc::new(AtomicBool::new(false));

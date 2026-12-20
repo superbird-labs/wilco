@@ -3,6 +3,8 @@
 use serde::Serialize;
 
 pub mod fs;
+#[cfg(windows)]
+pub mod job;
 pub mod process;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

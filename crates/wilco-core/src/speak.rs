@@ -542,6 +542,7 @@ mod tests {
         assert!(levels(b"not a wav").is_empty());
     }
 
+    #[cfg(unix)]
     fn fake(dir: &Path, name: &str, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join(name);
@@ -550,6 +551,7 @@ mod tests {
         p
     }
 
+    #[cfg(unix)]
     /// Writes the words it was given into the `-o` file, and its arguments into `args`.
     fn fake_tts(dir: &Path) -> PathBuf {
         let args = dir.join("args");
@@ -565,6 +567,7 @@ printf '%s|' "$t" > "$o""#,
         )
     }
 
+    #[cfg(unix)]
     fn voice(d: &Path) -> Voice {
         Voice {
             model: d.join("k.gguf"),
@@ -573,6 +576,7 @@ printf '%s|' "$t" > "$o""#,
         }
     }
 
+    #[cfg(unix)]
     /// A resident voice server: says each sentence as `RIFF<words>|`, in two pieces
     /// `gap` apart, and keeps what it was asked. `status` other than 200 refuses.
     fn fake_server(status: u16, gap: u64) -> (u16, Arc<Mutex<Vec<serde_json::Value>>>) {
@@ -581,6 +585,7 @@ printf '%s|' "$t" > "$o""#,
         })
     }
 
+    #[cfg(unix)]
     /// `fake_server`, sending what `parts` makes of the words, the last piece `gap` late.
     fn fake_server_saying(
         status: u16,
@@ -632,11 +637,14 @@ printf '%s|' "$t" > "$o""#,
         });
         (port, got)
     }
+    #[cfg(unix)]
     use std::sync::{Arc, Mutex};
 
+    #[cfg(unix)]
     const THREE: &str =
         "The first sentence is right here. The second one comes after it. And a third.";
 
+    #[cfg(unix)]
     #[test]
     fn a_resident_voice_says_each_sentence_streamed_into_the_player() {
         let d = tempfile::tempdir().unwrap();
@@ -681,6 +689,7 @@ printf '%s|' "$t" > "$o""#,
         assert!(!d.path().join("args").exists(), "llama-tts was never run");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_first_sound_plays_before_the_sentence_is_finished() {
         let d = tempfile::tempdir().unwrap();
@@ -718,6 +727,7 @@ printf '%s|' "$t" > "$o""#,
         assert_eq!(h.join().unwrap(), Err("Stopped.".to_string()));
     }
 
+    #[cfg(unix)]
     /// Says THREE through `port` into a player that keeps what it hears; gives up after 8 s.
     fn heard_from(port: u16) -> String {
         let d = tempfile::tempdir().unwrap();
@@ -748,6 +758,7 @@ printf '%s|' "$t" > "$o""#,
         std::fs::read_to_string(&log).unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_resident_voice_gives_its_loudness_while_it_plays() {
         let d = tempfile::tempdir().unwrap();
@@ -800,6 +811,7 @@ printf '%s|' "$t" > "$o""#,
         assert!(heard.iter().any(|l| *l > 0.8), "{heard:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_voice_server_that_stalls_ends_the_sentence_and_llama_tts_says_the_rest() {
         let (port, got) = fake_server(200, 60_000);
@@ -814,6 +826,7 @@ printf '%s|' "$t" > "$o""#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_voice_server_that_answers_nothing_hands_the_sentence_to_llama_tts() {
         let (port, _) = fake_server_saying(200, 0, |_| vec![]);
@@ -823,6 +836,7 @@ printf '%s|' "$t" > "$o""#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_voice_server_that_fails_hands_over_to_llama_tts() {
         let d = tempfile::tempdir().unwrap();
@@ -885,6 +899,7 @@ printf '%s|' "$t" > "$o""#,
         assert!(sentences("  \n ").is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn synthesize_runs_the_voice_on_the_processor() {
         let d = tempfile::tempdir().unwrap();
@@ -902,6 +917,7 @@ printf '%s|' "$t" > "$o""#,
         assert_eq!(args, want);
     }
 
+    #[cfg(unix)]
     #[test]
     fn synthesize_never_replaces_a_file() {
         let d = tempfile::tempdir().unwrap();
@@ -912,6 +928,7 @@ printf '%s|' "$t" > "$o""#,
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "keep");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failing_engine_says_why_and_leaves_no_file() {
         let d = tempfile::tempdir().unwrap();
@@ -930,6 +947,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         assert!(!out.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn speak_plays_every_sentence_in_order() {
         let d = tempfile::tempdir().unwrap();
@@ -954,6 +972,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_cuts_the_sentence_off_and_says_no_more() {
         let d = tempfile::tempdir().unwrap();
@@ -991,6 +1010,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_while_a_sentence_is_being_made_stops_at_once() {
         let d = tempfile::tempdir().unwrap();
@@ -1019,6 +1039,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn sentences_still_coming_are_said_as_they_come() {
         let d = tempfile::tempdir().unwrap();
@@ -1054,6 +1075,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "First.|Second.|");
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_while_waiting_for_the_next_sentence_stops_at_once() {
         let d = tempfile::tempdir().unwrap();
@@ -1090,6 +1112,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stopped_before_anything_was_said_is_not_said() {
         let d = tempfile::tempdir().unwrap();
@@ -1105,6 +1128,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         assert_eq!(r, Err("Stopped.".to_string()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn speak_without_a_player_says_so() {
         let d = tempfile::tempdir().unwrap();

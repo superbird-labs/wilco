@@ -685,7 +685,7 @@ pub(crate) fn running() -> Option<(i32, bool)> {
 pub fn quit_running() {
     match running() {
         Some((pid, old)) => {
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            wilco_core::platform::process::terminate(pid as u32);
             println!(
                 "Stopping {}.",
                 if old {
@@ -839,6 +839,11 @@ pub fn open(view: Option<String>) {
 }
 
 fn run_with(open: bool, sheets: Option<Option<String>>) {
+    // first, so every helper started from here on ends with Wilco, however it ends
+    #[cfg(windows)]
+    if let Err(e) = wilco_core::platform::job::tie_children_to_us() {
+        eprintln!("wilco: helpers may outlive Wilco: {e}");
+    }
     // the older version listens on another single-instance address: two would run at once
     if let Some((pid, true)) = running() {
         eprintln!("An older version of Wilco is running (process {pid}). Run `wilco quit`, then start Wilco again.");

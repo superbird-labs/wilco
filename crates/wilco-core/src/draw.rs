@@ -334,7 +334,6 @@ impl Server {
     /// (readable only by us) and its output in `dir/draw.log`.
     pub fn start(bin: &Path, set: &DrawSet, run: &Path) -> Result<Server, String> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         use std::process::{Command, Stdio};
         tidy(run);
         // one folder per process: `wilco draw` beside the app never touches the app's key
@@ -348,11 +347,7 @@ impl Server {
         let key = crate::gateway::new_key();
         let key_file = dir.join("draw.key");
         let _ = std::fs::remove_file(&key_file);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&key_file)
+        crate::platform::fs::create_private(&key_file)
             .and_then(|mut f| f.write_all(key.as_bytes()))
             .map_err(|e| format!("Could not write the drawing key: {e}"))?;
         let log = dir.join("draw.log");
@@ -791,6 +786,7 @@ mod tests {
         assert_eq!(std::fs::read(&b).unwrap(), b"two");
     }
 
+    #[cfg(unix)]
     fn fake_sd(dir: &Path, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("sd-server");
@@ -803,6 +799,7 @@ mod tests {
         p
     }
 
+    #[cfg(unix)]
     fn set(d: &Path) -> DrawSet {
         DrawSet {
             diffusion: d.join("a.gguf"),
@@ -811,6 +808,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_new_engine_clears_what_gone_processes_left_and_nothing_else() {
         let d = tempfile::tempdir().unwrap();
@@ -843,6 +841,7 @@ mod tests {
         assert!(!card_too_full("Stopped."));
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_while_the_engine_starts_stops_at_once_and_leaves_no_key() {
         let d = tempfile::tempdir().unwrap();
