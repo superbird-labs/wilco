@@ -2,11 +2,13 @@
 
 All notable changes to Wilco are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-<<<<<<< ours
 ## Unreleased
 
 ### Added
-
+- Installers for macOS and Windows.
+  - macOS (Apple silicon, macOS 14 or later): a `.dmg` with Wilco in the menu bar and no Dock icon. It asks for the microphone, and for Screen Recording and Accessibility only for Your screen.
+  - Windows 10 and 11 (x64): an `.msi` and a setup `.exe`.
+  - CI builds both on every push. They are signed (and notarized on the Mac) once the signing keys are added; until then they are built unsigned, and the job says so.
 - Browse: `/browse` and a task, and the crew drives its own Chromium-family browser with a fresh profile, behind a network fence. It reads pages as text, asks before sending anything or going to a new site, and hands you the browser with Take over. Saved logins are sealed with your desktop keyring; you sign in yourself and Wilco never sees what you type. Downloads ask first and land in Downloads/Wilco; uploads take only files you pick. With no browser installed, it offers to get one, and asks first.
 - Other apps can drive Browse with `wilco browse <verb> --as <app>` or `wilco browse mcp`; every action they ask for gets its own card.
 - The Library: a portrait card per model with its own name, face and line ("Make it yours"), 119 faces to pick from, and Add a model from Hugging Face, ModelScope, a link or a file on this computer, with a fit check before anything is fetched.
@@ -43,15 +45,6 @@ Super Power Horse is now Wilco, with a new look.
 - `tools/check-no-horse.sh`, which fails if the old name is left anywhere a person can see it.
 
 ### Changed
-=======
-Installers for macOS and Windows.
-
-- macOS (Apple silicon, macOS 14 or later): a `.dmg` with Wilco in the menu bar and no Dock icon. It asks for the microphone, and for Screen Recording and Accessibility only for Your screen.
-- Windows 10 and 11 (x64): an `.msi` and a setup `.exe`.
-- CI builds both on every push. They are signed (and notarized on the Mac) once the signing keys are added; until then they are built unsigned, and the job says so.
-
-Super Power Horse is now Wilco.
->>>>>>> theirs
 
 - The command is `wilco`, with every subcommand as before. `horse` still works for this release, as a link to `wilco`.
 - Settings and data move on the first start: `~/.config/super-power-horse` becomes `~/.config/wilco` and `~/.local/share/super-power-horse` becomes `~/.local/share/wilco`, renamed in place, never copied. If both exist, the new one is used and nothing is deleted; if the old one is on another disk it stays where it is, is used there, and the log says so. Settings that pointed into the old data folder are pointed into the new one. The key is kept, so apps already set up keep working.

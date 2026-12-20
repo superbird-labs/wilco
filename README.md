@@ -116,6 +116,14 @@ makepkg -si
 
 This installs `/usr/bin/wilco`, the launcher entry, the icon and the optional Omarchy bar widget in `/usr/share/wilco/omarchy`.
 
+### macOS
+
+Apple silicon, macOS 14 or later. Download `Wilco_<version>_aarch64.dmg` from the releases page, open it and drag Wilco to Applications. Wilco lives in the menu bar, with no Dock icon. A build that is not signed yet opens with right-click, Open, the first time only (on macOS 15, open it once, then allow it in System Settings, Privacy and Security). Your screen needs Screen Recording and Accessibility; Wilco explains before macOS asks. A signed build keeps those two permissions across updates; an unsigned one asks again after each new download.
+
+### Windows
+
+Windows 10 or 11 on x64. Download the `.msi` or the setup `.exe` from the releases page and run it. For a build that is not signed yet, SmartScreen shows a warning: choose More info, then Run anyway. Windows has no sandbox for the Workshop, so every command asks first, whatever the approval setting says.
+
 ### From source
 
 You need [Rust](https://rustup.rs) (stable) and the WebKitGTK, GTK and layer-shell libraries:
@@ -215,15 +223,7 @@ The header has the model picker, the cargo hold (what is in memory, with Unload 
 
 ### Models
 
-<<<<<<< ours
 Models live in `~/models` (set `models_dir` in `~/.config/wilco/config.json` to use another folder); voices go in `~/models/voices`. If you already have `~/.config/llama/models.ini`, its models and settings are read, never changed. Idle models leave memory after ten quiet minutes (change it in Settings).
-=======
-**macOS.** Apple silicon, macOS 14 or later. Download `Wilco_<version>_aarch64.dmg` from the releases page, open it and drag Wilco to Applications. Wilco lives in the menu bar, with no Dock icon. A build that is not signed yet opens with right-click, Open, the first time only (on macOS 15, open it once, then allow it in System Settings, Privacy and Security). Your screen needs Screen Recording and Accessibility; Wilco explains before macOS asks. A signed build keeps those two permissions across updates; an unsigned one asks again after each new download.
-
-**Windows.** Windows 10 or 11 on x64. Download the `.msi` or the setup `.exe` from the releases page and run it. For a build that is not signed yet, SmartScreen shows a warning: choose More info, then Run anyway. Windows has no sandbox for the Workshop, so every command asks first, whatever the approval setting says.
-
-**From source.** You need [Rust](https://rustup.rs), WebKitGTK 4.1 and gtk-layer-shell (`sudo pacman -S webkit2gtk-4.1 gtk-layer-shell` on Arch):
->>>>>>> theirs
 
 Ask for a model by its job and the name keeps working when a better model lands:
 
