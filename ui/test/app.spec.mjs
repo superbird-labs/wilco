@@ -797,6 +797,12 @@ test('a picture is the page: the drawing large, what FLUX was given, the painter
   await page.screenshot({ path: `${SHOTS}/app-session-picture.png` });
 });
 
+test('where Draw is off a picture has no Draw again', async () => {
+  const page = await open({ sheets: [DRAWN, ...SHEETS], replies: { can: { draw: 'Draw is not on Linux ARM yet.' } }, viewport: { width: 1440, height: 900 } });
+  assert.equal(await page.getAttribute('.sheet', 'data-page'), 'picture');
+  assert.deepEqual(await page.locator('.side .row2 button.tog').allInnerTexts(), ['Open', 'Show in folder']);
+});
+
 test('a recording opens as the clerk page: the strip with a tick per part, the words with their times, Ask about it', async () => {
   const page = await open({ sheets: [HEARD, ...SHEETS], viewport: { width: 1440, height: 900 } });
   assert.equal(await page.getAttribute('.sheet', 'data-page'), 'recording');

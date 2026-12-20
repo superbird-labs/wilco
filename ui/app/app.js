@@ -24,6 +24,8 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const list = $('.sessions'), sheet = $('.sheet'), body = $('.sheet .body'), side = $('.sheet .side'), wide = $('.sheet .wide');
 const confirmBox = $('.confirm');
 
+let canHere = {};  // what this computer cannot do, by field: the one line shown instead (none: it works)
+const canRead = invoke('can').then(c => { canHere = c || {}; }).catch(() => {});
 let sheets = [], openId = null, routed = null, loading = null;  // routed: the session the address asked for, until it is shown
 const pictures = new Map();  // sheet id/file -> data URL of the picture
 
@@ -164,6 +166,7 @@ function row(s) {
 
 async function load(want, focus = false) {
   focus ||= list.contains(document.activeElement);
+  await canRead;
   sheets = await invoke('list_sheets').catch(() => []);
   document.body.dataset.sheets = sheets.length ? 'yes' : 'no';
   const n = String(sheets.length);
@@ -368,7 +371,7 @@ async function show(id, focus) {
     const path = s.drawn?.path;
     if (path) fx.append(el('dt', { textContent: 'Saved in' }), el('dd', { textContent: path.split('/').filter(Boolean).slice(-3).join(', '), title: path }));
     aside.push(el('div', { className: 'row2' }, ...(path ? [act('ext', 'Open', () => invoke('open_picture', { path })), act('folder', 'Show in folder', () => invoke('open_picture', { path, folder: true }))] : []),
-      act('brush', 'Draw again', pickUp(s, 'draw-again'))));
+      ...(canHere.draw ? [] : [act('brush', 'Draw again', pickUp(s, 'draw-again'))])));
   } else if (pg === 'recording') {
     const r = s.recording, n = s.text.split(/\s+/).filter(Boolean).length;
     meta = `Written out${s.model ? ` by ${withRole(s.model)}` : ''}. ${[when, r && dur(r.length_ms), count(n, 'a word', 'words')].filter(Boolean).join(', ')}.`;

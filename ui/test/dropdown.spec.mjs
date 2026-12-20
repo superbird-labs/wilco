@@ -5884,6 +5884,20 @@ test('what this computer cannot do is not shown, and asking for it says so in on
   assert.equal(await page.locator('.turn .aloud').isVisible(), false);
 });
 
+test('where Draw is off the slash menu keeps its row, off, with the line, and Tab does not flip', async () => {
+  const can = { draw: 'Draw is not on Linux ARM yet.' };
+  const page = await open({ ...READY, replies: { can } });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
+  await page.fill('#q', '/dra');
+  const row = page.locator('#tools .mi', { hasText: 'Draw' });
+  assert.equal(await row.locator('.n span').innerText(), 'Draw is not on Linux ARM yet.');
+  assert.ok(await row.evaluate(r => r.classList.contains('off') || r.getAttribute('aria-disabled') === 'true' || r.matches('[disabled]')));
+  await page.fill('#q', 'a red kite');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.getAttribute('.card', 'data-mode'), 'ask');
+  assert.ok((await page.locator('.foot').innerText()).includes('Draw is not on Linux ARM yet.'));
+});
+
 test('with no answer about this computer, everything shows as before', async () => {
   const page = await open(READY);   // no `can` reply: invoke returns null
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));

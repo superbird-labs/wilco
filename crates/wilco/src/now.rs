@@ -38,7 +38,11 @@ fn runtime_file(name: &str) -> Option<std::path::PathBuf> {
 
 /// What is missing for each job, for this computer.
 fn missing(app: &AppHandle, m: &machine::Machine) -> Vec<status::Missing> {
-    status::missing(&app.state::<Shared>().shelf.have(m), m.class)
+    status::missing(
+        &app.state::<Shared>().shelf.have(m),
+        m.class,
+        wilco_core::platform::can().draw,
+    )
 }
 
 pub fn start(app: AppHandle) {

@@ -1680,7 +1680,7 @@ const tools = setupTools({
     ...(roleIds.see ? [{ id: 'photo', group: 'Add', icon: 'img', name: 'Photo or screenshot', who: `${nameOf(roleIds.see)} looks at it`, key: 'Ctrl V', word: 'photo' }] : []),
     ...toolRow('documents', { id: 'documents', group: 'Add', icon: 'doc', name: 'Document', who: 'PDF, text, notes', key: '/doc', word: 'doc' }),
     { id: 'recording', group: 'Add', icon: 'ear', name: 'Recording to write out', who: `${roleIds.listen ? nameOf(roleIds.listen) : 'Wilco'} writes every word`, key: '/rec', word: 'rec' },
-    ...canHere.draw ? [] : [{ id: 'draw', group: 'Do', icon: 'brush', name: 'Draw', who: `${drawsWith || 'Wilco'} paints what you describe`, key: 'Tab', word: 'draw' }],
+    { id: 'draw', group: 'Do', icon: 'brush', name: 'Draw', ...canHere.draw ? { who: canHere.draw, off: true } : { who: `${drawsWith || 'Wilco'} paints what you describe`, key: 'Tab' }, word: 'draw' },
     ...toolRow('computer', { id: 'computer', group: 'Do', icon: 'monitor', name: 'Use this computer', who: 'Looks, asks before it acts', key: '/pc', word: 'pc' }),
     ...toolRow('browse', { id: 'browse', group: 'Do', icon: 'compass', name: 'Browse', who: toolsHere.browse?.who ? nameOf(toolsHere.browse.who) : 'Wilco', key: '/browse', word: 'browse' }),
     ...(toolsHere.code?.works ? [{ id: 'code', group: 'Do', icon: 'term', name: 'Code in a project', who: `${nameOf(toolsHere.code.who)} works in ${toolsHere.code.place ?? 'the project you open in the workshop'}`, key: '/code', word: 'code' }] : []),

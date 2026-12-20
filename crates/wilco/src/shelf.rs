@@ -727,6 +727,14 @@ fn claim(state: &Shared) -> Result<Arc<AtomicBool>, String> {
     Ok(stop)
 }
 
+/// A model that draws is not gotten where the platform has no Draw.
+pub(crate) fn draw_refused(e: &catalog::Entry, no_draw: Option<&str>) -> Result<(), String> {
+    match no_draw {
+        Some(line) if e.roles.iter().any(|r| r == "draw") => Err(line.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Gets one model from the catalog (what a missing job needs), then restarts the engine with it.
 #[tauri::command]
 pub fn get_model(id: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), String> {
@@ -734,6 +742,7 @@ pub fn get_model(id: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), S
         .iter()
         .find(|e| e.id == id)
         .ok_or_else(|| format!("There is no model called \"{id}\" in the catalog."))?;
+    draw_refused(entry, wilco_core::platform::can().draw)?;
     let name = format!("Downloading {}", entry.name);
     let restart = catalog::in_engine(entry);
     fetch_then_restart(app, on, name, restart, move |_, _, dir, progress, stop| {
@@ -744,6 +753,9 @@ pub fn get_model(id: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), S
 /// Fetches the drawing engine now, rather than with the first picture. Stop stops it.
 #[tauri::command]
 pub fn get_draw_engine(app: AppHandle) -> Result<(), String> {
+    if let Some(line) = wilco_core::platform::can().draw {
+        return Err(line.into());
+    }
     let stop = claim(&app.state::<Shared>())?;
     std::thread::spawn(move || {
         let shared = app.state::<Shared>();
@@ -831,7 +843,7 @@ pub async fn first_run() -> Result<Option<FirstRun>, String> {
     }
     let m = machine::detect();
     Ok(Some(FirstRun {
-        can: catalog::can_do(&m),
+        can: catalog::can_do(&m, wilco_core::platform::can().draw),
         found: found_elsewhere(&cfg.models_dir),
         starter: catalog::pack(&catalog::starter(m.class), &cfg.models_dir),
         talk: catalog::pack(&catalog::just_talk(m.class), &cfg.models_dir),
@@ -887,6 +899,23 @@ pub fn stop_download(state: State<'_, Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drawing_model_is_refused_where_the_platform_cannot_draw() {
+        let by = |id: &str| catalog::catalog().iter().find(|e| e.id == id).unwrap();
+        let line = Some("Draw is not on Linux ARM yet.");
+        let flux = by("flux3-image-klein");
+        assert_eq!(
+            draw_refused(flux, line),
+            Err("Draw is not on Linux ARM yet.".into())
+        );
+        assert_eq!(draw_refused(flux, None), Ok(()));
+        let talk = catalog::catalog()
+            .iter()
+            .find(|e| !e.roles.iter().any(|r| r == "draw"))
+            .unwrap();
+        assert_eq!(draw_refused(talk, line), Ok(()));
+    }
 
     #[test]
     fn from_names_the_place() {

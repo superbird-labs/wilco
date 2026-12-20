@@ -207,6 +207,11 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
     }
 }
 
+/// `wilco draw` where the platform has no Draw: its line, and exit 1.
+fn draw_here(c: &wilco_core::platform::Can) -> Result<(), String> {
+    c.draw.map_or(Ok(()), |line| Err(line.to_string()))
+}
+
 fn main() -> ExitCode {
     // hidden: the PDF reader child, started by docs (the file arrives on stdin)
     if std::env::args_os().nth(1).is_some_and(|a| a == "read-pdf") {
@@ -297,10 +302,12 @@ fn main() -> ExitCode {
             Cmd::Browse(a) => browse_cli::run(&a)?,
             Cmd::Listen(file) => listen(&file)?,
             Cmd::Speak { text, out } => speak(&text, out.as_deref())?,
-            Cmd::Draw(prompt) => match pictures::draw_from_command_line(&prompt) {
-                0 => {}
-                _ => return Err(String::new()),
-            },
+            Cmd::Draw(prompt) => {
+                draw_here(&wilco_core::platform::can())?;
+                if pictures::draw_from_command_line(&prompt) != 0 {
+                    return Err(String::new());
+                }
+            }
         }
         Ok(())
     });
@@ -320,4 +327,26 @@ fn main() -> ExitCode {
 #[test]
 fn pdf_child() {
     wilco_core::docs::pdf_child_if_asked();
+}
+
+#[cfg(test)]
+mod draw_tests {
+    use wilco_core::platform::{can_on, Arch, Os, Target};
+
+    #[test]
+    fn wilco_draw_says_why_where_the_platform_cannot() {
+        let arm = can_on(Target {
+            os: Os::Linux,
+            arch: Arch::Aarch64,
+        });
+        let x86 = can_on(Target {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        });
+        assert_eq!(
+            super::draw_here(&arm),
+            Err("Draw is not on Linux ARM yet.".to_string())
+        );
+        assert_eq!(super::draw_here(&x86), Ok(()));
+    }
 }

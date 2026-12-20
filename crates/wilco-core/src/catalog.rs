@@ -149,7 +149,8 @@ pub fn pack(entries: &[&Entry], models_dir: &Path) -> Pack {
 }
 
 /// One line of what this computer can do with its starter pack, in plain words.
-pub fn can_do(m: &Machine) -> String {
+/// `no_draw` is the platform's line when it cannot draw: it replaces the drawing words.
+pub fn can_do(m: &Machine, no_draw: Option<&str>) -> String {
     let roles: Vec<&str> = starter(m.class)
         .iter()
         .flat_map(|e| e.roles.iter().map(String::as_str))
@@ -163,7 +164,7 @@ pub fn can_do(m: &Machine) -> String {
         ("draw", "draw"),
     ]
     .iter()
-    .filter(|(r, _)| roles.contains(r))
+    .filter(|(r, _)| roles.contains(r) && !(no_draw.is_some() && *r == "draw"))
     .map(|(_, w)| *w)
     .collect();
     let list = match words.split_last() {
@@ -176,20 +177,22 @@ pub fn can_do(m: &Machine) -> String {
         .iter()
         .filter(|c| matches!(c.vendor, Vendor::Nvidia | Vendor::Amd) && c.vram > 0)
         .max_by_key(|c| c.vram);
+    let off = no_draw.map(|l| format!(" {l}")).unwrap_or_default();
     if m.class == MachineClass::Pi5 {
         return format!(
-            "This computer can {list}, on its processor. Answers will be slow on a Raspberry Pi 5."
+            "This computer can {list}, on its processor. Answers will be slow on a Raspberry Pi 5.{off}"
         );
     }
     if m.soc_vulkan {
-        return format!("This computer can {list}, on its Apple graphics.");
+        return format!("This computer can {list}, on its Apple graphics.{off}");
     }
     match card {
         Some(c) => format!(
-            "This computer can {list}, on its {} ({} GB).",
+            "This computer can {list}, on its {} ({} GB).{off}",
             c.name,
             (c.vram + (1 << 29)) >> 30
         ),
+        None if no_draw.is_some() => format!("This computer can {list}, on its processor.{off}"),
         None => {
             format!("This computer can {list}, on its processor. Drawing needs a graphics card.")
         }
@@ -524,7 +527,7 @@ mod tests {
     #[test]
     fn says_what_this_laptop_can_do() {
         assert_eq!(
-            can_do(&laptop()),
+            can_do(&laptop(), None),
             "This computer can talk, read pictures, listen, speak and draw, on its NVIDIA RTX A1000 Laptop GPU (4 GB)."
         );
         let cpu = Machine {
@@ -536,8 +539,29 @@ mod tests {
             soc_vulkan: false,
         };
         assert_eq!(
-            can_do(&cpu),
+            can_do(&cpu, None),
             "This computer can talk, listen and speak, on its processor. Drawing needs a graphics card."
+        );
+    }
+
+    #[test]
+    fn a_platform_without_draw_says_so_in_place_of_the_card_line() {
+        let off = Some("Draw is not on Linux ARM yet.");
+        assert_eq!(
+            can_do(&laptop(), off),
+            "This computer can talk, read pictures, listen and speak, on its NVIDIA RTX A1000 Laptop GPU (4 GB). Draw is not on Linux ARM yet."
+        );
+        let cpu = Machine {
+            ram: 8 * GIB,
+            cards: vec![],
+            nvidia_driver: None,
+            class: MachineClass::Cpu8,
+            board: None,
+            soc_vulkan: false,
+        };
+        assert_eq!(
+            can_do(&cpu, off),
+            "This computer can talk, listen and speak, on its processor. Draw is not on Linux ARM yet."
         );
     }
 
@@ -553,7 +577,7 @@ mod tests {
             soc_vulkan: false,
         };
         assert_eq!(
-            can_do(&pi),
+            can_do(&pi, None),
             "This computer can talk, on its processor. Answers will be slow on a Raspberry Pi 5."
         );
     }
@@ -573,7 +597,7 @@ mod tests {
             soc_vulkan: true,
         };
         assert_eq!(
-            can_do(&mac),
+            can_do(&mac, None),
             "This computer can talk, listen and speak, on its Apple graphics."
         );
     }

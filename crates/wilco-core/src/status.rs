@@ -939,7 +939,8 @@ fn get(role: &str, class: MachineClass) -> Option<Act> {
 }
 
 /// Each job with nothing to do it, and the one thing that fixes it.
-pub fn missing(h: &Have, class: MachineClass) -> Vec<Missing> {
+/// `no_draw`: the platform's line when it cannot draw, which is then the whole Draw row.
+pub fn missing(h: &Have, class: MachineClass, no_draw: Option<&str>) -> Vec<Missing> {
     let mut out = vec![];
     let mut need = |has: bool, job: &'static str, text: &str, fix: Option<Act>| {
         if !has {
@@ -979,7 +980,13 @@ pub fn missing(h: &Have, class: MachineClass) -> Vec<Missing> {
         "No voice yet. Kokoro is fetched the first time something is read aloud.",
         get("speak", class),
     );
-    if !h.card {
+    if let Some(line) = no_draw {
+        out.push(Missing {
+            job: "Draws pictures",
+            text: line.into(),
+            fix: None,
+        });
+    } else if !h.card {
         out.push(Missing {
             job: "Draws pictures",
             text: "Drawing needs a graphics card.".into(),
@@ -1575,6 +1582,7 @@ mod tests {
                 ..Default::default()
             },
             MachineClass::Gpu4,
+            None,
         );
         let jobs: Vec<_> = none.iter().map(|m| m.job).collect();
         assert_eq!(
@@ -1605,23 +1613,53 @@ mod tests {
             draw_engine: true,
             card: true,
         };
-        assert!(missing(&all, MachineClass::Gpu4).is_empty());
+        assert!(missing(&all, MachineClass::Gpu4, None).is_empty());
         let engine = missing(
             &Have {
                 draw_engine: false,
                 ..all
             },
             MachineClass::Gpu4,
+            None,
         );
         assert_eq!(engine[0].fix.as_ref().unwrap().cmd, "get_draw_engine");
-        let no_card = missing(&Have { card: false, ..all }, MachineClass::Cpu8);
+        let no_card = missing(&Have { card: false, ..all }, MachineClass::Cpu8, None);
         assert_eq!(
             (no_card[0].text.as_str(), no_card[0].fix.clone()),
             ("Drawing needs a graphics card.", None)
         );
         // nothing in the catalog reads pictures on a small computer without a card
-        let small = missing(&Have { see: false, ..all }, MachineClass::Cpu8);
+        let small = missing(&Have { see: false, ..all }, MachineClass::Cpu8, None);
         assert!(small[0].fix.is_none() && small[0].text.contains("None in the catalog"));
+    }
+
+    #[test]
+    fn draw_off_for_the_platform_is_one_row_with_its_line_and_no_fix() {
+        let all = Have {
+            talk: true,
+            see: true,
+            listen: true,
+            voice: true,
+            draw_model: true,
+            draw_engine: true,
+            card: true,
+        };
+        let line = Some("Draw is not on Linux ARM yet.");
+        for h in [
+            all,
+            Have {
+                draw_model: false,
+                draw_engine: false,
+                ..all
+            },
+            Have { card: false, ..all },
+        ] {
+            let m = missing(&h, MachineClass::Gpu4, line);
+            assert_eq!(m.len(), 1, "{m:?}");
+            assert_eq!(m[0].job, "Draws pictures");
+            assert_eq!(m[0].text, "Draw is not on Linux ARM yet.");
+            assert!(m[0].fix.is_none());
+        }
     }
 
     #[test]
