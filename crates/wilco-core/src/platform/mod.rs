@@ -104,7 +104,7 @@ pub fn can_on(t: Target) -> Can {
         // Intel Macs are not a target: their row is Apple silicon's
         (Os::Macos, _) => Can {
             draw: None,
-            voice: Some("Read aloud and Talk are not on macOS yet."),
+            voice: None,
             browse: Some("Browse is not on macOS yet."),
             get_browser: None,
             saved_logins: Some("Saved logins are not on macOS yet."),
@@ -121,7 +121,7 @@ pub fn can_on(t: Target) -> Can {
         // ARM64 Windows is not a target: its row is x64's
         (Os::Windows, _) => Can {
             draw: None,
-            voice: Some("Read aloud and Talk are not on Windows yet."),
+            voice: None,
             browse: Some("Browse is not on Windows yet."),
             get_browser: None,
             saved_logins: Some("Saved logins are not on Windows yet."),
@@ -141,6 +141,25 @@ pub fn can_on(t: Target) -> Can {
 /// What this computer can do.
 pub fn can() -> Can {
     can_on(Target::HERE)
+}
+
+static HELPER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Wilco's own program, which stands in for tools a platform lacks (`wilco play`, `wilco
+/// record`). The app sets it at start; tests leave it unset.
+pub fn set_helper(exe: std::path::PathBuf) {
+    let _ = HELPER.set(exe);
+}
+
+pub fn helper_exe() -> Option<std::path::PathBuf> {
+    HELPER.get().cloned()
+}
+
+/// Wilco's own program with `verb`; None when it is not set.
+pub fn helper(verb: &str) -> Option<std::process::Command> {
+    let mut c = process::command(HELPER.get()?);
+    c.arg(verb);
+    Some(c)
 }
 
 #[cfg(test)]
@@ -212,7 +231,7 @@ mod tests {
             can_on(ALL[2]),
             Can {
                 draw: None,
-                voice: Some("Read aloud and Talk are not on macOS yet."),
+                voice: None,
                 browse: Some("Browse is not on macOS yet."),
                 get_browser: None,
                 saved_logins: Some("Saved logins are not on macOS yet."),
@@ -231,7 +250,7 @@ mod tests {
             can_on(ALL[3]),
             Can {
                 draw: None,
-                voice: Some("Read aloud and Talk are not on Windows yet."),
+                voice: None,
                 browse: Some("Browse is not on Windows yet."),
                 get_browser: None,
                 saved_logins: Some("Saved logins are not on Windows yet."),

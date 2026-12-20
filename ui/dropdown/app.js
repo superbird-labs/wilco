@@ -1003,6 +1003,7 @@ let drawsWith = null;        // the drawing model's name, from models(); drawing
 let drawsId = null;          // and its id
 let roleIds = {};            // the model for each role (talk, see, listen), by id
 let toolsHere = {};          // the tools that work here, by id: { works, who, why }, from tools_available()
+let toldTalkOver = false;     // the talk_over line is said once a session
 let canHere = {};            // what this computer cannot do, by field: the one line shown instead (none: it works), from can()
 function enterDoes() {
   const t = input.value.trim();
@@ -1265,6 +1266,11 @@ function startCall() {
   // the last turn under the voice is still ending: the call listens once it has
   if (closing) return callNow();
   talkPress();
+  // where only headphones let a turn cut in, the first Talk of a session says so
+  if (canHere.talk_over && !toldTalkOver) {
+    toldTalkOver = true;
+    foot('Talk', canHere.talk_over);
+  }
 }
 // what the call is doing, in a word; checked once the moment's own changes are done (a heard
 // question is asked right after the listening ends), so a call between turns is never idle

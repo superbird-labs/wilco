@@ -183,7 +183,13 @@ pub fn player() -> PathBuf {
 }
 
 fn player_from(set: Option<std::ffi::OsString>) -> PathBuf {
-    set.map_or_else(|| PathBuf::from("pw-play"), PathBuf::from)
+    // Wilco's own `wilco play` where there is no PipeWire
+    let here = if cfg!(target_os = "linux") {
+        PathBuf::from("pw-play")
+    } else {
+        crate::platform::helper_exe().unwrap_or_else(|| PathBuf::from("wilco"))
+    };
+    set.map_or(here, PathBuf::from)
 }
 
 /// Says `text` through `player` (pw-play), making the next sentence while one plays;
@@ -376,7 +382,7 @@ pub fn play(
             let Some(first) = first else { continue };
             let began = std::time::Instant::now();
             let mut shown = usize::MAX;
-            let mut playing = crate::platform::process::command(player)
+            let mut playing = crate::sound::self_command(player, "play")
                 .args(target.iter().flat_map(|t| ["--target", t]))
                 .arg("-")
                 .stdin(std::process::Stdio::piped())
@@ -1102,6 +1108,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         drop(tx); // still open all along: the answer was still being written
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_player_can_be_a_stand_in() {
         assert_eq!(player_from(None), PathBuf::from("pw-play"));

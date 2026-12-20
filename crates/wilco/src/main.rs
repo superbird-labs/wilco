@@ -20,6 +20,8 @@ mod placement;
 mod settings;
 mod sheets;
 mod shelf;
+#[cfg(not(target_os = "linux"))]
+mod sound_io;
 mod speaking;
 mod start;
 mod working;
@@ -213,6 +215,12 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
+    // `wilco play` and `wilco record` stand in for PipeWire's tools where there is none
+    if let Ok(me) = std::env::current_exe() {
+        wilco_core::platform::set_helper(me);
+    }
+    #[cfg(not(target_os = "linux"))]
+    wilco_core::echo::set_output_name(sound_io::default_output_name);
     let result = cmd::parse(&args).and_then(|c| {
         if matches!(
             c,
@@ -234,7 +242,13 @@ fn main() -> ExitCode {
         // only commands that read the settings or the data settle the folders
         if !matches!(
             c,
-            Cmd::Help | Cmd::Version | Cmd::Machine | Cmd::Quit | Cmd::Autostart(_)
+            Cmd::Help
+                | Cmd::Version
+                | Cmd::Machine
+                | Cmd::Quit
+                | Cmd::Autostart(_)
+                | Cmd::Play(_)
+                | Cmd::Record(_)
         ) {
             for note in wilco_core::folders::start(app::running().is_some()) {
                 eprintln!("{note}");
@@ -293,6 +307,16 @@ fn main() -> ExitCode {
                 );
             }
             Cmd::Quit => app::quit_running(),
+            #[cfg(not(target_os = "linux"))]
+            Cmd::Play(a) => sound_io::play(&a)?,
+            #[cfg(not(target_os = "linux"))]
+            Cmd::Record(a) => sound_io::record(&a)?,
+            #[cfg(target_os = "linux")]
+            Cmd::Play(_) | Cmd::Record(_) => {
+                return Err(
+                    "Wilco plays and records through PipeWire here: pw-play, pw-record.".into(),
+                )
+            }
             Cmd::Help => println!("{}", cmd::USAGE),
             Cmd::Version => println!("wilco {}", env!("CARGO_PKG_VERSION")),
             Cmd::Machine => show_machine(),

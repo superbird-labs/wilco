@@ -209,7 +209,7 @@ pub fn record(
         let mut sure = 1.0;
         let words = match gave_up {
             Some(_) => Err("Cancelled. The recording was thrown away.".to_string()),
-            None => listen::Mic::start(std::path::Path::new("pw-record"), target.as_deref()),
+            None => listen::Mic::start(&listen::recorder(), target.as_deref()),
         }
         .and_then(|mic| {
             let _ = on.send(Heard::Recording);

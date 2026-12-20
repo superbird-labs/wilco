@@ -294,6 +294,15 @@ pub fn written(
     Ok(w)
 }
 
+/// The recorder: PipeWire's pw-record on Linux, Wilco's own `wilco record` elsewhere.
+pub fn recorder() -> PathBuf {
+    if cfg!(target_os = "linux") {
+        PathBuf::from("pw-record")
+    } else {
+        crate::platform::helper_exe().unwrap_or_else(|| PathBuf::from("wilco"))
+    }
+}
+
 /// The microphone, recorded by PipeWire's pw-record into a private folder,
 /// in the speech model's own format (16 kHz mono).
 pub struct Mic {
@@ -307,7 +316,7 @@ impl Mic {
     pub fn start(program: &Path, target: Option<&str>) -> Result<Mic, String> {
         let scratch = Scratch::new()?;
         let file = scratch.path().join("microphone.wav");
-        let mut cmd = crate::platform::process::command(program);
+        let mut cmd = crate::sound::self_command(program, "record");
         cmd.args(["--rate", "16000", "--channels", "1", "--format", "s16"]);
         // pw-record holds 100 ms by default: a cut-in would be heard that much later
         cmd.args(["--latency", "20ms"]);
@@ -345,6 +354,9 @@ impl Mic {
     pub fn finish(mut self) -> Result<(Scratch, PathBuf), String> {
         // INT, as Ctrl-C would: pw-record then finishes the file properly
         crate::platform::process::interrupt(&self.child);
+        // no INT on Windows; `wilco record` leaves a whole file after every write, so it just ends
+        #[cfg(windows)]
+        let _ = self.child.kill();
         // a recorder stuck on PipeWire may never answer INT: it gets three seconds
         let until = std::time::Instant::now() + Duration::from_secs(3);
         while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < until {
@@ -392,6 +404,13 @@ size=N/A time=00:01:09.90 bitrate=N/A speed=900x\r[Parsed_silencedetect_0 @ 0x7f
 [out#0/null @ 0x55] video:0KiB audio:316KiB
 size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
 ";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_still_plays_with_pw_play_and_records_with_pw_record() {
+        assert_eq!(recorder(), PathBuf::from("pw-record"));
+        assert_eq!(crate::speak::player(), PathBuf::from("pw-play"));
+    }
 
     #[test]
     fn reads_silences_and_an_open_one_at_the_end() {

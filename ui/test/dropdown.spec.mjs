@@ -5884,6 +5884,21 @@ test('what this computer cannot do is not shown, and asking for it says so in on
   assert.equal(await page.locator('.turn .aloud').isVisible(), false);
 });
 
+test('where only headphones let you cut in, Talk says so once', async () => {
+  const line = 'Talking over an answer needs headphones on Windows.';
+  const page = await open({ ...READY, replies: { can: { talk_over: line } } });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('.job[data-job="talk"]');
+  await page.waitForTimeout(100);
+  assert.ok((await page.locator('.foot').innerText()).includes(line));
+  assert.deepEqual((await calls(page, 'record')).map(c => c[1].talk), [true], 'Talk still starts');
+  await page.click('#hangup');
+  await page.click('.job[data-job="talk"]');
+  await page.waitForTimeout(100);
+  assert.ok(!(await page.locator('.foot').innerText()).includes(line), 'said once a session');
+});
+
 test('with no answer about this computer, everything shows as before', async () => {
   const page = await open(READY);   // no `can` reply: invoke returns null
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));

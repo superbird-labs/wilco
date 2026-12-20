@@ -27,6 +27,8 @@ gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
 tauri-plugin-dialog = "2"
 # the ask and talk shortcuts (Omarchy's own bindings hold them on Linux)
 tauri-plugin-global-shortcut = "2"
+# Wilco's own player and recorder (`wilco play`, `wilco record`) where there is no PipeWire
+cpal = "0.16"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -36,6 +36,10 @@ pub enum Cmd {
     },
     /// `wilco browse …`: one call of the running app's Browse route, or `mcp`.
     Browse(Vec<String>),
+    /// Wilco's own player off Linux, with pw-play's arguments (hidden).
+    Play(Vec<String>),
+    /// Wilco's own recorder off Linux, with pw-record's arguments (hidden).
+    Record(Vec<String>),
     Help,
     Version,
 }
@@ -145,6 +149,8 @@ pub fn parse<S: AsRef<std::ffi::OsStr>>(raw: &[S]) -> Result<Cmd, String> {
             crate::browse_cli::call_of(&rest)?;
             Ok(Cmd::Browse(rest))
         }
+        Some("play") => Ok(Cmd::Play(args[2..].to_vec())),
+        Some("record") => Ok(Cmd::Record(args[2..].to_vec())),
         Some("help" | "-h" | "--help") => Ok(Cmd::Help),
         Some("version" | "-V" | "--version") => Ok(Cmd::Version),
         Some(other) => Err(format!("wilco has no command \"{other}\".\n\n{USAGE}")),

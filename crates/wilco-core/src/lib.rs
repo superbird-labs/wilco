@@ -48,6 +48,7 @@ pub mod scanner;
 #[cfg(target_os = "linux")]
 pub mod screen;
 pub mod sheets;
+pub mod sound;
 pub mod speak;
 pub mod spill;
 pub mod status;

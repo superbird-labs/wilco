@@ -248,10 +248,22 @@ pub fn headphones() -> bool {
     on_headphones(&json, &sink)
 }
 
-/// Not known here yet, so never assumed.
+/// The output device's name, asked of the app (which holds the sound devices) off Linux.
+#[cfg(not(target_os = "linux"))]
+static OUTPUT_NAME: std::sync::OnceLock<fn() -> Option<String>> = std::sync::OnceLock::new();
+
+#[cfg(not(target_os = "linux"))]
+pub fn set_output_name(f: fn() -> Option<String>) {
+    let _ = OUTPUT_NAME.set(f);
+}
+
+/// The sound goes to headphones, by the output device's name; never assumed when unknown.
 #[cfg(not(target_os = "linux"))]
 pub fn headphones() -> bool {
-    false
+    OUTPUT_NAME
+        .get()
+        .and_then(|f| f())
+        .is_some_and(|n| crate::sound::sounds_like_headphones(&n))
 }
 
 #[cfg(target_os = "linux")]
