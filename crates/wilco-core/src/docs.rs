@@ -449,10 +449,7 @@ fn read_pdf_rust(
         lim.mem,
     )?;
     let out = String::from_utf8_lossy(&out);
-    let line = out
-        .lines()
-        .find_map(|l| l.strip_prefix(CHILD_MARK))
-        .ok_or(BROKEN_PDF)?;
+    let line = result_line(&out).ok_or(BROKEN_PDF)?;
     let v: serde_json::Value = serde_json::from_str(line).map_err(|_| BROKEN_PDF.to_string())?;
     if let Some(e) = v.get("err").and_then(|e| e.as_str()) {
         return Err(e.to_string());
@@ -470,8 +467,25 @@ fn read_pdf_rust(
 const CHILD_ENV: &str = "WILCO_READ_PDF";
 const CHILD_MARK: &str = "WILCO-PDF ";
 
+/// The child's answer: the last marked line (the child also moves stray prints off its answer fd).
+fn result_line(out: &str) -> Option<&str> {
+    out.lines().rev().find_map(|l| l.strip_prefix(CHILD_MARK))
+}
+
 /// The `read-pdf` child: the PDF on stdin, one line `WILCO-PDF {json}` on stdout, then exit.
 pub fn pdf_child() -> ! {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    // The answer goes out on a private copy of stdout; fd 1 then points at stderr, so nothing
+    // the parsing libraries print can look like an answer.
+    // SAFETY: dup and dup2 on the standard descriptors; the copy is owned by the File.
+    let mut answer = unsafe {
+        let fd = libc::dup(1);
+        if fd < 0 || libc::dup2(2, 1) < 0 {
+            std::process::exit(1);
+        }
+        std::fs::File::from_raw_fd(fd)
+    };
     let mut bytes = Vec::new();
     let _ = std::io::stdin().lock().read_to_end(&mut bytes);
     let (pages, text) = std::env::var(CHILD_ENV)
@@ -485,7 +499,8 @@ pub fn pdf_child() -> ! {
         Ok(p) => serde_json::json!({ "pages": p }),
         Err(e) => serde_json::json!({ "err": e }),
     };
-    println!("{CHILD_MARK}{v}");
+    let _ = writeln!(answer, "{CHILD_MARK}{v}");
+    let _ = answer.flush();
     std::process::exit(0)
 }
 
@@ -582,7 +597,8 @@ fn extract(bytes: &[u8], max_pages: u32, max_text: usize) -> Result<Vec<String>,
     Ok(pages)
 }
 
-/// Runs a poppler tool with no input, killing it when `stop` is raised, at `deadline`, or when it
+/// Runs a helper program (poppler's tools, or this program as the PDF reader), feeding it `input`
+/// if given and killing it when `stop` is raised, at `deadline`, or when it
 /// prints more than `cap` bytes. `mem` bounds its address space. Returns its output.
 fn run(
     mut cmd: Command,
@@ -802,10 +818,10 @@ mod tests {
     #[test]
     fn a_decompression_bomb_is_refused_and_we_live() {
         use std::io::Write;
-        // 600 MB of zeros, a few hundred KB packed, as a page's content stream
+        // 200 MB of spaces, a few hundred KB packed, as a page's content stream
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
         let block = vec![b' '; 1 << 20];
-        for _ in 0..600 {
+        for _ in 0..200 {
             z.write_all(&block).unwrap();
         }
         let packed = z.finish().unwrap();
@@ -842,9 +858,23 @@ mod tests {
             )
             .bytes(),
         );
-        let got = rust_with(&out, |l| l.mem = 256 << 20);
-        assert_eq!(got.unwrap_err(), BROKEN_PDF);
+        // controls: the child starts fine under the small cap, and the bomb is only refused
+        // because of it
+        assert!(rust_with(&pdf_file("three-pages.pdf"), |l| l.mem = 128 << 20).is_ok());
+        let free = rust_with(&out, |_| {});
+        assert!(free.is_ok() || free == Err(SCAN.to_string()), "{free:?}");
+        assert_eq!(
+            rust_with(&out, |l| l.mem = 128 << 20).unwrap_err(),
+            BROKEN_PDF
+        );
         // and this process is still here to say so
+    }
+
+    #[test]
+    fn the_last_marked_line_is_the_answer() {
+        let out = "WILCO-PDF {\"pages\":[\"fake\"]}\nnoise\nWILCO-PDF {\"pages\":[\"real\"]}\n";
+        assert_eq!(result_line(out), Some("{\"pages\":[\"real\"]}"));
+        assert_eq!(result_line("nothing here"), None);
     }
 
     #[test]

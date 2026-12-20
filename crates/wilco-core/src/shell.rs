@@ -18,7 +18,7 @@ pub fn choose(
     globals: &[String],
 ) -> Shell {
     let wayland = wayland_display.is_some_and(|d| !d.is_empty())
-        && !gdk_backend.is_some_and(|b| b.trim_start().starts_with("x11"));
+        && !gdk_backend.is_some_and(|b| b.trim_start().to_ascii_lowercase().starts_with("x11"));
     if wayland && globals.iter().any(|g| g == "zwlr_layer_shell_v1") {
         Shell::Layer
     } else {
@@ -40,8 +40,19 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     }
 }
 
-/// Interface names the compositor offers, from one registry roundtrip; empty on any error.
+/// Interface names the compositor offers, from one registry roundtrip; empty on any error or
+/// when it does not answer in two seconds.
+// shortcut: a compositor that never answers leaves one parked thread, which dies with the process
 pub fn globals() -> Vec<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(roundtrip());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap_or_default()
+}
+
+fn roundtrip() -> Vec<String> {
     let Ok(conn) = Connection::connect_to_env() else {
         return Vec::new();
     };

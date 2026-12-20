@@ -1,0 +1,25 @@
+#!/bin/sh
+# Ubuntu 23.10+ confines user namespaces made by unconfined programs, so bwrap (the Workshop's
+# sandbox) fails. Where that is on and no bwrap profile exists, load one that allows it.
+# Never fails the install. WILCO_ROOT only lets tools/test-package-scripts.sh use a fake root.
+R=${WILCO_ROOT:-}
+SHIPPED=$R/usr/share/wilco/apparmor/wilco-bwrap
+DIR=$R/etc/apparmor.d
+OURS=$DIR/wilco-bwrap
+[ "${1:-configure}" = configure ] || exit 0
+[ -f "$SHIPPED" ] && [ -d "$DIR" ] || exit 0
+[ "$(cat "$R/proc/sys/kernel/apparmor_restrict_unprivileged_userns" 2>/dev/null)" = 1 ] || exit 0
+command -v apparmor_parser >/dev/null 2>&1 || exit 0
+# someone else's bwrap profile (Ubuntu's own): a second one on the same path would clash
+for f in "$DIR"/*bwrap*; do
+  [ -e "$f" ] && [ "$f" != "$OURS" ] && exit 0
+done
+if cp "$SHIPPED" "$OURS" && apparmor_parser -r "$OURS"; then
+  # shortcut: this probe runs as root, which may pass where the owner's login would not
+  if command -v bwrap >/dev/null 2>&1 && ! bwrap --unshare-all --ro-bind / / true >/dev/null 2>&1; then
+    echo "wilco: the Workshop sandbox still does not start after loading $OURS (tried: apparmor_parser -r)."
+  fi
+else
+  echo "wilco: could not load $OURS; the Workshop sandbox may not start."
+fi
+exit 0

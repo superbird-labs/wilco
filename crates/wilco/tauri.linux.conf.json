@@ -1,0 +1,40 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm", "appimage"],
+    "icon": ["icons/icon.png", "../../packaging/wilco.png"],
+    "category": "Utility",
+    "shortDescription": "Every kind of AI, running on your own computer: talk, draw, listen, read aloud",
+    "linux": {
+      "deb": {
+        "depends": ["libgtk-layer-shell0", "poppler-utils", "bubblewrap", "iproute2"],
+        "recommends": ["ffmpeg", "pipewire-bin", "xdg-utils", "sway", "grim", "wtype", "wl-clipboard", "passt", "chromium"],
+        "desktopTemplate": "../../packaging/wilco.desktop",
+        "postInstallScript": "../../packaging/deb/postinst",
+        "preRemoveScript": "../../packaging/deb/prerm",
+        "files": {
+          "/usr/share/wilco/omarchy/superbirdlabs.wilco": "../../desktop/omarchy/superbirdlabs.wilco",
+          "/usr/share/wilco/apparmor/wilco-bwrap": "../../packaging/apparmor/wilco-bwrap",
+          "/usr/share/doc/wilco/LICENSE": "../../LICENSE",
+          "/usr/share/doc/wilco/THIRD-PARTY-NOTICES.md": "../../THIRD-PARTY-NOTICES.md",
+          "/usr/share/doc/wilco/LICENSE-ego-lite.txt": "../wilco-core/src/browse/LICENSE-ego-lite.txt",
+          "/usr/share/doc/wilco/README.md": "../../README.md",
+          "/usr/share/doc/wilco/CHANGELOG.md": "../../CHANGELOG.md"
+        }
+      },
+      "rpm": {
+        "depends": ["gtk-layer-shell", "poppler-utils", "bubblewrap", "iproute", "webkit2gtk4.1", "gtk3", "libayatana-appindicator-gtk3"],
+        "recommends": ["ffmpeg-free", "pipewire-utils", "xdg-utils", "sway", "grim", "wtype", "wl-clipboard", "passt", "chromium"],
+        "desktopTemplate": "../../packaging/wilco.desktop",
+        "files": {
+          "/usr/share/wilco/omarchy/superbirdlabs.wilco": "../../desktop/omarchy/superbirdlabs.wilco",
+          "/usr/share/doc/wilco/LICENSE": "../../LICENSE",
+          "/usr/share/doc/wilco/THIRD-PARTY-NOTICES.md": "../../THIRD-PARTY-NOTICES.md",
+          "/usr/share/doc/wilco/LICENSE-ego-lite.txt": "../wilco-core/src/browse/LICENSE-ego-lite.txt",
+          "/usr/share/doc/wilco/README.md": "../../README.md",
+          "/usr/share/doc/wilco/CHANGELOG.md": "../../CHANGELOG.md"
+        }
+      }
+    }
+  }
+}
