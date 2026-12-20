@@ -147,7 +147,9 @@ pub fn cards_from(
 
 /// Class from the board (a Pi 5), else the largest discrete card, else memory.
 pub fn class_for(cards: &[Card], total_ram: u64, board: Option<&str>) -> MachineClass {
-    if board.is_some_and(|b| b.starts_with("Raspberry Pi 5")) {
+    if board.is_some_and(|b| {
+        b.starts_with("Raspberry Pi 5") || b.starts_with("Raspberry Pi Compute Module 5")
+    }) {
         return MachineClass::Pi5;
     }
     let vram = cards
@@ -490,6 +492,8 @@ mod tests {
             class_for(&[], 16 * GIB, Some("Apple MacBook Air (13-inch, M2, 2022)")),
             MachineClass::Cpu16Plus
         );
+        let cm5 = Some("Raspberry Pi Compute Module 5 Rev 1.0");
+        assert_eq!(class_for(&[], 8 * GIB, cm5), MachineClass::Pi5);
         assert_eq!(class_for(&[], 8 * GIB, None), MachineClass::Cpu8);
         assert_eq!(MachineClass::Pi5.as_str(), "pi5");
     }

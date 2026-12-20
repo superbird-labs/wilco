@@ -8,7 +8,7 @@ pub const DNS: &str = "198.18.0.53";
 const NO_PASTA: &str =
     "Internet for workshop jobs needs pasta (the passt package). It stays off until then.";
 pub const TOO_OLD: &str = "Internet for workshop jobs needs a newer pasta (the passt package): this one cannot keep a job away from this computer's own network services. It stays off until then.";
-pub const APPARMOR_STOPS_PASTA: &str = "This system's AppArmor stops pasta, so internet for jobs is off. The Wilco package's AppArmor profile lets it through; with another install, allow user namespaces for pasta.";
+pub const APPARMOR_STOPS_PASTA: &str = "This system's AppArmor stops pasta, so internet for jobs is off. To allow it, follow Troubleshooting in the Wilco README (github.com/superbird-labs/wilco); it works for every kind of install.";
 const NO_ROUTE: &str = "The internet cannot go on: this computer has no default route. Connect to a network, then turn the internet on again.";
 const NO_ADDRESSES: &str =
     "Wilco could not read this computer's addresses, so the internet stays off.";
@@ -250,9 +250,40 @@ impl JobDns {
 /// logging is set up.
 pub const PASTA_NOISE: &str = "Couldn't get any nameserver address\n";
 
-/// `first` (the first bytes the job's output stream gave) without pasta's start-up line.
-pub fn without_pasta_noise(first: &[u8]) -> &[u8] {
-    first.strip_prefix(PASTA_NOISE.as_bytes()).unwrap_or(first)
+/// Takes pasta's start-up line off the front of a job's output, even when the read splits it.
+pub struct NoiseFilter {
+    held: Vec<u8>,
+    done: bool,
+}
+
+impl NoiseFilter {
+    /// `net`: whether pasta is in front of the job (else nothing is taken off).
+    pub fn new(net: bool) -> Self {
+        NoiseFilter {
+            held: vec![],
+            done: !net,
+        }
+    }
+
+    pub fn feed(&mut self, data: &[u8]) -> Vec<u8> {
+        if self.done {
+            return data.to_vec();
+        }
+        self.held.extend_from_slice(data);
+        let noise = PASTA_NOISE.as_bytes();
+        if noise.starts_with(&self.held) {
+            return vec![]; // maybe the line, so far
+        }
+        self.done = true;
+        let held = std::mem::take(&mut self.held);
+        held.strip_prefix(noise).unwrap_or(&held).to_vec()
+    }
+
+    /// What is still held when the output ends.
+    pub fn end(&mut self) -> Vec<u8> {
+        self.done = true;
+        std::mem::take(&mut self.held)
+    }
 }
 
 /// Which way this pasta is given the host's resolver.
@@ -413,16 +444,32 @@ mod tests {
 
     #[test]
     fn pastas_start_up_line_is_taken_off_the_front_of_the_output_only() {
+        let run = |parts: &[&[u8]]| {
+            let mut f = NoiseFilter::new(true);
+            let mut out: Vec<u8> = parts.iter().flat_map(|p| f.feed(p)).collect();
+            out.extend(f.end());
+            out
+        };
+        let line = PASTA_NOISE.as_bytes();
         assert_eq!(
-            without_pasta_noise(b"Couldn't get any nameserver address\nhi\n"),
+            run(&[b"Couldn't get any nameserver address\nhi\n"]),
             b"hi\n"
         );
-        assert_eq!(without_pasta_noise(b"hi\n"), b"hi\n");
+        assert_eq!(run(&[b"hi\n"]), b"hi\n");
         assert_eq!(
-            without_pasta_noise(b"hi\nCouldn't get any nameserver address\n"),
+            run(&[b"hi\nCouldn't get any nameserver address\n"]),
             b"hi\nCouldn't get any nameserver address\n"
         );
-        assert_eq!(without_pasta_noise(b""), b"");
+        assert_eq!(run(&[b""]), b"");
+        // split reads: in two, and a byte at a time
+        assert_eq!(run(&[&line[..10], &line[10..], b"hi\n"]), b"hi\n");
+        let bytes: Vec<&[u8]> = line.chunks(1).chain([b"hi\n".as_slice()]).collect();
+        assert_eq!(run(&bytes), b"hi\n");
+        // a start that is not the line is passed on whole, and so is a short output that ends early
+        assert_eq!(run(&[b"Cou", b"ld you?\n"]), b"Could you?\n");
+        assert_eq!(run(&[b"Couldn"]), b"Couldn");
+        let mut off = NoiseFilter::new(false);
+        assert_eq!(off.feed(line), line);
     }
 
     #[test]

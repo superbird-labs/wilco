@@ -24,14 +24,4 @@ for d in "$R"/etc/apparmor.d/abstractions/*.d/wilco-userns; do
     command -v apparmor_parser >/dev/null 2>&1 && apparmor_parser -r "$prof" >/dev/null 2>&1
   done
 done
-# the rule postinst added to a distro profile's local file: that line only, then reload
-MARK='userns,  # added by wilco'
-for lf in "$R"/etc/apparmor.d/local/*; do
-  [ -f "$lf" ] && grep -qxF "$MARK" "$lf" || continue
-  grep -vxF "$MARK" "$lf" > "$lf.wilco-tmp"; cat "$lf.wilco-tmp" > "$lf"; rm -f "$lf.wilco-tmp"
-  for prof in "$R"/etc/apparmor.d/*; do
-    [ -f "$prof" ] && grep -q "<local/$(basename "$lf")>" "$prof" || continue
-    command -v apparmor_parser >/dev/null 2>&1 && apparmor_parser -r "$prof" >/dev/null 2>&1
-  done
-done
 exit 0

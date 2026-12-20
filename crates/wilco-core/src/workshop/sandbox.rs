@@ -48,7 +48,7 @@ const MASK_DIRS: [&str; 7] = [
     "/etc/credstore.encrypted",
 ];
 const NO_BWRAP: &str = "The workshop needs bubblewrap (bwrap). Install the bubblewrap package.";
-const NO_USERNS_APPARMOR: &str = "Ubuntu's AppArmor stops the workshop's sandbox. Allow it with: sudo cp /usr/share/wilco/apparmor/wilco-bwrap /etc/apparmor.d/ && sudo systemctl reload apparmor";
+const NO_USERNS_APPARMOR: &str = "Ubuntu's AppArmor stops the workshop's sandbox. To allow it, follow Troubleshooting in the Wilco README (github.com/superbird-labs/wilco); it works for every kind of install.";
 const NO_USERNS: &str = "This computer's kernel does not allow the workshop's sandbox. Ask an administrator to allow unprivileged user namespaces (user.max_user_namespaces above 0, kernel.unprivileged_userns_clone=1).";
 const NO_RESOLVER: &str = "The internet cannot go on: /etc/resolv.conf points to a file that is not there. Check this computer's network settings, then turn the internet on again.";
 const NO_SYSTEMD: &str = "The workshop needs systemd's user session (systemd-run --user).";
@@ -579,19 +579,21 @@ pub fn run(
         mut r: impl Read + Send + 'static,
         i: usize,
         // pasta's start-up line, which comes first on the job's stderr
-        mut first: bool,
+        first: bool,
         tx: mpsc::SyncSender<(usize, Vec<u8>)>,
     ) {
         std::thread::spawn(move || {
             let mut buf = vec![0; 64 * 1024];
+            let mut noise = crate::workshop::net::NoiseFilter::new(first);
             while let Ok(n @ 1..) = r.read(&mut buf) {
-                let mut data = &buf[..n];
-                if std::mem::take(&mut first) {
-                    data = crate::workshop::net::without_pasta_noise(data);
+                let data = noise.feed(&buf[..n]);
+                if !data.is_empty() && tx.send((i, data)).is_err() {
+                    return;
                 }
-                if !data.is_empty() && tx.send((i, data.to_vec())).is_err() {
-                    break;
-                }
+            }
+            let rest = noise.end();
+            if !rest.is_empty() {
+                let _ = tx.send((i, rest));
             }
         });
     }
@@ -812,6 +814,13 @@ mod tests {
             None
         );
         assert!(userns_refused(NO_USERNS) && userns_refused(NO_USERNS_APPARMOR));
+        // an AppImage or a source build has no /usr/share/wilco: the fix line must not rely on it
+        for line in [
+            NO_USERNS_APPARMOR,
+            crate::workshop::net::APPARMOR_STOPS_PASTA,
+        ] {
+            assert!(!line.contains("/usr/share/wilco") && line.contains("Troubleshooting"));
+        }
         assert!(!userns_refused(NO_BWRAP));
     }
 

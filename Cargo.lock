@@ -5684,6 +5684,7 @@ dependencies = [
  "base64 0.22.1",
  "ctrlc",
  "dirs 5.0.1",
+ "gdkx11",
  "gtk",
  "gtk-layer-shell",
  "libc",

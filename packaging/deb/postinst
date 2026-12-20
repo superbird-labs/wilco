@@ -24,29 +24,28 @@ probe() {
 # hook for one, in this order, and reload it. Nothing else of the distro's is edited.
 #  1. a drop-in folder its abstraction includes (abstractions/NAME.d): our own file there
 #  2. its local file (include if exists <local/NAME>): one marked line (prerm takes out that line)
-MARK='userns,  # added by wilco'
 # exactly this text; prerm deletes the drop-in only when it still is
 DROPIN='# added by wilco: lets pasta make its user namespace; removed with the wilco package
 userns,
 '
 amend() {
   for abs in $(sed -n 's/^[[:space:]]*include[[:space:]]*<abstractions\/\([^>]*\)>.*/\1/p' "$1"); do
+    case $abs in passt|pasta) ;; *) continue ;; esac # never a shared abstraction (base, nameservice...)
     if [ -d "$DIR/abstractions/$abs.d" ] && grep -q "abstractions/$abs.d" "$DIR/abstractions/$abs" 2>/dev/null; then
       printf '%s' "$DROPIN" > "$DIR/abstractions/$abs.d/wilco-userns" || return 1
       apparmor_parser -r "$1"
       return
     fi
   done
-  inc=$(sed -n 's/^[[:space:]]*include[[:space:]]*if[[:space:]]*exists[[:space:]]*<\(local\/[^>]*\)>.*/\1/p' "$1" | head -n 1)
-  [ -n "$inc" ] || return 1
-  mkdir -p "$(dirname "$DIR/$inc")" || return 1
-  grep -qxF "$MARK" "$DIR/$inc" 2>/dev/null || printf '%s\n' "$MARK" >> "$DIR/$inc" || return 1
-  apparmor_parser -r "$1"
+  return 1
 }
 # a leftover of the package manager's, not a profile
 leftover() { case $1 in *.dpkg-*|*.rpmsave|*.rpmnew|*.rpmorig|*.bak|*~) return 0 ;; esac; return 1; }
 # whether a profile file of someone else's attaches to pasta's own path (passt's profile covers only passt)
 covers_pasta() { grep -v '^[[:space:]]*#' "$1" | grep -q '/usr/bin/[^ ]*pasta'; }
+# a failed probe is AppArmor's refusal only when its text says so; offline or in a container it is not
+refused() { case $PERR in *uid_map*|*"Operation not permitted"*|*"No permissions to create"*) return 0 ;; esac; return 1; }
+say_failed() { if refused; then echo "wilco: $1"; else echo "wilco: could not check $what (no network?)."; fi; }
 # setup NAME WHAT: loads the shipped profile NAME for WHAT unless someone else's profile
 # for it exists, then checks WHAT starts for an ordinary user
 setup() {
@@ -59,12 +58,12 @@ setup() {
   for f in $pats; do
     [ -f "$f" ] && [ "$f" != "$ours" ] && ! leftover "$f" || continue
     [ "$what" = pasta ] && ! covers_pasta "$f" && continue
-    run_probe "$what" || echo "wilco: $what does not start for an ordinary user (another AppArmor profile for it exists, so wilco left it alone)."
+    run_probe "$what" || say_failed "$what does not start for an ordinary user (another AppArmor profile for it exists, so wilco left it alone)."
     return 0
   done
   if cp "$shipped" "$ours" && apparmor_parser -r "$ours"; then
     echo "wilco: loaded the AppArmor profile $ours so $what can start; add your own rules in $DIR/local/$name."
-    run_probe "$what" || echo "wilco: $what does not start for an ordinary user (tried: apparmor_parser -r $ours)."
+    run_probe "$what" || say_failed "$what does not start for an ordinary user (tried: apparmor_parser -r $ours)."
   else
     echo "wilco: could not load $ours; $what may not start."
   fi
@@ -79,10 +78,10 @@ setup wilco-bwrap bwrap
 setup wilco-pasta pasta
 # pasta is still refused: a distro profile that covers it may have a hook for a rule
 # (only when it is AppArmor saying no: offline or in a container, pasta fails for other reasons)
-if ! run_probe pasta && case $PERR in *uid_map*|*"clone: Operation not permitted"*) true ;; *) false ;; esac; then
+if ! run_probe pasta && refused; then
   for f in "$DIR"/*passt* "$DIR"/*pasta*; do
     [ -f "$f" ] && [ "$f" != "$DIR/wilco-pasta" ] && ! leftover "$f" && amend "$f"
   done
-  run_probe pasta && echo "wilco: allowed user namespaces for pasta in the distro's AppArmor profile (a drop-in or a line marked 'added by wilco'); removing wilco takes it out."
+  run_probe pasta && echo "wilco: allowed user namespaces for pasta in the distro's AppArmor profile (a drop-in); removing wilco takes it out."
 fi
 exit 0

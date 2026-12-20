@@ -1,5 +1,5 @@
 pkgbase = wilco
-	pkgdesc = Local AI in your Linux top bar: ask, draw, write out recordings, read aloud, talk
+	pkgdesc = Local AI in your Linux top bar: ask, write out recordings, read aloud, talk, and draw on x86_64
 	pkgver = 0.10.0
 	pkgrel = 1
 	url = https://github.com/superbird-labs/wilco

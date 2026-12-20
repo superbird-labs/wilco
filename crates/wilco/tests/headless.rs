@@ -41,7 +41,7 @@ fn get_without_a_terminal_refuses_unless_told_yes_and_shows_size_and_licence_fir
     let t = said(&o);
     assert!(!o.status.success(), "{t}");
     assert!(
-        t.contains("GB") && t.contains("licen") || t.contains("License"),
+        t.contains("GB") && (t.contains("licen") || t.contains("License")),
         "{t}"
     );
     assert!(t.contains("wilco get talk --yes"), "{t}");

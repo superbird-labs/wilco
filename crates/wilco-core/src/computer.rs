@@ -129,8 +129,9 @@ impl Desk {
             .env_remove("SWAYSOCK")
             .env_remove("I3SOCK")
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
-            .env_remove("DISPLAY")
-            .stdin(Stdio::null())
+            .env_remove("DISPLAY");
+        not_the_panels_backend(&mut cmd);
+        cmd.stdin(Stdio::null())
             .stdout(log.try_clone().map_err(cant)?)
             .stderr(log);
         let mut sway = crate::router::spawn_tied(&mut cmd).map_err(|e| match e.kind() {
@@ -285,6 +286,7 @@ impl Desk {
             .env_remove("NO_AT_BRIDGE")
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .env_remove("DISPLAY");
+        not_the_panels_backend(&mut cmd);
         if let Some(dir) = self.display.parent() {
             cmd.env("XDG_RUNTIME_DIR", dir);
         }
@@ -1824,6 +1826,11 @@ fn button_on(real: bool, args: &Value) -> Result<Button, String> {
 /// menus, commands), Ctrl+Alt+F-keys and Ctrl+Alt+Delete reach the system, and a paste (or
 /// Shift+F10's context menu) would paste the person's own clipboard. The Menu key is no key
 /// [`keys`] knows.
+/// The panel may be told to use X (`GDK_BACKEND`); the desk's apps run on Wayland and must not inherit it.
+fn not_the_panels_backend(cmd: &mut Command) {
+    cmd.env_remove("GDK_BACKEND");
+}
+
 fn real_keys_refused(k: &Combo) -> Result<(), String> {
     let has = |m: &str| k.mods.contains(&m);
     let fkey = k
@@ -3385,6 +3392,14 @@ mod tests {
             ["wayland-1", "wayland-1.lock"].map(String::from).into()
         );
         drop(live);
+    }
+
+    #[test]
+    fn the_desks_commands_never_carry_the_panels_gdk_backend() {
+        let mut c = Command::new("true");
+        c.env("GDK_BACKEND", "x11");
+        not_the_panels_backend(&mut c);
+        assert!(c.get_envs().any(|(k, v)| k == "GDK_BACKEND" && v.is_none()));
     }
 
     #[test]

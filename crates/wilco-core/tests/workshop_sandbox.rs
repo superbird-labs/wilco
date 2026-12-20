@@ -800,9 +800,14 @@ fn internet_keeps_exit_codes() {
 /// whatever resolver the host has (Ubuntu's is a 127.0.0.53 stub).
 #[test]
 fn a_job_resolves_a_real_name() {
-    if std::env::var_os("WILCO_TEST_DNS").is_none() || refused() || no_internet() {
+    if std::env::var_os("WILCO_TEST_DNS").is_none() {
         return;
     }
+    // asked for, so a sandbox or internet that is not there is a failure, not a skip
+    assert!(
+        !refused() && !no_internet(),
+        "WILCO_TEST_DNS is set but the sandbox or its internet is not usable"
+    );
     let t = online();
     let g = go(
         &t,

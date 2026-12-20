@@ -104,6 +104,21 @@ fn closes_on_focus_out(ours: bool, open: bool, aside: bool) -> bool {
 }
 
 /// Moves the window to the top right of the screen the pointer is on.
+/// Shows the window and asks for the keyboard. On X a bare `present()` carries no time, and some
+/// window managers (GNOME's among them) then leave the panel without focus, so it never sees the
+/// click-away that closes it: the X server's own time is sent.
+fn present(w: &gtk::Window) {
+    use gtk::glib::Cast;
+    let time = w
+        .window()
+        .and_then(|g| g.downcast::<gdkx11::X11Window>().ok())
+        .map(|x| gdkx11::functions::x11_get_server_time(&x));
+    match time {
+        Some(t) => w.present_with_time(t),
+        None => w.present(),
+    }
+}
+
 fn place_window(w: &gtk::Window) {
     PAGE.with(|p| {
         let Some(page) = p.borrow().clone() else {
@@ -173,7 +188,7 @@ pub fn set_open(open: bool) {
                     place_window(w);
                 }
                 w.show_all();
-                w.present();
+                present(w);
                 if windowed() {
                     // some window managers centre a window as it appears: once more when it is up
                     place_window(w);
@@ -224,7 +239,7 @@ fn step_aside(
             Some(w) => {
                 if OPEN.load(SeqCst) {
                     w.show_all();
-                    w.present();
+                    present(w);
                 }
                 true
             }

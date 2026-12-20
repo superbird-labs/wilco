@@ -825,7 +825,8 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
         && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
         && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
     {
-        std::env::set_var("GDK_BACKEND", "x11");
+        // not the GDK_BACKEND variable: children (the desk's apps, jobs) would inherit it
+        gtk::gdk::set_allowed_backends("x11");
     }
     let (quit_tx, quit_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();

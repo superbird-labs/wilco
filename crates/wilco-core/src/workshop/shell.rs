@@ -90,15 +90,12 @@ impl Shell {
             let mut buf = vec![];
             let mut chunk = vec![0; 64 * 1024];
             // pasta's start-up line comes first, before bash says anything
-            let mut first = net;
+            let mut noise = crate::workshop::net::NoiseFilter::new(net);
             while let Ok(n @ 1..) = read.read(&mut chunk) {
-                let mut got = &chunk[..n];
-                if std::mem::take(&mut first) {
-                    got = crate::workshop::net::without_pasta_noise(got);
-                }
-                buf.extend_from_slice(got);
+                buf.extend(noise.feed(&chunk[..n]));
                 cut(&mut buf, &marker, &mut said, &mut out);
             }
+            buf.extend(noise.end());
             said.text(&buf, &mut out);
             said.flush(&mut out);
             let exit = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);

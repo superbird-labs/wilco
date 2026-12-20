@@ -82,11 +82,13 @@ fn xdg_exec_for(on_path: bool, exe: &Path, appimage: Option<&str>) -> String {
 }
 
 fn xdg_exec() -> String {
-    let on_path = std::env::var_os("PATH").is_some_and(|v| {
-        std::env::split_paths(&v).any(|d| d.join("wilco").is_file() && d.is_absolute())
-    });
     match std::env::current_exe() {
-        Ok(exe) => xdg_exec_for(on_path, &exe, std::env::var("APPIMAGE").ok().as_deref()),
+        // a bare `wilco` only for the packaged copy: a login session's path may lack ~/.local/bin
+        Ok(exe) => xdg_exec_for(
+            exe == Path::new("/usr/bin/wilco"),
+            &exe,
+            std::env::var("APPIMAGE").ok().as_deref(),
+        ),
         Err(_) => "wilco".into(),
     }
 }
@@ -375,6 +377,18 @@ pub fn hypr_check() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_grid_entry_opens_the_panel_and_autostart_stays_hidden() {
+        // GNOME has no bar: starting Wilco from the launcher must show something
+        let d = include_str!("../../../packaging/wilco.desktop");
+        let main = d.lines().find(|l| l.starts_with("Exec=")).unwrap();
+        assert_eq!(main, "Exec=wilco toggle");
+        assert_eq!(
+            xdg_entry("wilco").lines().find(|l| l.starts_with("Exec=")),
+            Some("Exec=wilco")
+        );
+    }
     use std::cell::Cell;
 
     const AUTOSTART: &str = "-- Extra autostart processes.\n-- o.launch_on_start(\"my-service\")\n";
