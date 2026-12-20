@@ -1768,9 +1768,49 @@ mod tests {
         format!(", {}: {lines:?}", r.file_name().to_string_lossy())
     }
 
+    /// On CI only: what the sandbox denied nc, bash and env in the last minute, by the log.
+    #[cfg(target_os = "macos")]
+    fn denials() -> Vec<String> {
+        if std::env::var_os("CI").is_none() {
+            return vec![];
+        }
+        let who = ["nc", "bash", "env", "printf"]
+            .map(|p| format!(r#"eventMessage CONTAINS "Sandbox: {p}(""#))
+            .join(" OR ");
+        let o = crate::platform::process::output(Command::new("/usr/bin/log").args([
+            "show",
+            "--style",
+            "compact",
+            "--last",
+            "1m",
+            "--predicate",
+            &who,
+        ]));
+        let text = o
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let lines: Vec<String> = text
+            .lines()
+            .filter(|l| l.contains("deny"))
+            .map(|l| l.split("Sandbox: ").last().unwrap_or(l).to_string())
+            .collect();
+        lines[lines.len().saturating_sub(20)..].to_vec()
+    }
+
     /// The exit of `command` run for real in `sb`'s sandbox, and what it said.
     #[cfg(target_os = "macos")]
     fn ran_in(sb: &Sandbox, command: &str) -> (Option<i32>, String) {
+        ran_checked(sb, command, false)
+    }
+
+    /// [`ran_in`] for a command that must succeed: any other end is traced too.
+    #[cfg(target_os = "macos")]
+    fn ran_ok(sb: &Sandbox, command: &str) -> (Option<i32>, String) {
+        ran_checked(sb, command, true)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ran_checked(sb: &Sandbox, command: &str, must_pass: bool) -> (Option<i32>, String) {
         let mut log = Vec::new();
         let r = run(
             sb,
@@ -1791,8 +1831,10 @@ mod tests {
             .unwrap_or_default();
         // a signal it died of, with on CI the reason macOS gave in its crash report and what
         // sandbox-exec's trace says the same run needed
-        let why = match r.signal {
-            Some(n) => {
+        let failed = r.signal.is_some() || (must_pass && r.exit != Some(0));
+        let why = match failed {
+            true => {
+                let n = r.signal;
                 let reason = crash_reason();
                 let trace = tempfile::NamedTempFile::new().unwrap();
                 let rule = format!(
@@ -1818,11 +1860,12 @@ mod tests {
                     .take(40)
                     .collect();
                 format!(
-                    "{why} (signal {n}{reason}; traced run: {:?}; trace: {needed:?})",
-                    again.map(|r| (r.exit, r.signal))
+                    "{why} (signal {n:?}{reason}; traced run: {:?}; trace: {needed:?}; denied: {:?})",
+                    again.map(|r| (r.exit, r.signal, r.head)),
+                    denials()
                 )
             }
-            None => why,
+            false => why,
         };
         (r.exit, format!("{}{}{why}", r.head, r.tail))
     }
@@ -1869,7 +1912,7 @@ mod tests {
             v6.local_addr().unwrap().port(),
         );
         // nc works in the sandbox: the project's own socket answers
-        let (ok, said) = ran_in(&sb, "nc -z -U app.sock");
+        let (ok, said) = ran_ok(&sb, "nc -z -U app.sock");
         assert_eq!(ok, Some(0), "{said}");
         let refused = [
             format!("nc -z -w 3 127.0.0.1 {v4p}"),
@@ -1944,7 +1987,7 @@ mod tests {
             c.write_all(format!("got {line}").as_bytes()).unwrap();
             line
         });
-        let (exit, said) = ran_in(&sb, &format!("printf 'hello\\n' | nc -w 3 {ip} {port}"));
+        let (exit, said) = ran_ok(&sb, &format!("printf 'hello\\n' | nc -w 3 {ip} {port}"));
         assert_eq!(exit, Some(0), "{said}");
         assert_eq!(answer.join().unwrap(), "hello\n");
         assert!(said.contains("got hello"), "the reply came back: {said}");
