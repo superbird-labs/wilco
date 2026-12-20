@@ -610,6 +610,7 @@ body[data-tab="browse"] .tab[data-tab="browse"], body[data-tab="logins"] .tab[da
 .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 17px; height: 17px; border-radius: 50%; background: var(--ink); }
 .sw[aria-checked="true"] { background: var(--red); }
 .sw[aria-checked="true"]::after { left: auto; right: 2px; background: #fff; }
+.start-line { max-width: 230px; text-align: right; }
 .sw:disabled { opacity: .6; }
 .keys { display: inline-flex; gap: 4px; min-height: 30px; align-items: center; padding: 0; border: 0; background: none; cursor: pointer; }
 .keys kbd { font: 500 12px/1 var(--face); padding: 6px 8px; border-radius: 6px; background: var(--ground); box-shadow: inset 0 0 0 1px var(--hair); }

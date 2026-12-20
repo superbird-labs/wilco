@@ -23,8 +23,10 @@ pub fn settings() -> Result<serde_json::Value, String> {
         desktop::shortcut(&root, "ask"),
         desktop::shortcut(&root, "talk"),
     );
+    // off Linux the shortcuts are Wilco's own; starting with the computer is not here yet
     #[cfg(not(target_os = "linux"))]
-    let (autostart, ask, talk) = (false, None::<String>, None::<String>);
+    let (autostart, (ask, talk)) = (None::<bool>, crate::panel::keys());
+    let start_line = wilco_core::platform::can().start_with_computer;
     let sessions = sheets::list(&sheets::root()).len();
     let (_, sessions_bytes) = count(&sheets::root(), false);
     let pics = crate::pictures::pictures_dir();
@@ -32,6 +34,7 @@ pub fn settings() -> Result<serde_json::Value, String> {
     let old = crate::pictures::old_pictures_dir();
     Ok(serde_json::json!({
         "autostart": autostart,
+        "start_line": start_line,
         "ask": ask,
         "talk": talk,
         "sleep_minutes": cfg.sleep_minutes,
@@ -92,6 +95,24 @@ pub fn set_shortcut(which: String, keys: Option<String>) -> Result<(), String> {
         desktop::lua_command,
         desktop::hypr_check,
     )
+}
+
+/// `which` is ask or talk; no keys takes the shortcut away. Saved, then bound at once.
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub fn set_shortcut(app: AppHandle, which: String, keys: Option<String>) -> Result<(), String> {
+    if let Some(k) = keys.as_deref() {
+        k.parse::<tauri_plugin_global_shortcut::Shortcut>()
+            .map_err(|_| format!("{k} is not a shortcut Wilco can use. Try other keys."))?;
+    }
+    let (mut ask, mut talk) = crate::panel::keys();
+    match which.as_str() {
+        "ask" => ask = keys,
+        "talk" => talk = keys,
+        _ => return Err(format!("There is no {which} shortcut.")),
+    }
+    config::set_shortcuts(config::Shortcuts { ask, talk })?;
+    crate::panel::bind_keys(&app)
 }
 
 static WAITING: AtomicBool = AtomicBool::new(false);

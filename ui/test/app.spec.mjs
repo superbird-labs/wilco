@@ -1701,6 +1701,22 @@ test('settings opens on General: start with the computer, the two shortcuts, sle
   await page.screenshot({ path: `${SHOTS}/app-settings.png` });
 });
 
+test('where starting with the computer cannot be set, Settings says so in one line', async () => {
+  const line = 'Starting with the computer is not on macOS yet.';
+  const page = await openSettings('', { replies: { settings: { ...SETTINGS, autostart: null, start_line: line, ask: 'Cmd+Shift+Space', talk: null } } });
+  await tabShown(page);
+  assert.equal(await page.locator('#autostart').isHidden(), true);
+  assert.equal(await page.locator('#start-line').innerText(), line);
+  assert.deepEqual(await page.locator('.keys[data-which="ask"] kbd').allInnerTexts(), ['Cmd', 'Shift', 'Space']);
+});
+
+test('where starting with the computer can be set, no line takes the switch\'s place', async () => {
+  const page = await openSettings();
+  await tabShown(page);
+  assert.equal(await page.locator('#autostart').isVisible(), true);
+  assert.equal(await page.locator('#start-line').isHidden(), true);
+});
+
 test('start with the computer flips through the backend and shows what the file says after', async () => {
   const page = await openSettings();
   await tabShown(page);

@@ -920,7 +920,8 @@ mod tests {
     fn the_models_folder_is_known_before_the_engine_starts() {
         let shelf = Shelf::default();
         assert!(hub::check_dir(&shelf.room.lock().unwrap().2).is_err());
-        shelf.set_dir(Path::new("/tmp/models"));
+        // an absolute place on this OS: "/tmp/models" has no drive on Windows
+        shelf.set_dir(&std::env::temp_dir().join("models"));
         assert!(hub::check_dir(&shelf.room.lock().unwrap().2).is_ok());
     }
 

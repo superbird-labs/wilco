@@ -513,6 +513,19 @@ mod tests {
     }
 
     #[test]
+    fn the_models_folder_must_be_a_whole_path_on_this_os() {
+        assert!(check_dir(Path::new("")).is_err());
+        assert!(check_dir(Path::new("models")).is_err());
+        assert!(check_dir(&std::env::temp_dir().join("Ana Maria").join("models")).is_ok());
+        // on Windows a path without its drive still depends on where Wilco started
+        #[cfg(windows)]
+        {
+            assert!(check_dir(Path::new(r"C:\Users\Ana Maria\models")).is_ok());
+            assert!(check_dir(Path::new(r"\models")).is_err());
+        }
+    }
+
+    #[test]
     fn a_second_fetch_of_the_same_file_waits_and_takes_the_first_ones_file() {
         // Read aloud's first Kokoro and "Get Kokoro" at once: one download, the other waits
         let d = tempfile::tempdir().unwrap();

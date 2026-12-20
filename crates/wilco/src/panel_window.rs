@@ -1,5 +1,6 @@
-//! The panel off Linux: Tauri's own "panel" window, shown and hidden. Same items as `panel.rs`
-//! (the layer-shell panel); placement under the menu bar or the taskbar comes later.
+//! The panel off Linux: Tauri's own "panel" window, shown and hidden, opened by the menu bar or
+//! tray icon (under it on a Mac, in the taskbar's corner on Windows) or a global shortcut. Same
+//! items as `panel.rs` (the layer-shell panel).
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::OnceLock;
 use tauri::{Emitter, Manager};
@@ -12,6 +13,104 @@ fn window() -> Option<tauri::WebviewWindow> {
 
 pub fn install(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
     let _ = APP.set(tw.app_handle().clone());
+    // clicking anywhere else closes it, as on Linux; not while it is aside on purpose
+    tw.on_window_event(|e| {
+        if let tauri::WindowEvent::Focused(false) = e {
+            if OPEN.load(SeqCst) && !ASIDE.load(SeqCst) {
+                *BLURRED.lock().unwrap() = Some(std::time::Instant::now());
+                set_open(false);
+            }
+        }
+    });
+    Ok(())
+}
+
+/// When the panel last closed because it lost focus: a click on the icon takes the focus first,
+/// and that click must not open it again at once.
+static BLURRED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The icon was clicked: the panel opens by it (`icon` in physical pixels), or closes.
+pub fn toggle_at(icon: tauri::Rect) {
+    let just_closed = BLURRED
+        .lock()
+        .unwrap()
+        .take()
+        .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400));
+    if just_closed {
+        return;
+    }
+    if !is_open() {
+        if let Some(w) = window() {
+            let _ = put_by(&w, icon);
+        }
+    }
+    toggle();
+}
+
+fn put_by(w: &tauri::WebviewWindow, icon: tauri::Rect) -> Option<()> {
+    use crate::placement::{place, Rect};
+    let scale = w.scale_factor().ok()?;
+    let pos = icon.position.to_logical::<f64>(scale);
+    let size = icon.size.to_logical::<f64>(scale);
+    let icon = Rect {
+        x: pos.x,
+        y: pos.y,
+        w: size.width,
+        h: size.height,
+    };
+    let m = w.monitor_from_point(icon.x, icon.y).ok().flatten()?;
+    let s = m.scale_factor();
+    let area = m.work_area();
+    let work = Rect {
+        x: area.position.x as f64 / s,
+        y: area.position.y as f64 / s,
+        w: area.size.width as f64 / s,
+        h: area.size.height as f64 / s,
+    };
+    let panel = w.outer_size().ok()?.to_logical::<f64>(s);
+    let os = wilco_core::platform::Target::HERE.os;
+    let (x, y) = place(os, icon, work, (panel.width, panel.height));
+    w.set_position(tauri::LogicalPosition::new(x, y)).ok()
+}
+
+/// The ask and talk shortcuts now: the person's own, else the defaults.
+pub fn keys() -> (Option<String>, Option<String>) {
+    use crate::placement::{ASK_KEYS, TALK_KEYS};
+    match wilco_core::config::load_or_create()
+        .ok()
+        .and_then(|c| c.shortcuts)
+    {
+        Some(k) => (k.ask, k.talk),
+        None => (Some(ASK_KEYS.into()), Some(TALK_KEYS.into())),
+    }
+}
+
+/// Binds the shortcuts again, from the settings file: ask opens or closes the panel, talk
+/// starts talking out loud.
+pub fn bind_keys(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let g = app.global_shortcut();
+    g.unregister_all().map_err(|e| e.to_string())?;
+    let (ask_keys, talk_keys) = keys();
+    let taken = |k: &str, e: tauri_plugin_global_shortcut::Error| {
+        format!("{k} could not be set ({e}). Another app may use it: try other keys.")
+    };
+    if let Some(k) = ask_keys.as_deref() {
+        g.on_shortcut(k, |app, _, e| {
+            if e.state == ShortcutState::Pressed {
+                let _ = app.run_on_main_thread(toggle);
+            }
+        })
+        .map_err(|e| taken(k, e))?;
+    }
+    if let Some(k) = talk_keys.as_deref() {
+        g.on_shortcut(k, |app, _, e| {
+            if e.state == ShortcutState::Pressed {
+                let _ = app.run_on_main_thread(talk);
+            }
+        })
+        .map_err(|e| taken(k, e))?;
+    }
     Ok(())
 }
 

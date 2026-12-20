@@ -52,6 +52,18 @@ pub struct Config {
     /// The person's name, face and line per exact model id.
     #[serde(default)]
     pub looks: BTreeMap<String, Look>,
+    /// The panel's shortcuts off Linux (Omarchy's own files hold them there); None: the defaults.
+    #[serde(default)]
+    pub shortcuts: Option<Shortcuts>,
+}
+
+/// Keys for asking and for talking out loud; None takes that shortcut away.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Shortcuts {
+    #[serde(default)]
+    pub ask: Option<String>,
+    #[serde(default)]
+    pub talk: Option<String>,
 }
 
 fn default_sleep() -> u32 {
@@ -104,6 +116,7 @@ pub fn load_or_create_at(path: &Path) -> Result<Config, String> {
                 pictures_dir: None,
                 browse_mode: Default::default(),
                 looks: BTreeMap::new(),
+                shortcuts: None,
             };
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -219,6 +232,14 @@ pub fn set_engine(sleep_minutes: u32, models_at_once: u8) -> Result<(), String> 
 /// Browse's switch, from now on.
 pub fn set_browse_mode_at(path: &Path, mode: BrowseMode) -> Result<(), String> {
     update_at(path, |c| c.browse_mode = mode)
+}
+
+pub fn set_shortcuts_at(path: &Path, keys: Shortcuts) -> Result<(), String> {
+    update_at(path, |c| c.shortcuts = Some(keys))
+}
+
+pub fn set_shortcuts(keys: Shortcuts) -> Result<(), String> {
+    set_shortcuts_at(&config_path(), keys)
 }
 
 pub fn set_browse_mode(mode: BrowseMode) -> Result<(), String> {
@@ -347,6 +368,19 @@ mod tests {
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn shortcuts_are_kept_and_an_old_file_has_none() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        assert_eq!(load_or_create_at(&p).unwrap().shortcuts, None);
+        let keys = Shortcuts {
+            ask: Some("Cmd+Shift+Space".into()),
+            talk: None,
+        };
+        set_shortcuts_at(&p, keys.clone()).unwrap();
+        assert_eq!(load_or_create_at(&p).unwrap().shortcuts, Some(keys));
     }
 
     #[test]

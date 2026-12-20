@@ -11,7 +11,7 @@ libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 tiny_http = "0.12"
 ureq = "2"
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-single-instance = "2"
 dirs = "5"
 base64 = "0.22"
@@ -25,6 +25,8 @@ gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 tauri-plugin-dialog = "2"
+# the ask and talk shortcuts (Omarchy's own bindings hold them on Linux)
+tauri-plugin-global-shortcut = "2"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -16,6 +16,7 @@ mod outside;
 #[cfg_attr(not(target_os = "linux"), path = "panel_window.rs")]
 mod panel;
 mod pictures;
+mod placement;
 mod settings;
 mod sheets;
 mod shelf;

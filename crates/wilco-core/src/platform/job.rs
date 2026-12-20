@@ -144,10 +144,11 @@ mod tests {
         let out = me("platform::job::tests::job_child", "WILCO_JOB_CHILD")
             .output()
             .unwrap();
+        // the test harness may print the test's name on the same line first
         let text = String::from_utf8_lossy(&out.stdout);
         let pid: u32 = text
             .lines()
-            .find_map(|l| l.trim().strip_prefix("PID="))
+            .find_map(|l| Some(l.split_once("PID=")?.1.trim()))
             .expect("the child said its ping's pid")
             .parse()
             .unwrap();

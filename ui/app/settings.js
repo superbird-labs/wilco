@@ -12,8 +12,8 @@ const used = s => typeof s === 'number'
   ? `Last used ${new Date(s * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}` : 'Never used';
 const size = b => b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : b >= 2 ** 20 ? `${(b / 2 ** 20).toFixed(1)} MB` : `${Math.ceil(b / 1024)} KB`;
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
-// "SUPER + SHIFT + A" as keys: Super, Shift, A
-const keyWords = k => k.split(' + ').map(w => w.length > 1 ? w[0] + w.slice(1).toLowerCase() : w);
+// "SUPER + SHIFT + A" or "Cmd+Shift+Space" as keys: Super, Shift, A
+const keyWords = k => k.split(/\s*\+\s*/).map(w => w.length > 1 ? w[0] + w.slice(1).toLowerCase() : w);
 
 const SLEEP = { 5: 'after five quiet minutes', 10: 'after ten quiet minutes', 30: 'after thirty quiet minutes', 60: 'after a quiet hour' };
 /** The dossier's note on a tested model, from how soon models sleep (0 never). */
@@ -33,6 +33,10 @@ export function setupSettings({ invoke, onVoice }) {
   function draw() {
     const auto = $('#autostart');
     auto.setAttribute('aria-checked', String(!!s.autostart));
+    // where it cannot be set yet, one line says so in the switch's place
+    auto.hidden = !!s.start_line;
+    $('#start-line').hidden = !s.start_line;
+    $('#start-line').textContent = s.start_line || '';
     for (const b of $$('.settings-page .keys')) drawKeys(b, s[b.dataset.which]);
     $('#sleep').value = String(s.sleep_minutes);
     $('#at-once').value = String(s.models_at_once);

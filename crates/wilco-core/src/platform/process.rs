@@ -28,7 +28,8 @@ pub fn alive(pid: u32) -> bool {
 
 /// Starts `cmd` so that it dies with us, even if we are killed without a chance
 /// to clean up. On Linux PDEATHSIG follows the thread that spawns it: call this from a
-/// long-lived thread. On macOS the child gets its own process group, for `kill_group`.
+/// long-lived thread. On macOS the child gets its own process group, for `kill_group`, and a
+/// watcher that ends the group when we end (see [`watch_us`]).
 pub fn spawn_tied(cmd: &mut Command) -> std::io::Result<Child> {
     #[cfg(target_os = "linux")]
     {
@@ -53,13 +54,78 @@ pub fn spawn_tied(cmd: &mut Command) -> std::io::Result<Child> {
     }
     #[cfg(target_os = "macos")]
     {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0).spawn()
+        watch_us(cmd);
+        cmd.spawn()
     }
     // the job `job::tie_children_to_us` put Wilco in ties it
     #[cfg(windows)]
     {
         cmd.spawn()
+    }
+}
+
+/// The read end of a pipe whose write end only we hold (close-on-exec): when we end, however we
+/// end, the kernel closes it and a reader sees the end of the pipe.
+#[cfg(unix)]
+fn our_end() -> std::io::Result<i32> {
+    static PIPE: std::sync::OnceLock<Result<i32, i32>> = std::sync::OnceLock::new();
+    let r = PIPE.get_or_init(|| {
+        let mut fds = [0; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+        }
+        for fd in fds {
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+        // the write end stays open, unused, for as long as we live
+        Ok(fds[0])
+    });
+    r.map_err(std::io::Error::from_raw_os_error)
+}
+
+/// macOS has no PDEATHSIG: `cmd` starts in a process group of its own with a small watcher
+/// forked into it, before the program runs. The watcher holds only [`our_end`] and ends the whole
+/// group when we end, even by SIGKILL; it ends by itself when the program does. A pipe, not
+/// kqueue on our pid: a pid can be reused, a closed pipe cannot be mistaken, and it works the
+/// same on every unix (so it is tested on Linux too).
+#[cfg(unix)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub(crate) fn watch_us(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let Ok(end) = our_end() else { return };
+    // SAFETY: only async-signal-safe calls between fork and exec, and no allocation
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let (group, helper) = (libc::getpid(), libc::getpid());
+            match libc::fork() {
+                -1 => Err(std::io::Error::last_os_error()),
+                0 => {
+                    for fd in 0..4096 {
+                        if fd != end {
+                            libc::close(fd);
+                        }
+                    }
+                    let mut p = libc::pollfd {
+                        fd: end,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    loop {
+                        if libc::poll(&mut p, 1, 1000) > 0 {
+                            libc::kill(-group, libc::SIGKILL);
+                            libc::_exit(0);
+                        }
+                        if libc::getppid() != helper {
+                            libc::_exit(0);
+                        }
+                    }
+                }
+                _ => Ok(()),
+            }
+        });
     }
 }
 
@@ -142,6 +208,90 @@ pub fn exe_of(pid: u32) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gone, or (on Linux) a zombie waiting for init: either way it runs no more.
+    #[cfg(unix)]
+    fn gone(pid: u32) -> bool {
+        (unsafe { libc::kill(pid as i32, 0) } != 0)
+            || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+                s.rsplit(')')
+                    .next()
+                    .is_some_and(|r| r.trim_start().starts_with('Z'))
+            })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watched_child() {
+        use std::io::Write;
+        if std::env::var_os("WILCO_WATCH_CHILD").is_none() {
+            return;
+        }
+        let mut c = Command::new("sleep");
+        c.arg("60")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        watch_us(&mut c);
+        let mut c = c.spawn().unwrap();
+        println!("PID={}", c.id());
+        std::io::stdout().flush().unwrap();
+        // the test kills this process long before
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_watched_helper_dies_when_wilco_is_killed_outright() {
+        use std::io::BufRead;
+        let mut me = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "platform::process::tests::watched_child",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("WILCO_WATCH_CHILD", "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = std::io::BufReader::new(me.stdout.take().unwrap());
+        let pid: u32 = out
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|l| Some(l.split_once("PID=")?.1.trim().to_string()))
+            .expect("the child said its helper's pid")
+            .parse()
+            .unwrap();
+        // SIGKILL: no handler, no Drop, nothing of ours runs
+        me.kill().unwrap();
+        me.wait().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !gone(pid) {
+            if std::time::Instant::now() > until {
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+                panic!("the helper outlived the process that started it");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_watched_helper_that_ends_leaves_no_watcher() {
+        let mut c = Command::new("true");
+        watch_us(&mut c);
+        let mut c = c.spawn().unwrap();
+        c.wait().unwrap();
+        // the watcher is in the helper's group; it notices its helper is gone within its poll
+        let pg = c.id() as i32;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while unsafe { libc::kill(-pg, 0) } == 0 {
+            assert!(std::time::Instant::now() < until, "a watcher stayed behind");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
 
     #[test]
     fn alive_knows_us_and_not_a_made_up_pid() {

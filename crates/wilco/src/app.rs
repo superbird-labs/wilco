@@ -854,7 +854,9 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
     let builder = tauri::Builder::default();
     // the file pickers: GTK's own on Linux
     #[cfg(not(target_os = "linux"))]
-    let builder = builder.plugin(tauri_plugin_dialog::init());
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
     builder
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A second `wilco` or `wilco toggle` opens or closes this one's panel.
@@ -1052,7 +1054,6 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::settings::settings,
             #[cfg(target_os = "linux")]
             crate::settings::set_autostart,
-            #[cfg(target_os = "linux")]
             crate::settings::set_shortcut,
             crate::settings::set_engine,
             crate::settings::pick_pictures_folder,
@@ -1116,7 +1117,15 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            // a menu bar app: no Dock icon
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             panel::install(&app.get_webview_window("panel").expect("panel window"))?;
+            // keys someone else holds leave Wilco running without them; Settings says why
+            #[cfg(not(target_os = "linux"))]
+            if let Err(e) = panel::bind_keys(&handle) {
+                eprintln!("wilco: {e}");
+            }
             // one picture at a time, with the card cleared of talk models first
             let h = handle.clone();
             *app.state::<Shared>().drawer.lock().unwrap() =
@@ -1181,10 +1190,16 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
                         if let TrayIconEvent::Click {
                             button: MouseButton::Left,
                             button_state: MouseButtonState::Up,
+                            rect,
                             ..
                         } = e
                         {
+                            #[cfg(target_os = "linux")]
+                            let _ = rect;
+                            #[cfg(target_os = "linux")]
                             panel::toggle();
+                            #[cfg(not(target_os = "linux"))]
+                            panel::toggle_at(rect);
                         }
                     })
                     .build(app)?;
