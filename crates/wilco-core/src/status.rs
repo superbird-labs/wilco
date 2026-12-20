@@ -1035,7 +1035,7 @@ pub fn parse_gpu_memory(csv: &str) -> Option<(u64, u64)> {
 pub fn machine_memory() -> MachineMemory {
     let (ram_total, avail) =
         parse_meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
-    let gpu = std::process::Command::new("nvidia-smi")
+    let gpu = crate::platform::process::command("nvidia-smi")
         .args([
             "--query-gpu=memory.used,memory.total",
             "--format=csv,noheader,nounits",

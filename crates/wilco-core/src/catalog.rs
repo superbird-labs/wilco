@@ -3,7 +3,7 @@
 //! publishes them), its licence, and the machine classes it suits. A class's
 //! starter pack is every model recommended for it.
 use crate::hub;
-use crate::machine::{Machine, MachineClass, Vendor};
+use crate::machine::{Machine, MachineClass};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -174,7 +174,7 @@ pub fn can_do(m: &Machine) -> String {
     let card = m
         .cards
         .iter()
-        .filter(|c| matches!(c.vendor, Vendor::Nvidia | Vendor::Amd) && c.vram > 0)
+        .filter(|c| c.vendor.holds_models() && c.vram > 0)
         .max_by_key(|c| c.vram);
     match card {
         Some(c) => format!(
@@ -259,6 +259,17 @@ pub fn download_from(
 
 #[cfg(test)]
 mod tests {
+    use crate::machine::Vendor;
+    #[test]
+    fn a_mac_says_what_it_can_do_on_its_chip() {
+        let m = crate::machine::apple_machine(16 << 30, "Apple M2 Pro");
+        assert!(
+            can_do(&m).contains("on its Apple M2 Pro (11 GB)"),
+            "{}",
+            can_do(&m)
+        );
+    }
+
     #[test]
     fn only_models_the_engine_runs_need_it_restarted() {
         let by = |id: &str| super::catalog().iter().find(|e| e.id == id).unwrap();

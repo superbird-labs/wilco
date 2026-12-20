@@ -351,10 +351,12 @@ impl Tool for ReadPages {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
+    #[cfg(target_os = "linux")]
     fn lease() -> Doc {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/docs/three-pages.pdf");
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/docs/three-pages.pdf");
         let mut d = docs::read(&p, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         d.name = "lease-2026.pdf".into();
         d
@@ -376,6 +378,8 @@ mod tests {
         }
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn split_keeps_file_and_page() {
         let long = format!("{}\n\n{}", "a ".repeat(500).trim(), "b ".repeat(500).trim());
@@ -406,6 +410,8 @@ mod tests {
         assert!(split(&[doc("e.pdf", true, &["  \n ", "x"])])[0].page == 2);
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn rank_finds_terminate_notice_march() {
         let ps = split(&[lease()]);
@@ -431,6 +437,8 @@ mod tests {
         assert!(r[0].1 > r[1].1);
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn everything_fits_goes_in_whole() {
         let ps = split(&[lease()]);
@@ -454,6 +462,8 @@ mod tests {
         assert_eq!(choose(&ps, "rent", 100), vec![0, 2]);
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn frame_heads_each_passage() {
         let ps = split(&[lease(), doc("notes.txt", false, &["Ferry at 07:40."])]);
@@ -576,6 +586,8 @@ mod tests {
         assert!(a.text.chars().count() <= CAP && a.text.ends_with("cut here."));
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn search_tool_spec_is_valid_openai_function() {
         let ps = Arc::new(split(&[lease()]));

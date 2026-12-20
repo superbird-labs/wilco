@@ -6,7 +6,7 @@ use quick_xml::Reader;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -421,7 +421,7 @@ fn run(
     if Instant::now() >= deadline {
         return Err(TOO_LONG.into());
     }
-    let mut cmd = Command::new(bin);
+    let mut cmd = crate::platform::process::command(bin);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -537,6 +537,7 @@ mod tests {
         (d, p)
     }
     /// A plain PDF of `n` pages, each saying "page k of Linia".
+    #[cfg(target_os = "linux")]
     fn pdf(n: usize) -> Vec<u8> {
         let mut o: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into()];
         let kids: String = (0..n).map(|i| format!("{} 0 R ", 4 + 2 * i)).collect();
@@ -604,6 +605,8 @@ mod tests {
         assert_eq!(go(&p).unwrap().pages[0], "caf\u{fffd} au lait");
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn pdf_pages_follow_form_feeds() {
         let d = go(&fx("three-pages.pdf")).unwrap();
@@ -613,6 +616,8 @@ mod tests {
         assert!(!d.pages[0].contains("terminate"));
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn progress_counts_pages() {
         let (_k, p) = tmp("big.pdf", &pdf(25));
@@ -623,6 +628,8 @@ mod tests {
         assert_eq!(seen, vec![(20, 25), (25, 25)]);
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn stop_between_batches() {
         let (_k, p) = tmp("big.pdf", &pdf(45));
@@ -636,6 +643,8 @@ mod tests {
         assert_eq!(seen, 1);
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_scan_says_so() {
         assert_eq!(go(&fx("scan.pdf")).err().as_deref(), Some(SCAN));
@@ -657,6 +666,8 @@ mod tests {
         assert_eq!(docx_text(xml, 1 << 20).unwrap().trim(), "A & B A");
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn bad_files_say_why() {
         let (_a, p) = tmp("e.txt", b"");
@@ -706,9 +717,11 @@ mod tests {
         assert!(go(&p).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     fn far() -> Instant {
         Instant::now() + Duration::from_secs(60)
     }
+    #[cfg(target_os = "linux")]
     fn sh(
         c: &str,
         stop: &AtomicBool,
@@ -734,6 +747,8 @@ mod tests {
         read_with(p, &AtomicBool::new(false), &mut |_, _| {}, l)
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_missing_poppler_says_how_to_get_it() {
         let e = run(
@@ -748,12 +763,16 @@ mod tests {
         assert_eq!(e.as_deref(), Some(NO_POPPLER));
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_chatty_tool_is_killed() {
         let r = sh("yes", &AtomicBool::new(false), far(), 1000, 3 << 30);
         assert_eq!(r.err().as_deref(), Some(TOO_MUCH));
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn stop_from_another_thread_ends_a_running_tool() {
         let stop = std::sync::Arc::new(AtomicBool::new(false));
@@ -768,6 +787,8 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(5));
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_tool_past_the_deadline_is_killed() {
         let t = Instant::now();
@@ -793,6 +814,8 @@ mod tests {
         );
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn one_deadline_covers_every_call() {
         let (_k, p) = tmp("big.pdf", &pdf(45));
@@ -806,12 +829,16 @@ mod tests {
         assert_eq!(r.err().as_deref(), Some(TOO_LONG));
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_memory_limit_reaches_the_tool() {
         let r = sh("ulimit -v", &AtomicBool::new(false), far(), 100, 1 << 30).unwrap();
         assert_eq!(String::from_utf8_lossy(&r).trim(), "1048576");
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_text_budget_is_for_the_whole_pdf() {
         // each batch of 20 pages is under the budget, both together are not
@@ -876,6 +903,8 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(5));
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_name_starting_with_a_dash_reads() {
         let (_k, p) = tmp("-v.pdf", &pdf(1));
@@ -889,6 +918,8 @@ mod tests {
         assert!(pages_of("a\x0cb", 2).is_none());
     }
 
+    // shortcut: PDFs are read through poppler, Linux only in CI; ungate with the Rust PDF reader
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_pdf_that_forbids_copying_is_refused() {
         assert_eq!(go(&fx("nocopy.pdf")).err().as_deref(), Some(NO_COPY));

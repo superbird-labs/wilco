@@ -334,12 +334,12 @@ impl Server {
     /// (readable only by us) and its output in `dir/draw.log`.
     pub fn start(bin: &Path, set: &DrawSet, run: &Path) -> Result<Server, String> {
         use std::io::Write;
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
         tidy(run);
         // one folder per process: `wilco draw` beside the app never touches the app's key
         let dir = &run.join(format!("draw-{}", std::process::id()));
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let devices = Command::new(bin)
+        let devices = crate::platform::process::command(bin)
             .arg("--list-devices")
             .output()
             .map_err(|e| e.to_string())?;
@@ -354,7 +354,7 @@ impl Server {
         let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
         let port = crate::router::free_port();
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::platform::process::command(bin);
         cmd.arg("--listen-ip")
             .arg("127.0.0.1")
             .arg("--listen-port")
@@ -455,7 +455,7 @@ fn tidy(run: &Path) {
         let gone = name
             .strip_prefix("draw-")
             .and_then(|pid| pid.parse::<u32>().ok())
-            .is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists());
+            .is_some_and(|pid| !crate::platform::process::alive(pid));
         if gone {
             let _ = std::fs::remove_dir_all(e.path());
         }

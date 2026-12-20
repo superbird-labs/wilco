@@ -5,7 +5,7 @@
 use crate::speak::Voice;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -193,7 +193,7 @@ fn start(bin: &Path, voice: &Voice) -> Result<Server, String> {
     let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
     let (port, key) = (crate::router::free_port(), crate::gateway::new_key());
-    let mut cmd = Command::new(bin);
+    let mut cmd = crate::platform::process::command(bin);
     cmd.arg("-m")
         .arg(&voice.model)
         .arg("-mm")

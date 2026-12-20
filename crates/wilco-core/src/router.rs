@@ -4,7 +4,7 @@ use crate::models::LocalModel;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -134,7 +134,7 @@ impl Engine {
         let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
         let port = free_port();
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::platform::process::command(bin);
         let key = crate::gateway::new_key();
         cmd.args(router_args(&preset, port, &key, limits))
             .stdin(Stdio::null())

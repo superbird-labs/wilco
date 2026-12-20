@@ -524,7 +524,7 @@ fn read(p: impl AsRef<std::path::Path>) -> String {
 /// A command's output, or None when it is absent, fails, or takes over a second.
 fn run_1s(cmd: &str, args: &[&str]) -> Option<String> {
     use std::io::Read;
-    let mut c = std::process::Command::new(cmd)
+    let mut c = wilco_core::platform::process::command(cmd)
         .args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())

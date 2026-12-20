@@ -5,6 +5,10 @@ use serde::Serialize;
 pub mod fs;
 #[cfg(windows)]
 pub mod job;
+#[cfg(target_os = "macos")]
+pub mod machine_mac;
+#[cfg(windows)]
+pub mod machine_win;
 pub mod process;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

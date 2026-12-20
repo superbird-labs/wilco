@@ -37,7 +37,13 @@ impl Shelf {
         cfg: &config::Config,
     ) {
         *self.routes.lock().unwrap() = routes;
-        let vram = m.cards.iter().map(|c| c.vram).max().unwrap_or(0);
+        let vram = m
+            .cards
+            .iter()
+            .filter(|c| c.vendor.holds_models())
+            .map(|c| c.vram)
+            .max()
+            .unwrap_or(0);
         *self.room.lock().unwrap() = (vram, m.ram, cfg.models_dir.clone());
         *self.local.lock().unwrap() = local;
         self.starts.fetch_add(1, Ordering::SeqCst);
@@ -79,9 +85,10 @@ impl Shelf {
             voice: !voices::find(&dir).is_empty(),
             draw_model: wilco_core::draw::DrawSet::find(&dir).is_some(),
             draw_engine: wilco_core::engines::sd_ready(m),
-            card: m.cards.iter().any(|c| {
-                matches!(c.vendor, machine::Vendor::Nvidia | machine::Vendor::Amd) && c.vram > 0
-            }),
+            card: m
+                .cards
+                .iter()
+                .any(|c| c.vendor.holds_models() && c.vram > 0),
         }
     }
 

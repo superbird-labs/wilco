@@ -2,7 +2,6 @@
 //! and the Kokoro voice (Apache-2.0).
 use crate::hub::{self, Fit, HubFile, Pick};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -127,7 +126,7 @@ pub fn synthesize_until(
             out.display()
         ));
     }
-    let mut ran = Command::new(tts)
+    let mut ran = crate::platform::process::command(tts)
         .arg("-m")
         .arg(&voice.model)
         .arg("-mm")
@@ -377,7 +376,7 @@ pub fn play(
             let Some(first) = first else { continue };
             let began = std::time::Instant::now();
             let mut shown = usize::MAX;
-            let mut playing = Command::new(player)
+            let mut playing = crate::platform::process::command(player)
                 .args(target.iter().flat_map(|t| ["--target", t]))
                 .arg("-")
                 .stdin(std::process::Stdio::piped())

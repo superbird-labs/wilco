@@ -30,7 +30,7 @@ impl Job {
     ) -> io::Result<Job> {
         let mut flags = JOB_OBJECT_LIMIT(0);
         if kill_on_close {
-            flags = flags | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            flags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         }
         Job::with(flags, memory, processes)
     }
@@ -43,11 +43,11 @@ impl Job {
         let job = Job(unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(io::Error::other)?);
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         if let Some(m) = memory {
-            flags = flags | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
             info.ProcessMemoryLimit = usize::try_from(m).unwrap_or(usize::MAX);
         }
         if let Some(n) = processes {
-            flags = flags | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            flags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
             info.BasicLimitInformation.ActiveProcessLimit = n;
         }
         info.BasicLimitInformation.LimitFlags = flags;

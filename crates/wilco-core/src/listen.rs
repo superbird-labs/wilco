@@ -2,7 +2,6 @@
 //! about 35 s of sound at a time, so a recording is cut into pieces in its
 //! silences, and each piece is sent on its own.
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -148,7 +147,7 @@ fn refusal(said: &str) -> String {
 
 // arguments as the OS gives them, so a file name that is not UTF-8 reaches ffmpeg as it is
 fn ffmpeg(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Result<std::process::Output, String> {
-    Command::new("ffmpeg")
+    crate::platform::process::command("ffmpeg")
         .args(["-nostdin", "-hide_banner"])
         .args(args.iter().map(|a| a.as_ref()))
         .output()
@@ -308,7 +307,7 @@ impl Mic {
     pub fn start(program: &Path, target: Option<&str>) -> Result<Mic, String> {
         let scratch = Scratch::new()?;
         let file = scratch.path().join("microphone.wav");
-        let mut cmd = Command::new(program);
+        let mut cmd = crate::platform::process::command(program);
         cmd.args(["--rate", "16000", "--channels", "1", "--format", "s16"]);
         // pw-record holds 100 ms by default: a cut-in would be heard that much later
         cmd.args(["--latency", "20ms"]);
@@ -380,6 +379,7 @@ impl Drop for Mic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::sync::{Arc, Mutex};
 
     const DETECT: &str = "Input #0, wav, from 'a.wav':

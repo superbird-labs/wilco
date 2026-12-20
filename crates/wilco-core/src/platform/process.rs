@@ -1,6 +1,31 @@
 //! Starting and stopping helper processes, per OS.
 use std::process::{Child, Command};
 
+/// A command for `program` that opens no console window on Windows. Every program Wilco
+/// starts goes through here.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+    }
+    c
+}
+
+/// Process `pid` is running (or is a process we may not look at, on Linux).
+pub fn alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        exe_of(pid).is_some()
+    }
+}
+
 /// Starts `cmd` so that it dies with us, even if we are killed without a chance
 /// to clean up. On Linux PDEATHSIG follows the thread that spawns it: call this from a
 /// long-lived thread. On macOS the child gets its own process group, for `kill_group`.
@@ -117,6 +142,12 @@ pub fn exe_of(pid: u32) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alive_knows_us_and_not_a_made_up_pid() {
+        assert!(alive(std::process::id()));
+        assert!(!alive(u32::MAX - 1));
+    }
 
     #[test]
     fn the_program_of_a_process_is_found_by_its_pid() {
