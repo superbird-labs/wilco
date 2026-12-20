@@ -27,6 +27,11 @@ pub enum Cmd {
     Serve,
     /// Draw a picture from this description.
     Draw(String),
+    /// Download models: `starter`, `talk` or `listen`; `yes` answers the question first.
+    Get {
+        what: String,
+        yes: bool,
+    },
     /// Write down the words spoken in this recording.
     Listen(std::path::PathBuf),
     /// Say these words out loud, or write them spoken into `out`.
@@ -59,6 +64,7 @@ pub const USAGE: &str = "Usage: wilco [command]
             connect T shows just tool T (claude, opencode, zed, openai)
   serve     run the models without the app, until Ctrl-C
   draw ...  draw a picture of what you describe, into Pictures
+  get starter|talk|listen  download the models for this computer (asks first; --yes skips the question)
   listen F  write down the words spoken in recording F (sound or video)
   speak ... say the words out loud; speak -o F ... writes them spoken into F instead
   browse ...  drive Wilco's browser from another app, each action approved in the panel:
@@ -113,6 +119,17 @@ pub fn parse<S: AsRef<std::ffi::OsStr>>(raw: &[S]) -> Result<Cmd, String> {
             "" => Err("Say what to draw: wilco draw a red fox asleep in the snow".into()),
             d => Ok(Cmd::Draw(d.to_string())),
         },
+        Some("get") => {
+            let yes = args[2..].iter().any(|a| a == "--yes");
+            let what: Vec<&String> = args[2..].iter().filter(|a| *a != "--yes").collect();
+            match what.as_slice() {
+                [w] if ["starter", "talk", "listen"].contains(&w.as_str()) => Ok(Cmd::Get {
+                    what: w.to_string(),
+                    yes,
+                }),
+                _ => Err("Say what to get: wilco get starter, wilco get talk or wilco get listen (add --yes to skip the question)".into()),
+            }
+        }
         Some("listen") => match &args[2..] {
             [_] => Ok(Cmd::Listen(os(2))),
             [] => Err("Which recording? wilco listen my-talk.mp3".into()),
@@ -255,7 +272,13 @@ mod tests {
             Ok(Cmd::Open(Some("settings".into())))
         );
         assert!(parse(&args(&["open", "settings", "x"])).is_err());
-        for c in ["talk", "unload-all", "autostart on|off", "open settings"] {
+        for c in [
+            "talk",
+            "unload-all",
+            "autostart on|off",
+            "open settings",
+            "get starter|talk|listen",
+        ] {
             assert!(USAGE.contains(c), "{c}");
         }
     }
@@ -305,6 +328,33 @@ mod tests {
             })
         );
     }
+    #[test]
+    fn get_names_what_to_download() {
+        let get = |w: &str, yes| {
+            Ok(Cmd::Get {
+                what: w.into(),
+                yes,
+            })
+        };
+        assert_eq!(parse(&args(&["get", "talk"])), get("talk", false));
+        assert_eq!(
+            parse(&args(&["get", "starter", "--yes"])),
+            get("starter", true)
+        );
+        assert_eq!(
+            parse(&args(&["get", "--yes", "listen"])),
+            get("listen", true)
+        );
+        for bad in [
+            &["get"][..],
+            &["get", "everything"],
+            &["get", "talk", "listen"],
+        ] {
+            let e = parse(&args(bad)).unwrap_err();
+            assert!(e.contains("wilco get talk"), "{e}");
+        }
+    }
+
     #[test]
     fn speak_takes_words_and_maybe_a_file() {
         assert_eq!(

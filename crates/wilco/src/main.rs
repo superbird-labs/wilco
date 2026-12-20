@@ -122,12 +122,80 @@ fn serve(cfg: config::Config) -> Result<(), String> {
     }
 }
 
+/// `wilco get starter|talk|listen`: the panel's own download (checked, resumable, never over a
+/// file of yours), after saying what it is and asking, or with `yes`. Without a terminal and
+/// without `yes` it refuses.
+fn get(what: &str, yes: bool) -> Result<(), String> {
+    use std::io::{BufRead, IsTerminal};
+    let cfg = config::load_or_create()?;
+    let can = wilco_core::platform::can();
+    let entries = wilco_core::catalog::target(what, machine::detect().class, can.draw)?;
+    if entries.is_empty() {
+        return Err("This computer has nothing to get for that.".into());
+    }
+    let lines = wilco_core::catalog::describe(&entries, &cfg.models_dir);
+    for l in &lines {
+        println!("{l}");
+    }
+    if lines.last().is_some_and(|l| l.starts_with("Everything")) {
+        return Ok(());
+    }
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            return Err(format!(
+                "Nothing was downloaded. Without a terminal to ask, say yes up front: wilco get {what} --yes"
+            ));
+        }
+        print!("Download? [y/N] ");
+        let _ = std::io::stdout().flush();
+        let mut a = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut a);
+        if !a.trim().eq_ignore_ascii_case("y") {
+            return Err("Nothing was downloaded.".into());
+        }
+    }
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let s2 = stop.clone();
+    let _ = ctrlc::set_handler(move || s2.store(true, std::sync::atomic::Ordering::SeqCst));
+    let mut shown = u64::MAX;
+    wilco_core::catalog::download(
+        &entries,
+        &cfg.models_dir,
+        &mut |done, total| {
+            if done >> 20 != shown {
+                shown = done >> 20;
+                eprint!("\rDownloading: {shown} of {} MB", total >> 20);
+            }
+        },
+        &stop,
+    )?;
+    eprintln!();
+    println!("Done. They are in {}.", cfg.models_dir.display());
+    Ok(())
+}
+
+/// Whether a model for listening is here (or the running app has one).
+fn has_listen_model(cfg: &config::Config) -> bool {
+    let (list, _) = models::import(cfg.preset.as_deref(), &cfg.models_dir, &|p| p.exists());
+    let aliases =
+        config::merged_aliases(cfg, models::default_aliases(machine::detect().class, &list));
+    aliases.contains_key("listen")
+}
+
 /// `wilco listen <file>`: through the running app's address when it can
 /// listen, else through an engine of our own that stops when we are done.
 fn listen(file: &std::path::Path) -> Result<(), String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     let cfg = config::load_or_create()?;
+    if !listen::can_listen(cfg.gateway_port, &cfg.key) && !has_listen_model(&cfg) {
+        // like the voice for speak: fetched after a yes at a terminal, else told plainly
+        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            return Err(wilco_core::catalog::no_listen_line());
+        }
+        println!("{}", wilco_core::catalog::no_listen_line());
+        get("listen", false)?;
+    }
     // our own engine's files, apart from a running app's
     let run = listen::Scratch::new()?;
     let mut own = None;
@@ -300,6 +368,7 @@ fn main() -> ExitCode {
             }
             Cmd::Serve => serve(config::load_or_create()?)?,
             Cmd::Browse(a) => browse_cli::run(&a)?,
+            Cmd::Get { what, yes } => get(&what, yes)?,
             Cmd::Listen(file) => listen(&file)?,
             Cmd::Speak { text, out } => speak(&text, out.as_deref())?,
             Cmd::Draw(prompt) => {

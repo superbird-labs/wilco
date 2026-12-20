@@ -67,7 +67,7 @@ pub fn bring_up(
     }
     if list.is_empty() {
         return Err(format!(
-            "No models found in {}. Put a GGUF model there and try again.",
+            "No models found in {}. Get a small one with: wilco get talk (or put a GGUF model there).",
             cfg.models_dir.display()
         ));
     }

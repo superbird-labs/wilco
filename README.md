@@ -206,6 +206,7 @@ The header has the model picker, the cargo hold (what is in memory, with Unload 
 | `wilco models` | The models here and the names you can call them by |
 | `wilco key` | The key other apps need |
 | `wilco connect [tool]` | Setups to paste for coding tools, opencode, Zed or any OpenAI app |
+| `wilco get starter\|talk\|listen` | Download models without the app, on a computer with no desktop: shows each model's size and licence, asks, then fetches them checked and resumable; `--yes` skips the question |
 | `wilco serve` | Run the models without the app, until Ctrl+C |
 | `wilco draw <words>` | Draw a picture into `~/Pictures/Wilco` and print where |
 | `wilco listen <file>` | Print the words spoken in a recording or video |

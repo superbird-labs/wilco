@@ -108,6 +108,69 @@ pub fn just_talk(class: MachineClass) -> Vec<&'static Entry> {
         .collect()
 }
 
+/// What `wilco get NAME` fetches: `starter` (the class's pack, without Draw where there is none),
+/// `talk` (the quick model) or `listen` (the listening model, whatever the class).
+pub fn target(
+    what: &str,
+    class: MachineClass,
+    no_draw: Option<&str>,
+) -> Result<Vec<&'static Entry>, String> {
+    match what {
+        "starter" => Ok(without_draw(starter(class), no_draw)),
+        "talk" => Ok(just_talk(class)),
+        "listen" => Ok(listen_model().into_iter().collect()),
+        _ => Err("Say what to get: starter, talk or listen.".into()),
+    }
+}
+
+fn listen_model() -> Option<&'static Entry> {
+    catalog()
+        .iter()
+        .find(|e| !e.untested && e.roles.iter().any(|r| r == "listen"))
+}
+
+/// "451 MB" or "1.7 GB".
+pub fn size_words(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MB", (bytes + (1 << 19)) >> 20)
+    }
+}
+
+/// The plain line for a recording asked to be listened to where there is no listening model.
+pub fn no_listen_line() -> String {
+    let size = listen_model().map_or(0, |e| e.files.iter().map(|f| f.size).sum());
+    format!(
+        "The listening model is not here yet ({}). Get it with: wilco get listen",
+        size_words(size)
+    )
+}
+
+/// What a download will fetch, one line per model with its size and licence, then the total.
+pub fn describe(entries: &[&Entry], models_dir: &Path) -> Vec<String> {
+    let p = pack(entries, models_dir);
+    let mut v: Vec<String> = p
+        .models
+        .iter()
+        .map(|m| {
+            format!(
+                "{}, {}: {} {}",
+                m.name,
+                size_words(m.size),
+                m.does,
+                m.licence
+            )
+        })
+        .collect();
+    v.push(if p.left == 0 {
+        "Everything is already here.".into()
+    } else {
+        format!("{} to download.", size_words(p.left))
+    });
+    v
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PackModel {
     pub name: String,
@@ -320,6 +383,39 @@ mod tests {
             );
         }
         assert!(!first.exists() && !first.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn get_targets_and_their_plain_words() {
+        let c = MachineClass::Pi5;
+        assert_eq!(ids(&target("talk", c, None).unwrap()), ["lfm3-1.7b"]);
+        assert_eq!(ids(&target("starter", c, None).unwrap()), ids(&starter(c)));
+        // listen is the same model whatever the class: the Pi has none recommended
+        let l = target("listen", c, None).unwrap();
+        assert_eq!(l.len(), 1);
+        assert!(l[0].roles.iter().any(|r| r == "listen"));
+        // no drawing model in a pack where Draw is off
+        for c in [MachineClass::Gpu12Plus, MachineClass::Gpu4] {
+            let v = target("starter", c, Some("Draw is not on Linux ARM yet.")).unwrap();
+            assert!(v.iter().all(|e| !e.roles.iter().any(|r| r == "draw")));
+        }
+        assert!(target("everything", c, None).is_err());
+        assert_eq!(size_words(451 << 20), "451 MB");
+        assert_eq!(size_words(1760 << 20), "1.7 GB");
+        let line = no_listen_line();
+        assert!(
+            line.contains("not here yet")
+                && line.contains(" MB")
+                && line.contains("wilco get listen")
+        );
+        let t = tempfile::tempdir().unwrap();
+        let d = describe(&target("talk", c, None).unwrap(), t.path());
+        assert!(
+            d[0].starts_with("LFM3") || d[0].contains(", 1.7 GB: "),
+            "{d:?}"
+        );
+        assert!(d[0].contains("LFM Open License"), "{d:?}");
+        assert!(d.last().unwrap().ends_with("to download."), "{d:?}");
     }
 
     fn ids(v: &[&Entry]) -> Vec<String> {

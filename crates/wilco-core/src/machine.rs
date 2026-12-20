@@ -52,7 +52,7 @@ pub struct Machine {
     pub cards: Vec<Card>,
     pub nvidia_driver: Option<String>,
     pub class: MachineClass,
-    /// The device-tree model on boards such as the Pi (`Raspberry Pi 5 Model B Rev 1.0`).
+    /// The device-tree model on boards such as the Pi (`Raspberry Pi 5 Model B Rev 1.1`).
     pub board: Option<String>,
     /// Built-in graphics with a Vulkan driver the engine can use (Apple's, on Asahi).
     pub soc_vulkan: bool,
@@ -457,7 +457,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             read_board(&f).as_deref(),
-            Some("Raspberry Pi 5 Model B Rev 1.0")
+            Some("Raspberry Pi 5 Model B Rev 1.1")
         );
         assert_eq!(read_board(&d.path().join("none")), None);
     }
@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn only_a_pi5_gets_the_pi5_class() {
-        let pi5 = Some("Raspberry Pi 5 Model B Rev 1.0");
+        let pi5 = Some("Raspberry Pi 5 Model B Rev 1.1");
         assert_eq!(class_for(&[], 8 * GIB, pi5), MachineClass::Pi5);
         assert_eq!(
             class_for(&[], 8 * GIB, Some("Raspberry Pi 4 Model B Rev 1.4")),
