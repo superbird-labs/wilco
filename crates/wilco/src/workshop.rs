@@ -3860,16 +3860,19 @@ mod tests {
         repo(&one.root, "main");
         repo(&two.root, "main");
         let s = shared();
+        // the root as opened: canonical, which on Windows may differ from the temp path (8.3 names)
         let open = |t: &T| {
             let home = t.home.clone();
             let p = paths::open(&t.root, &t.data, &home).unwrap();
+            let root = p.root.clone();
             open_in(s, p, &home).unwrap();
+            root
         };
-        open(&one);
-        assert!(git::knows_git_dir(&one.root));
-        open(&two);
-        assert!(!git::knows_git_dir(&one.root), "the first is let go");
-        assert!(git::knows_git_dir(&two.root));
+        let one = open(&one);
+        assert!(git::knows_git_dir(&one));
+        let two = open(&two);
+        assert!(!git::knows_git_dir(&one), "the first is let go");
+        assert!(git::knows_git_dir(&two));
     }
 
     #[test]

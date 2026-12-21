@@ -1596,6 +1596,9 @@ fn shell_works_with_the_internet_on() {
 /// so a second command under the same name is refused before it starts, and the first lives.
 #[test]
 fn ending_one_command_never_kills_another_under_the_same_name() {
+    if refused() {
+        return;
+    }
     let t = project(false);
     let u = unit();
     let first = {
@@ -1648,6 +1651,9 @@ fn ending_one_command_never_kills_another_under_the_same_name() {
 /// like it, in a project named the same way.
 #[test]
 fn a_command_runs_with_wilcos_data_in_a_folder_with_spaces_and_accents() {
+    if refused() {
+        return;
+    }
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let wilco = dir.path().join("Application Support").join("wilco é");
     let root = dir.path().join("My Projects").join("linia é");
