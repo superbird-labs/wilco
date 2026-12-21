@@ -9,6 +9,8 @@ fn wilco(home: &std::path::Path, args: &[&str]) -> Output {
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_DATA_HOME", home.join("data"))
+        // its own runtime folder, so `wilco quit` here can never reach the Wilco the person is running
+        .env("XDG_RUNTIME_DIR", home.join("run"))
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
         .stdin(Stdio::null())
