@@ -21,6 +21,7 @@ import { setupDocuments, DOC } from './documents.js';
 import { setupComputer } from './computer.js';
 import { setupBrowse } from './browse.js';
 import { setupCall, callCard } from './call.js';
+import { useLight } from './look/light.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -1134,6 +1135,9 @@ const pc = setupComputer({ invoke, tell: e => foot('Not done', e), onStop: () =>
 const browse = setupBrowse({ invoke, tell: e => foot('Not done', e), onStop: () => $('#stop').click(), Channel, onGot: () => readTools() });
 // `wilco desk stop` (the wing's menu) ended the desk
 window.__TAURI__.event?.listen('desk', () => pc.refresh());
+// the light, at load and whenever Settings in the full app changes it
+invoke('light').then(useLight, () => useLight());
+window.__TAURI__.event?.listen('light', e => useLight(e.payload));
 /* the field's chip: what the conversation holds, with one x for all of it */
 function held() {
   const n = (k, w) => (k ? `${k} ${w}${k === 1 ? '' : 's'}` : '');

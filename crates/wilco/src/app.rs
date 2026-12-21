@@ -1051,6 +1051,8 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::settings::set_autostart,
             crate::settings::set_approvals,
             crate::settings::approvals,
+            crate::settings::set_light,
+            crate::settings::light,
             crate::settings::set_shortcut,
             crate::settings::set_engine,
             crate::settings::pick_pictures_folder,
@@ -1087,6 +1089,13 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            // Night or Day as set; Match my computer leaves the windows' theme alone
+            if let Some(t) = wilco_core::config::load_or_create()
+                .ok()
+                .and_then(|c| crate::settings::theme(c.light))
+            {
+                handle.set_theme(Some(t));
+            }
             // a menu bar app: no Dock icon
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);

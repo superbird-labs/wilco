@@ -5,7 +5,7 @@
 :root {
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px;
   --r-ctl: 8px; --bar: 36px;
-  --red-halo: rgb(224 72 61 / .25);
+  --red-halo: rgb(var(--redc) / .25);
   /* the pen the canvases draw with (trace, hatching, live strands) */
   --color-pen: var(--t75);
 }
@@ -22,7 +22,7 @@ button { font: inherit; color: inherit; }
   max-height: min(560px, calc(100vh - var(--bar) - var(--s2)));
   display: flex; flex-direction: column; isolation: isolate; overflow: hidden;
   background: var(--ground); color: var(--ink); border: 1px solid var(--hair); border-radius: 16px;
-  box-shadow: 0 16px 48px -8px rgb(0 0 0 / .6);
+  box-shadow: 0 16px 48px -8px rgb(var(--shade) / calc(.6 * var(--shade-k)));
 }
 
 .card[data-state="rest"] { max-height: min(620px, calc(100vh - var(--bar) - var(--s2))); }
@@ -127,7 +127,7 @@ button { font: inherit; color: inherit; }
 .st.now .tile { color: var(--red); box-shadow: inset 0 0 0 1px var(--red); }
 .st.now .t { color: var(--ink); }
 .st.now time { color: var(--red); }
-.st.fail .tile { color: var(--red); box-shadow: inset 0 0 0 1px var(--red); background: rgb(224 72 61 / .1); }
+.st.fail .tile { color: var(--red); box-shadow: inset 0 0 0 1px var(--red); background: rgb(var(--redc) / .1); }
 .st.fail .t { color: var(--red); white-space: normal; }
 .st .fold { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: 4px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--t50); vertical-align: -4px; cursor: pointer; }
 .st .fold:hover { background: var(--stone); color: var(--ink); }
@@ -224,7 +224,7 @@ button { font: inherit; color: inherit; }
 :is(.chip, .tray-chip) .x:hover { color: var(--ink); background: var(--stone); }
 :is(.chip, .tray-chip) .x .ic { width: 14px; height: 14px; }
 /* a tool's tray (s12 C): one at a time, joined to the top of the field; a row per file, then where more go */
-.tray { display: grid; gap: 8px; max-height: 260px; overflow-y: auto; padding: 10px 12px 12px; border: 1px solid var(--hair); border-bottom: 0; border-radius: 14px 14px 0 0; background: #1a1613; }
+.tray { display: grid; gap: 8px; max-height: 260px; overflow-y: auto; padding: 10px 12px 12px; border: 1px solid var(--hair); border-bottom: 0; border-radius: 14px 14px 0 0; background: var(--raise); }
 .ask:has(.tray:not([hidden])) .field { border-top-left-radius: 0; border-top-right-radius: 0; }
 .tray .th { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; }
 .tray .th > .ic { flex: none; width: 15px; height: 15px; color: var(--t60); }
@@ -259,7 +259,7 @@ button { font: inherit; color: inherit; }
 :is(button:hover, button:focus-visible) > .tip { display: block; }
 .ic.left { transform: rotate(180deg); }
 /* "+" and "/": the menu, above the field */
-.menu { position: absolute; left: 12px; bottom: calc(100% - 4px); z-index: 6; width: 312px; max-width: calc(100% - 24px); max-height: 360px; overflow-y: auto; padding: 6px; border: 1px solid var(--hair); border-radius: 14px; background: var(--ground); box-shadow: 0 18px 40px -10px rgb(0 0 0 / .7); }
+.menu { position: absolute; left: 12px; bottom: calc(100% - 4px); z-index: 6; width: 312px; max-width: calc(100% - 24px); max-height: 360px; overflow-y: auto; padding: 6px; border: 1px solid var(--hair); border-radius: 14px; background: var(--ground); box-shadow: 0 18px 40px -10px rgb(var(--shade) / calc(.7 * var(--shade-k))); }
 .menu .g { margin: 0; padding: 8px 10px 4px; color: var(--t50); font-size: 12px; }
 .mi { display: grid; grid-template-columns: 30px 1fr auto; gap: 10px; align-items: center; width: 100%; padding: 6px 8px; border: 0; border-radius: 9px; background: none; color: var(--ink); text-align: left; cursor: pointer; }
 .mi[aria-selected="true"], .mi:hover { background: var(--stone); }
@@ -439,7 +439,7 @@ button.job-line[aria-expanded="true"] { background: var(--stone); }
 .tried-title { margin: 0; padding: 0 var(--s4) 0 calc(var(--s3) + var(--s2)); font-size: 12px; color: var(--t75); }
 
 /* popovers under the header: the crew that answers, and the machine */
-.pop { position: absolute; top: 46px; z-index: 6; max-height: calc(100% - 56px); overflow-y: auto; padding: 6px; border: 1px solid var(--hair); border-radius: 12px; background: var(--ground); box-shadow: 0 20px 48px -8px rgb(0 0 0 / .75); }
+.pop { position: absolute; top: 46px; z-index: 6; max-height: calc(100% - 56px); overflow-y: auto; padding: 6px; border: 1px solid var(--hair); border-radius: 12px; background: var(--ground); box-shadow: 0 20px 48px -8px rgb(var(--shade) / calc(.75 * var(--shade-k))); }
 .pop[hidden] { display: none; }
 .pick-pop { left: 10px; width: 326px; max-width: calc(100% - 20px); }
 .machine-pop { right: 10px; width: 372px; max-width: calc(100% - 20px); }
@@ -561,7 +561,7 @@ button.job-line[aria-expanded="true"] { background: var(--stone); }
 .vb .o .ic { width: 20px; height: 20px; }
 .vb:hover .o { background: var(--stone2); }
 .vb[aria-pressed="true"] .o { background: var(--ink); color: var(--ground); }
-.vb.end .o { background: var(--red); color: var(--ink); box-shadow: none; }
+.vb.end .o { background: var(--red); color: var(--on-red); box-shadow: none; }
 .vb.end:hover .o { filter: brightness(.92); }
 .page .site { color: var(--t50); font-size: 12px; }
 .page .site:not(:empty)::after { content: ' · '; }

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-light="system">
 <head>
 <meta charset="utf-8">
 <title>Wilco</title>
@@ -31,7 +31,7 @@
   <main class="stage">
     <section class="page today" aria-label="Today">
       <div class="scroll">
-        <div class="hero"><img src="../look/art/scene-standby.webp" alt=""><div class="txt"><h2 class="echo" data-t="Standing by.">Standing by.</h2><p>Everything runs on this computer. Nothing leaves it.</p></div></div>
+        <div class="hero on-art"><img src="../look/art/scene-standby.webp" alt=""><div class="txt"><h2 class="echo" data-t="Standing by.">Standing by.</h2><p>Everything runs on this computer. Nothing leaves it.</p></div></div>
         <div class="cols">
           <section class="sec">
             <h3>Today<a href="#sessions">All sessions</a></h3>
@@ -160,6 +160,11 @@
             </div>
             <p class="hint no-keys" hidden></p>
             <p class="hint keys-hint" hidden>Press the keys, with Super, Ctrl or Alt. Keys the desktop already uses may not reach Wilco: if nothing happens, try others. Backspace takes the shortcut away, Esc keeps it.</p>
+            <h3>Light</h3>
+            <div class="box">
+              <div class="opt"><div><b id="light-l">How Wilco looks</b><span>Night or Day. Match my computer follows your desktop's own setting. The pictures stay as they are.</span></div>
+                <div class="lights" role="group" aria-labelledby="light-l"><button class="b-btn b-quiet" type="button" data-light="night">Night</button><button class="b-btn b-quiet" type="button" data-light="day">Day</button><button class="b-btn b-quiet" type="button" data-light="system">Match my computer</button></div></div>
+            </div>
             <h3>Approvals</h3>
             <div class="box">
               <div class="opt"><div><b id="appr-l">What the crew asks you first</b><span>For the Workshop, Use this computer and Browse. Ask for risky asks before what is on the risky list. Approve all runs the rest on its own. Either way, sending, paying and a new site in Browse ask, so does every action on your own screen and from an app outside Wilco, and sudo and leaving the project are never done.</span></div>

@@ -5,6 +5,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+// the pages match the computer unless set: night here, or WILCO_LIGHT=light for the day screenshots
+const SCHEME = process.env.WILCO_LIGHT ?? 'dark';
 
 const ROOT = path.resolve(import.meta.dirname, '../dropdown');
 // screenshots go to a scratch folder
@@ -32,7 +34,7 @@ afterEach(async () => { await Promise.all(opened.splice(0).map(p => p.close().ca
 /** A page with the app's commands stubbed. `script.status` is the status list
  * returned in order (last one repeats); `script.pieces` is what `ask` plays. */
 async function open(script) {
-  const page = await browser.newPage({ viewport: script.viewport ?? { width: 1280, height: 800 } });
+  const page = await browser.newPage({ viewport: script.viewport ?? { width: 1280, height: 800 }, colorScheme: SCHEME });
   opened.push(page);
   await page.emulateMedia({ reducedMotion: script.reduce ? 'reduce' : 'no-preference' });
   await page.addInitScript(s => {
@@ -109,6 +111,24 @@ test('rest state shows one box and Ready', async () => {
   await page.fill('#q', 'hi');
   assert.ok(await page.locator('#send').isEnabled());
   await page.screenshot({ path: `${SHOTS}/dropdown-rest.png` });
+});
+
+test('the panel takes its light from the backend, and a change in the app reaches it open', async () => {
+  const bg = page => page.evaluate(() => getComputedStyle(document.querySelector('.card')).backgroundColor);
+  const page = await open({ ...READY, replies: { light: 'day' } });
+  await page.waitForFunction(() => document.documentElement.dataset.light === 'day');
+  assert.equal(await bg(page), 'rgb(240, 237, 231)');
+  await page.waitForFunction(() => window.__events?.light);
+  await page.evaluate(() => window.__events.light({ payload: 'night' }));
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.light), 'night');
+  assert.equal(await bg(page), 'rgb(20, 17, 15)');
+  // Match my computer, and anything the panel does not know, follows the computer
+  await page.evaluate(() => window.__events.light({ payload: 'dusk' }));
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.light), 'system');
+  await page.emulateMedia({ colorScheme: 'light' });
+  assert.equal(await bg(page), 'rgb(240, 237, 231)');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  assert.equal(await bg(page), 'rgb(20, 17, 15)');
 });
 
 test('typing and Enter streams words in order', async () => {

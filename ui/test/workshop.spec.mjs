@@ -5,6 +5,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+// the pages match the computer unless set: night here, or WILCO_LIGHT=light for the day screenshots
+const SCHEME = process.env.WILCO_LIGHT ?? 'dark';
 import { createHash } from 'node:crypto';
 
 // served the way the app serves it: the dropdown's folder, with the full app at app/
@@ -38,7 +40,7 @@ const view = (p, over = {}) => ({ id: p.id, name: p.name, path: p.path, branch: 
   who: 'Qwen3.6-35B-A3B-Q4_K_M', changed: [], terminal: [], job: null, ...over });
 
 async function open(over = {}) {
-  const page = await browser.newPage({ viewport: over.viewport ?? { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: over.viewport ?? { width: 1440, height: 900 }, colorScheme: SCHEME });
   await page.addInitScript(s => {
     window.__calls = [];
     class Channel { constructor() { this.onmessage = () => {}; } }

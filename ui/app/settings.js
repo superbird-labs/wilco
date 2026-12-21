@@ -1,6 +1,7 @@
 // Settings: General (starting, shortcuts, memory, Quit), Memory, Pictures, Browse, Logins, Privacy,
 // About. Voice is drawn by app.js. Paths, names and sites from the backend go in as text only.
 import { icl } from './icons.js';
+import { useLight } from '../look/light.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -45,6 +46,8 @@ export function setupSettings({ invoke, onVoice }) {
     $('#sleep').value = String(s.sleep_minutes);
     $('#at-once').value = String(s.models_at_once);
     for (const b of $$('.approvals button')) b.setAttribute('aria-pressed', String(b.dataset.approvals === s.approvals));
+    useLight(s.light);
+    for (const b of $$('.lights button')) b.setAttribute('aria-pressed', String(b.dataset.light === document.documentElement.dataset.light));
     $('.pics-dir').textContent = s.pictures_dir;
     $('.old-pics').hidden = !s.old_pictures;
     $('.old-dir').textContent = s.old_pictures ? `From ${s.old_pictures}, where Wilco saved them under its old name. A picture with a name already here stays where it is.` : '';
@@ -163,6 +166,12 @@ export function setupSettings({ invoke, onVoice }) {
   /* the one approval switch: the running job asks by it from its next step */
   for (const b of $$('.approvals button')) b.addEventListener('click', async () => {
     try { await invoke('set_approvals', { approvals: b.dataset.approvals }); } catch (err) { tell(err); }
+    await load();
+  });
+
+  /* the light: Night, Day or Match my computer; an open panel follows it too */
+  for (const b of $$('.lights button')) b.addEventListener('click', async () => {
+    try { await invoke('set_light', { light: b.dataset.light }); } catch (err) { tell(err); }
     await load();
   });
 

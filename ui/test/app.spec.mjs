@@ -5,6 +5,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+// the pages match the computer unless set: night here, or WILCO_LIGHT=light for the day screenshots
+const SCHEME = process.env.WILCO_LIGHT ?? 'dark';
 
 // served the way the app serves it: the dropdown's folder, with the full app at app/
 const ROOT = path.resolve(import.meta.dirname, '../dropdown');
@@ -59,7 +61,7 @@ const ROLES = {
 };
 
 async function open(over = {}) {
-  const page = await browser.newPage({ viewport: over.viewport ?? { width: 1200, height: 760 } });
+  const page = await browser.newPage({ viewport: over.viewport ?? { width: 1200, height: 760 }, colorScheme: SCHEME });
   page.on('dialog', d => { page.__dialog = true; d.dismiss(); });
   await page.addInitScript(s => {
     window.__calls = [];
@@ -1697,6 +1699,42 @@ const SETTINGS = {
 };
 const openSettings = (tab = '', over = {}) => open({ hash: `#settings${tab && `/${tab}`}`, replies: { settings: SETTINGS, move_old_pictures: { moved: 3, left: 1 }, pick_pictures_folder: '/home/me/Art' }, ...over });
 const tabShown = page => page.waitForFunction(() => document.querySelector('.settings-page .version').textContent);
+
+const DAY = 'rgb(240, 237, 231)', NIGHT = 'rgb(20, 17, 15)';
+const ground = page => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+
+test('the light is Night, Day or Match my computer, set in Settings and kept by the backend', async () => {
+  const page = await openSettings('', { replies: { settings: { ...SETTINGS, light: 'day' }, light: 'day' } });
+  await tabShown(page);
+  const sw = page.locator('.settings-page .lights button');
+  assert.deepEqual(await sw.allInnerTexts(), ['Night', 'Day', 'Match my computer']);
+  assert.equal(await page.locator('.settings-page .lights [aria-pressed="true"]').innerText(), 'Day');
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.light), 'day');
+  assert.equal(await ground(page), DAY);
+  await page.evaluate(s => { window.__replies = { settings: { ...s, light: 'night' } }; }, SETTINGS);
+  await sw.nth(0).click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'set_light' && c[1].light === 'night'));
+  await page.waitForFunction(() => document.documentElement.dataset.light === 'night');
+  assert.equal(await page.locator('.settings-page .lights [aria-pressed="true"]').innerText(), 'Night');
+  assert.equal(await ground(page), NIGHT);
+});
+
+test('the light is read at load on every page, and Match my computer follows the computer', async () => {
+  const page = await open({ hash: '#today', replies: { light: 'day' } });
+  await page.waitForFunction(() => document.documentElement.dataset.light === 'day');
+  assert.equal(await ground(page), DAY);
+  assert.ok((await calls(page, 'light')).length, 'asked the backend');
+  const match = await open({ hash: '#today' });  // no reply: an unknown light matches the computer
+  await match.waitForFunction(() => window.__calls.some(c => c[0] === 'light'));
+  assert.equal(await match.evaluate(() => document.documentElement.dataset.light), 'system');
+  await match.emulateMedia({ colorScheme: 'light' });
+  assert.equal(await ground(match), DAY);
+  await match.emulateMedia({ colorScheme: 'dark' });
+  assert.equal(await ground(match), NIGHT);
+  // the art stays dark: the hero's words keep their light ink on the paper page
+  await match.emulateMedia({ colorScheme: 'light' });
+  assert.equal(await match.locator('.hero .echo').evaluate(e => getComputedStyle(e).color), 'rgb(247, 246, 242)');
+});
 
 test('settings opens on General: start with the computer, the two shortcuts, sleep, models at once, Quit', async () => {
   const page = await openSettings();

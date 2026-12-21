@@ -46,6 +46,7 @@ pub fn settings() -> Result<serde_json::Value, String> {
         "sleep_minutes": cfg.sleep_minutes,
         "models_at_once": cfg.models_at_once,
         "approvals": cfg.approvals,
+        "light": cfg.light,
         "pictures_dir": pics,
         // the old name's folder, offered only while something is in it
         "old_pictures": (count(&old, true).0 > 0).then_some(old),
@@ -96,6 +97,30 @@ pub fn set_approvals(
     *state.approvals().lock().unwrap() = approvals;
     crate::workshop::switched(&state);
     Ok(())
+}
+
+/// The page's light as it is now, for the panel opening.
+#[tauri::command]
+pub fn light() -> Result<config::Light, String> {
+    Ok(config::load_or_create()?.light)
+}
+
+/// The page's light from now on: the windows' own theme and every open page follow at once.
+#[tauri::command]
+pub fn set_light(light: config::Light, app: AppHandle) -> Result<(), String> {
+    config::set_light(light)?;
+    app.set_theme(theme(light));
+    let _ = tauri::Emitter::emit(&app, "light", light);
+    Ok(())
+}
+
+/// The windows' own theme for a light; None follows the computer.
+pub(crate) fn theme(light: config::Light) -> Option<tauri::Theme> {
+    match light {
+        config::Light::Night => Some(tauri::Theme::Dark),
+        config::Light::Day => Some(tauri::Theme::Light),
+        config::Light::System => None,
+    }
 }
 
 #[cfg(target_os = "linux")]

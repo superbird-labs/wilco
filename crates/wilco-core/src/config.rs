@@ -28,6 +28,17 @@ impl Approvals {
     }
 }
 
+/// Night, Day, or whatever the computer is set to; a word Wilco does not know matches the computer.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Light {
+    Night,
+    Day,
+    #[default]
+    #[serde(other)]
+    System,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Look {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +82,9 @@ pub struct Config {
     /// The one approval switch, for the Workshop, Use this computer and Browse.
     #[serde(default, alias = "browse_mode")]
     pub approvals: Approvals,
+    /// The page's light: Night, Day or Match my computer.
+    #[serde(default)]
+    pub light: Light,
     /// The person's name, face and line per exact model id.
     #[serde(default)]
     pub looks: BTreeMap<String, Look>,
@@ -137,6 +151,7 @@ pub fn load_or_create_at(path: &Path) -> Result<Config, String> {
                 models_at_once: default_at_once(),
                 pictures_dir: None,
                 approvals: Approvals::default(),
+                light: Light::default(),
                 looks: BTreeMap::new(),
                 shortcuts: None,
             };
@@ -240,6 +255,14 @@ pub fn set_approvals_at(path: &Path, a: Approvals) -> Result<(), String> {
 
 pub fn set_approvals(a: Approvals) -> Result<(), String> {
     set_approvals_at(&config_path(), a)
+}
+
+pub fn set_light_at(path: &Path, l: Light) -> Result<(), String> {
+    update_at(path, |c| c.light = l)
+}
+
+pub fn set_light(l: Light) -> Result<(), String> {
+    set_light_at(&config_path(), l)
 }
 
 pub fn set_shortcuts_at(path: &Path, keys: Shortcuts) -> Result<(), String> {
@@ -529,6 +552,28 @@ mod tests {
         assert_eq!(read(r#""free""#), Approvals::All);
         assert_eq!(serde_json::to_string(&Approvals::All).unwrap(), r#""all""#);
         assert_eq!(Approvals::All.label(), "Approve all");
+    }
+
+    #[test]
+    fn light_is_kept_and_anything_else_matches_the_computer() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"key": "fox-old"}"#).unwrap();
+        assert_eq!(load_or_create_at(&p).unwrap().light, Light::System);
+        std::fs::write(&p, r#"{"key": "fox-old", "light": "dusk"}"#).unwrap();
+        assert_eq!(load_or_create_at(&p).unwrap().light, Light::System);
+        set_light_at(&p, Light::Day).unwrap();
+        let c = load_or_create_at(&p).unwrap();
+        assert_eq!((c.light, c.key.as_str()), (Light::Day, "fox-old"));
+        for (l, w) in [
+            (Light::Night, "night"),
+            (Light::Day, "day"),
+            (Light::System, "system"),
+        ] {
+            let text = serde_json::to_string(&l).unwrap();
+            assert_eq!(text, format!(r#""{w}""#));
+            assert_eq!(serde_json::from_str::<Light>(&text).unwrap(), l);
+        }
     }
 
     #[test]

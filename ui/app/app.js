@@ -17,8 +17,10 @@ import { APPROVALS } from './approvals.js';
 import { diffRows, codeRows } from './shop-code.js';
 import { ansi } from './shop-term.js';
 import { langOf } from './highlight.js';
+import { useLight } from '../look/light.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
+invoke('light').then(useLight, () => useLight());
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };

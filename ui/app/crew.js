@@ -335,7 +335,7 @@ export function setupCrew({ root, invoke, Channel, remove, look }) {
   /* the board: a portrait card per model */
   const dossierOf = id => { location.hash = `models/${encodeURIComponent(id)}`; };
   function member(m) {
-    const a = el('article', 'member');
+    const a = el('article', 'member on-art');  // the portrait's words stay light on paper
     a.dataset.id = m.id;
     const por = el('div', 'por');
     const f = crewOf(m.id).face;
