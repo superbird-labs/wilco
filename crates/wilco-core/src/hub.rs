@@ -434,8 +434,14 @@ pub(crate) fn fetch_with(
                     return Err(sent_away(&part, 0));
                 }
             }
-            // the whole file comes again: start the part over
-            out.set_len(0).map_err(|e| e.to_string())?;
+            // the whole file comes again: start the part over. Reopened, not set_len: Windows
+            // refuses to cut a file opened only to append to
+            drop(out);
+            out = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&part)
+                .map_err(|e| format!("Could not write {}: {e}", part.display()))?;
             hash = Sha256::new();
             *done -= have;
             have = 0;
@@ -469,6 +475,7 @@ pub(crate) fn fetch_with(
         }
         // nothing checks an unchecked body, so one longer than its size is refused
         if sha256.is_none() && body.get_mut().read(&mut [0u8; 1]).is_ok_and(|n| n > 0) {
+            drop(out);
             let _ = std::fs::remove_file(&part);
             let name = dest.file_name().unwrap_or_default().to_string_lossy();
             return Err(format!("The download of {name} was damaged. Try again."));
@@ -477,11 +484,14 @@ pub(crate) fn fetch_with(
     let got: String = hash.finalize().iter().map(|x| format!("{x:02x}")).collect();
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
     let whole = out.metadata().map_err(|e| e.to_string())?.len() == size;
+    let synced = out.sync_all();
+    // closed before it is removed, linked or renamed, as Windows needs
+    drop(out);
     if !whole || sha256.is_some_and(|s| got != s) {
         let _ = std::fs::remove_file(&part);
         return Err(format!("The download of {name} was damaged. Try again."));
     }
-    out.sync_all().map_err(|e| e.to_string())?;
+    synced.map_err(|e| e.to_string())?;
     // a link fails if a file appeared at dest during the download, where rename would replace it
     match std::fs::hard_link(&part, dest) {
         Ok(()) => {
@@ -509,6 +519,19 @@ mod tests {
             path: path.into(),
             size: (gb * GIB as f64) as u64,
             sha256: "x".into(),
+        }
+    }
+
+    #[test]
+    fn the_models_folder_must_be_a_whole_path_on_this_os() {
+        assert!(check_dir(Path::new("")).is_err());
+        assert!(check_dir(Path::new("models")).is_err());
+        assert!(check_dir(&std::env::temp_dir().join("Ana Maria").join("models")).is_ok());
+        // on Windows a path without its drive still depends on where Wilco started
+        #[cfg(windows)]
+        {
+            assert!(check_dir(Path::new(r"C:\Users\Ana Maria\models")).is_ok());
+            assert!(check_dir(Path::new(r"\models")).is_err());
         }
     }
 

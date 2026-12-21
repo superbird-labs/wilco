@@ -2,10 +2,9 @@
 //! when it is ready, and stopping it when we are done.
 use crate::models::LocalModel;
 use std::fmt::Write as _;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -108,30 +107,11 @@ pub fn free_port() -> u16 {
         .unwrap_or(0)
 }
 
-/// Starts `cmd` so that it dies with us, even if we are killed without a chance
-/// to clean up. PDEATHSIG follows the thread that spawns it: call this from a
-/// long-lived thread.
-pub fn spawn_tied(cmd: &mut Command) -> std::io::Result<Child> {
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-    // "Text file busy": another process forked while the file was still open for
-    // writing (seen when tests write a script and run it at once). It passes.
-    for _ in 0..20 {
-        match cmd.spawn() {
-            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
-                std::thread::sleep(Duration::from_millis(25))
-            }
-            r => return r,
-        }
-    }
-    cmd.spawn()
-}
+pub use crate::platform::process::spawn_tied;
 
 pub struct Engine {
+    #[cfg(windows)]
+    job: crate::platform::job::Job,
     child: Child,
     pub port: u16,
     /// Secret the gateway sends; nothing else on the machine knows it.
@@ -154,16 +134,34 @@ impl Engine {
         let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
         let port = free_port();
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::platform::process::command(bin);
         let key = crate::gateway::new_key();
         cmd.args(router_args(&preset, port, &key, limits))
-            // its own group, so stopping it reaches the instances it starts for each model
-            .process_group(0)
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err);
+        // its own group, so stopping it reaches the instances it starts for each model
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         let child = spawn_tied(&mut cmd).map_err(|e| format!("Could not start the engine: {e}"))?;
+        // on Windows a job of its own does what the group does
+        #[cfg(windows)]
+        let job = match crate::platform::job::Job::new(true, None, None)
+            .and_then(|j| j.add(&child).map(|_| j))
+        {
+            Ok(j) => j,
+            Err(e) => {
+                let mut child = child;
+                crate::platform::process::kill_group(&mut child);
+                return Err(format!("Could not start the engine: {e}"));
+            }
+        };
         Ok(Engine {
+            #[cfg(windows)]
+            job,
             child,
             port,
             key,
@@ -223,9 +221,9 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        #[cfg(windows)]
+        self.job.kill();
+        crate::platform::process::kill_group(&mut self.child);
     }
 }
 
@@ -233,8 +231,10 @@ impl Drop for Engine {
 mod tests {
     use super::*;
     use crate::models;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(unix)]
     fn fake_bin(dir: &Path, script: &str) -> PathBuf {
         let p = dir.join("fake-server");
         std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -355,6 +355,7 @@ mod tests {
         assert!(bound);
     }
 
+    #[cfg(unix)]
     #[test]
     fn engine_that_exits_early_reports_its_log() {
         let d = tempfile::tempdir().unwrap();
@@ -369,6 +370,7 @@ mod tests {
         assert!(err.contains("stopped") && err.contains("boom"), "{err}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn engine_that_never_answers_times_out() {
         let d = tempfile::tempdir().unwrap();
@@ -386,6 +388,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn check_reports_an_engine_that_died() {
         let d = tempfile::tempdir().unwrap();
@@ -404,6 +407,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn check_is_quiet_while_running() {
         let d = tempfile::tempdir().unwrap();
@@ -417,6 +421,7 @@ mod tests {
         assert!(e.check().is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn each_engine_gets_a_fresh_secret() {
         let d = tempfile::tempdir().unwrap();
@@ -437,6 +442,7 @@ mod tests {
         assert!(a.key.starts_with("wilco-") && a.key != b.key);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn dropping_the_engine_stops_the_process() {
         let d = tempfile::tempdir().unwrap();
@@ -453,6 +459,7 @@ mod tests {
         assert!(!Path::new(&format!("/proc/{pid}")).exists());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn dropping_the_engine_stops_the_instances_it_started_too() {
         // the router starts an instance of its own per model, also to measure its memory
@@ -491,6 +498,7 @@ mod tests {
         assert!(!alive(), "the instance outlived the engine");
     }
 
+    #[cfg(unix)]
     #[test]
     fn preset_is_written_next_to_the_log() {
         let d = tempfile::tempdir().unwrap();

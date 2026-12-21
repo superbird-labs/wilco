@@ -140,17 +140,13 @@ pub fn stage_words(stage: &str) -> Option<&'static str> {
 
 /// Local time as `2026-12-14 15-30-02`, for picture names.
 pub fn now_stamp() -> String {
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let t = crate::platform::fs::local_time(secs);
     format!(
         "{}-{:02}-{:02} {:02}-{:02}-{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
+        t.year, t.month, t.day, t.hour, t.min, t.sec
     )
 }
 
@@ -338,32 +334,27 @@ impl Server {
     /// (readable only by us) and its output in `dir/draw.log`.
     pub fn start(bin: &Path, set: &DrawSet, run: &Path) -> Result<Server, String> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
         tidy(run);
         // one folder per process: `wilco draw` beside the app never touches the app's key
         let dir = &run.join(format!("draw-{}", std::process::id()));
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let devices = Command::new(bin)
-            .arg("--list-devices")
-            .output()
-            .map_err(|e| e.to_string())?;
+        let devices = crate::platform::process::output(
+            crate::platform::process::command(bin).arg("--list-devices"),
+        )
+        .map_err(|e| e.to_string())?;
         let backend = pick_backend(&String::from_utf8_lossy(&devices.stdout));
         let key = crate::gateway::new_key();
         let key_file = dir.join("draw.key");
         let _ = std::fs::remove_file(&key_file);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&key_file)
+        crate::platform::fs::create_private(&key_file)
             .and_then(|mut f| f.write_all(key.as_bytes()))
             .map_err(|e| format!("Could not write the drawing key: {e}"))?;
         let log = dir.join("draw.log");
         let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
         let port = crate::router::free_port();
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::platform::process::command(bin);
         cmd.arg("--listen-ip")
             .arg("127.0.0.1")
             .arg("--listen-port")
@@ -464,7 +455,7 @@ fn tidy(run: &Path) {
         let gone = name
             .strip_prefix("draw-")
             .and_then(|pid| pid.parse::<u32>().ok())
-            .is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists());
+            .is_some_and(|pid| !crate::platform::process::alive(pid));
         if gone {
             let _ = std::fs::remove_dir_all(e.path());
         }
@@ -795,6 +786,7 @@ mod tests {
         assert_eq!(std::fs::read(&b).unwrap(), b"two");
     }
 
+    #[cfg(unix)]
     fn fake_sd(dir: &Path, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("sd-server");
@@ -807,6 +799,7 @@ mod tests {
         p
     }
 
+    #[cfg(unix)]
     fn set(d: &Path) -> DrawSet {
         DrawSet {
             diffusion: d.join("a.gguf"),
@@ -815,6 +808,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_new_engine_clears_what_gone_processes_left_and_nothing_else() {
         let d = tempfile::tempdir().unwrap();
@@ -847,6 +841,7 @@ mod tests {
         assert!(!card_too_full("Stopped."));
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_while_the_engine_starts_stops_at_once_and_leaves_no_key() {
         let d = tempfile::tempdir().unwrap();

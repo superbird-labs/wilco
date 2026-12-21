@@ -1,8 +1,9 @@
 //! Listen: the words spoken in a recording. The speech model takes at most
 //! about 35 s of sound at a time, so a recording is cut into pieces in its
 //! silences, and each piece is sent on its own.
+#[cfg(test)]
+use crate::platform::process::HeldStart;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -80,12 +81,9 @@ pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new() -> Result<Scratch, String> {
-        use std::os::unix::fs::DirBuilderExt;
         let name = crate::gateway::new_key().replacen("wilco-", "wilco-listen-", 1);
         let p = std::env::temp_dir().join(name);
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&p)
+        crate::platform::fs::private_dir(&p)
             .map_err(|e| format!("Could not make a folder for the pieces: {e}"))?;
         Ok(Scratch(p))
     }
@@ -151,11 +149,12 @@ fn refusal(said: &str) -> String {
 
 // arguments as the OS gives them, so a file name that is not UTF-8 reaches ffmpeg as it is
 fn ffmpeg(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Result<std::process::Output, String> {
-    Command::new("ffmpeg")
-        .args(["-nostdin", "-hide_banner"])
-        .args(args.iter().map(|a| a.as_ref()))
-        .output()
-        .map_err(|_| "Listening needs ffmpeg. Install it and try again.".to_string())
+    crate::platform::process::output(
+        crate::platform::process::command("ffmpeg")
+            .args(["-nostdin", "-hide_banner"])
+            .args(args.iter().map(|a| a.as_ref())),
+    )
+    .map_err(|_| "Listening needs ffmpeg. Install it and try again.".to_string())
 }
 
 /// Whether an address answers on `port` with this key and knows the name `listen`.
@@ -396,6 +395,15 @@ fn written_in_rust(
     )
 }
 
+/// The recorder: PipeWire's pw-record on Linux, Wilco's own `wilco record` elsewhere.
+pub fn recorder() -> PathBuf {
+    if cfg!(target_os = "linux") {
+        PathBuf::from("pw-record")
+    } else {
+        crate::platform::helper_exe().unwrap_or_else(|| PathBuf::from("wilco"))
+    }
+}
+
 /// The microphone, recorded by PipeWire's pw-record into a private folder,
 /// in the speech model's own format (16 kHz mono).
 pub struct Mic {
@@ -409,7 +417,7 @@ impl Mic {
     pub fn start(program: &Path, target: Option<&str>) -> Result<Mic, String> {
         let scratch = Scratch::new()?;
         let file = scratch.path().join("microphone.wav");
-        let mut cmd = Command::new(program);
+        let mut cmd = crate::sound::self_command(program, "record");
         cmd.args(["--rate", "16000", "--channels", "1", "--format", "s16"]);
         // pw-record holds 100 ms by default: a cut-in would be heard that much later
         cmd.args(["--latency", "20ms"]);
@@ -446,7 +454,10 @@ impl Mic {
     /// Ends the recording; the folder (and the file in it) goes when the Scratch is dropped.
     pub fn finish(mut self) -> Result<(Scratch, PathBuf), String> {
         // INT, as Ctrl-C would: pw-record then finishes the file properly
-        unsafe { libc::kill(self.child.id() as i32, libc::SIGINT) };
+        crate::platform::process::interrupt(&self.child);
+        // no INT on Windows; `wilco record` leaves a whole file after every write, so it just ends
+        #[cfg(windows)]
+        let _ = self.child.kill();
         // a recorder stuck on PipeWire may never answer INT: it gets three seconds
         let until = std::time::Instant::now() + Duration::from_secs(3);
         while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < until {
@@ -481,6 +492,7 @@ impl Drop for Mic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::sync::{Arc, Mutex};
 
     const DETECT: &str = "Input #0, wav, from 'a.wav':
@@ -493,6 +505,13 @@ size=N/A time=00:01:09.90 bitrate=N/A speed=900x\r[Parsed_silencedetect_0 @ 0x7f
 [out#0/null @ 0x55] video:0KiB audio:316KiB
 size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
 ";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_still_plays_with_pw_play_and_records_with_pw_record() {
+        assert_eq!(recorder(), PathBuf::from("pw-record"));
+        assert_eq!(crate::speak::player(), PathBuf::from("pw-play"));
+    }
 
     #[test]
     fn reads_silences_and_an_open_one_at_the_end() {
@@ -562,6 +581,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         assert!(p.iter().all(|(a, b)| b - a <= 30.0));
     }
 
+    #[cfg(unix)]
     #[test]
     fn scratch_is_private_and_goes_away() {
         use std::os::unix::fs::PermissionsExt;
@@ -656,7 +676,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
     }
 
     fn ffmpeg() -> bool {
-        Command::new("ffmpeg").arg("-version").output().is_ok()
+        Command::new("ffmpeg").arg("-version").output_held().is_ok()
     }
 
     /// 70 s of tone with two pauses, made by ffmpeg.
@@ -689,7 +709,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
             .args(["-f", "lavfi", "-i", &tone(16)])
             .args(["-filter_complex", "[0][1][2][3][4]concat=n=5:v=0:a=1"])
             .arg(&p)
-            .status()
+            .status_held()
             .unwrap()
             .success();
         assert!(ok);
@@ -865,6 +885,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         assert!(peaks(b"not a wav").is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_recording_whose_name_is_not_utf8_is_written_down() {
         use std::os::unix::ffi::OsStrExt;
@@ -932,7 +953,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
                 "sine=f=300:d=5",
             ])
             .arg(&short)
-            .status()
+            .status_held()
             .unwrap();
         assert!(made.success());
         let (port, heard) = fake();
@@ -949,6 +970,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         assert_eq!(r, Err("Stopped.".to_string()));
     }
 
+    #[cfg(unix)]
     /// A stand-in for pw-record: writes what it "hears" until interrupted, like the real one.
     fn fake_recorder(dir: &Path, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -958,6 +980,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         p
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_microphone_records_until_finished_into_a_private_file() {
         let d = tempfile::tempdir().unwrap();
@@ -979,6 +1002,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_microphone_that_cannot_start_says_so() {
         let d = tempfile::tempdir().unwrap();
@@ -989,6 +1013,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         assert!(e.starts_with("Nothing was recorded."), "{e}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_recorder_that_will_not_stop_is_ended_anyway() {
         let d = tempfile::tempdir().unwrap();
@@ -1007,6 +1032,7 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_cancelled_recording_leaves_nothing() {
         let d = tempfile::tempdir().unwrap();

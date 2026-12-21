@@ -7,27 +7,25 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) const OUTSIDE: &str = "That path is outside the project.";
 pub(crate) const PRIVATE: &str = "Wilco keeps .git and .wilco to itself. Use the git tool for git.";
 const SYSTEM: &str = "Wilco does not work in system folders.";
+#[cfg_attr(windows, allow(dead_code))]
 const NOT_YOURS: &str = "That folder belongs to another user. Pick a folder of your own.";
 pub(crate) const HOLDS: &str =
     "Pick a project folder, not a folder that holds your home, your tools or Wilco's data.";
 pub(crate) const UNDER: &str = "Pick a project folder outside your tools and Wilco's data.";
 
 /// Why `root` (canonical) may not be a sandbox's read-write folder: it is or
-/// holds `/`, `/home`, `/tmp`, the home, Wilco's data or a toolchain folder
+/// holds `/`, `/home`, `/Users`, `/tmp`, the home, Wilco's data or a toolchain folder
 /// the sandbox binds, or it sits inside Wilco's data or a toolchain folder.
 pub(crate) fn unsafe_root(root: &Path, home: &Path, data_root: &Path) -> Option<&'static str> {
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let real = |p: &Path| crate::platform::fs::canonical(p).unwrap_or_else(|_| p.to_path_buf());
     let (home, data) = (real(home), real(data_root));
     let tools = [".cargo", ".rustup", ".local/share/mise"].map(|t| home.join(t));
-    let held = [
-        Path::new("/"),
-        Path::new("/home"),
-        Path::new("/tmp"),
-        &home,
-        &data,
-    ];
+    // as they really are: a Mac's /home is an autofs mount and its /tmp is /private/tmp
+    let held = ["/", "/home", "/Users", "/tmp"].map(|p| real(Path::new(p)));
     if held
-        .into_iter()
+        .iter()
+        .chain([&home, &data])
+        .map(|p| p.as_path())
         .chain(tools.iter().map(|t| t.as_path()))
         .any(|x| x.starts_with(root))
     {
@@ -55,38 +53,11 @@ pub enum Want {
     Delete,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    Everything,
-    #[default]
-    Risky,
-    Free,
-}
-
-impl Mode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Everything => "Ask for everything",
-            Mode::Risky => "Ask for risky",
-            Mode::Free => "Free in the sandbox",
-        }
-    }
-    pub fn line(self) -> &'static str {
-        match self {
-            Mode::Everything => "Asks before every edit and every command.",
-            Mode::Risky => "Edits and tests run on their own. Asks before deleting many files, installing, rewriting history, or touching .env and git hooks.",
-            Mode::Free => "Runs everything in the sandbox on its own. Asks only for the internet.",
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Memory {
     pub path: String,
     pub name: String,
-    pub mode: Mode,
     pub last_used: u64,
     pub last_job: Option<String>,
     pub language: Option<String>,
@@ -95,38 +66,62 @@ pub struct Memory {
 /// Canonical folder, refused when it is home itself or private or system,
 /// or belongs to another user.
 pub fn open(path: &Path, data_root: &Path, home: &Path) -> Result<Project, String> {
-    open_as(path, data_root, home, unsafe { libc::getuid() })
+    #[cfg(unix)]
+    let me = unsafe { libc::getuid() };
+    // shortcut: Windows checks no owner: a folder the person can open counts as theirs; read
+    // its owner SID when shared computers matter
+    #[cfg(windows)]
+    let me = 0;
+    open_as(path, data_root, home, me)
 }
 
 fn open_as(path: &Path, data_root: &Path, home: &Path, me: u32) -> Result<Project, String> {
-    let root = path
-        .canonicalize()
+    let root = crate::platform::fs::canonical(path)
         .ok()
         .filter(|p| p.is_dir())
         .ok_or("That folder does not exist.")?;
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let home = crate::platform::fs::canonical(home).unwrap_or_else(|_| home.to_path_buf());
     if root == home {
         return Err("Pick a project folder, not your whole home.".into());
     }
-    let private = [".ssh", ".gnupg", ".config", ".local"].iter().any(|d| {
-        let d = home.join(d);
-        root.starts_with(&d) || d.canonicalize().is_ok_and(|real| root.starts_with(real))
-    });
+    let private = [".ssh", ".gnupg", ".config", ".local", "AppData"]
+        .iter()
+        .any(|d| {
+            let d = home.join(d);
+            root.starts_with(&d)
+                || crate::platform::fs::canonical(&d).is_ok_and(|real| root.starts_with(real))
+        });
     let system = [
         "usr", "etc", "boot", "proc", "sys", "dev", "run", "var", "opt",
     ]
     .iter()
-    .any(|d| root.starts_with(Path::new("/").join(d)));
+    .any(|d| root.starts_with(Path::new("/").join(d)))
+        || [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramData",
+        ]
+        .iter()
+        .filter(|_| cfg!(windows))
+        .filter_map(std::env::var_os)
+        .filter_map(|d| crate::platform::fs::canonical(Path::new(&d)).ok())
+        .any(|d| root.starts_with(d));
     if root == Path::new("/") || private || system {
         return Err(SYSTEM.into());
     }
     if let Some(e) = unsafe_root(&root, &home, data_root) {
         return Err(e.into());
     }
-    use std::os::unix::fs::MetadataExt;
-    if std::fs::metadata(&root).map(|m| m.uid()).ok() != Some(me) {
-        return Err(NOT_YOURS.into());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(&root).map(|m| m.uid()).ok() != Some(me) {
+            return Err(NOT_YOURS.into());
+        }
     }
+    #[cfg(windows)]
+    let _ = me;
     let name = folder_name(&root);
     let clean: String = name
         .chars()
@@ -213,7 +208,7 @@ impl Project {
                     "{rels} is a link. Wilco does not write through links."
                 ));
             }
-            let real = cur.canonicalize().map_err(|_| OUTSIDE)?;
+            let real = crate::platform::fs::canonical(&cur).map_err(|_| OUTSIDE)?;
             let tail = real.strip_prefix(&self.root).map_err(|_| OUTSIDE)?;
             if first_is_private(tail) {
                 return Err(PRIVATE.into());
@@ -305,6 +300,7 @@ pub fn new_project(name: &str, home: &Path) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     fn tmp() -> tempfile::TempDir {
@@ -318,6 +314,7 @@ mod tests {
         open(&root, &base.join("data"), &base.join("home")).unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_of_another_user_is_refused() {
         let t = tmp();
@@ -381,6 +378,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn writes_never_follow_links() {
         let t = tmp();
@@ -415,6 +413,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn links_into_git_or_the_root_are_caught() {
         let t = tmp();
@@ -453,6 +452,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn open_sees_through_linked_private_folders() {
         let t = tmp();
@@ -469,6 +469,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_follow_links_only_inside() {
         let t = tmp();
@@ -513,11 +514,23 @@ mod tests {
             e(&home.join(".config/x")),
             "Wilco does not work in system folders."
         );
-        assert_eq!(e(Path::new("/")), "Wilco does not work in system folders.");
-        assert_eq!(
-            e(Path::new("/usr")),
-            "Wilco does not work in system folders."
-        );
+        // Windows' own: the drive holds the home, and its system folders come from its environment
+        #[cfg(windows)]
+        {
+            assert_eq!(e(Path::new(r"C:\")), HOLDS);
+            for v in ["SystemRoot", "ProgramFiles"] {
+                let d = std::env::var(v).unwrap();
+                assert_eq!(e(Path::new(&d)), SYSTEM, "{v}");
+            }
+        }
+        // Unix's own system folders
+        if cfg!(unix) {
+            assert_eq!(e(Path::new("/")), "Wilco does not work in system folders.");
+            assert_eq!(
+                e(Path::new("/usr")),
+                "Wilco does not work in system folders."
+            );
+        }
         assert!(open(&t.path().join("missing"), &d, &home).is_err());
         let ok = home.join("code");
         fs::create_dir_all(&ok).unwrap();
@@ -534,7 +547,12 @@ mod tests {
         }
         fs::create_dir_all(d.join("workshop/x")).unwrap();
         let e = |p: &Path| open(p, &d, &home).err().unwrap_or_default();
-        for p in [Path::new("/home"), Path::new("/tmp"), t.path(), &d] {
+        let users = cfg!(target_os = "macos").then_some(Path::new("/Users"));
+        // /home and /tmp are Unix's
+        let unix = [Path::new("/home"), Path::new("/tmp")]
+            .into_iter()
+            .filter(|_| cfg!(unix));
+        for p in [t.path(), &d].into_iter().chain(unix).chain(users) {
             assert_eq!(e(p), HOLDS, "{p:?}");
         }
         assert_eq!(e(&home.join(".rustup")), HOLDS);
@@ -569,15 +587,13 @@ mod tests {
     }
 
     #[test]
-    fn memory_round_trips_and_defaults_to_risky() {
+    fn memory_round_trips() {
         let t = tmp();
         let p = proj(t.path());
         let m = p.recall();
-        assert_eq!(m.mode, Mode::Risky);
         assert_eq!(m.name, "barn-planner");
         assert_eq!(m.path, p.root.to_str().unwrap());
         let m2 = Memory {
-            mode: Mode::Free,
             last_used: 7,
             last_job: Some("j1".into()),
             language: Some("Rust".into()),
@@ -586,32 +602,17 @@ mod tests {
         p.remember(&m2).unwrap();
         let r = p.recall();
         assert_eq!(
-            (
-                r.mode,
-                r.last_used,
-                r.last_job.as_deref(),
-                r.language.as_deref()
-            ),
-            (Mode::Free, 7, Some("j1"), Some("Rust"))
+            (r.last_used, r.last_job.as_deref(), r.language.as_deref()),
+            (7, Some("j1"), Some("Rust"))
         );
         assert!(!p.data.join("project.json.tmp").exists());
-        assert_eq!(
-            serde_json::to_string(&Mode::Everything).unwrap(),
-            "\"everything\""
-        );
-        assert_eq!(Mode::Risky.label(), "Ask for risky");
-        assert_eq!(
-            Mode::Everything.line(),
-            "Asks before every edit and every command."
-        );
-        assert_eq!(Mode::Free.label(), "Free in the sandbox");
-        assert!(Mode::Risky
-            .line()
-            .starts_with("Edits and tests run on their own."));
-        assert_eq!(
-            Mode::Free.line(),
-            "Runs everything in the sandbox on its own. Asks only for the internet."
-        );
+        // a project an older Wilco saved with its own mode still loads
+        fs::write(
+            p.data.join("project.json"),
+            r#"{"name": "barn-planner", "mode": "free", "last_used": 9}"#,
+        )
+        .unwrap();
+        assert_eq!(p.recall().last_used, 9);
     }
 
     #[test]

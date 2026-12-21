@@ -209,7 +209,7 @@ pub fn record(
         let mut sure = 1.0;
         let words = match gave_up {
             Some(_) => Err("Cancelled. The recording was thrown away.".to_string()),
-            None => listen::Mic::start(std::path::Path::new("pw-record"), target.as_deref()),
+            None => listen::Mic::start(&listen::recorder(), target.as_deref()),
         }
         .and_then(|mic| {
             let _ = on.send(Heard::Recording);
@@ -300,8 +300,15 @@ pub fn record(
     Ok(())
 }
 
+/// No echo canceller here yet: cutting in needs headphones.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn cancel_echo(_: &Shared, _: Option<&str>) -> Option<String> {
+    None
+}
+
 /// The microphone with the app's voice taken out, the canceller loaded the first
 /// time a spoken conversation needs it; None where PipeWire cannot cancel echo.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn cancel_echo(s: &Shared, mic: Option<&str>) -> Option<String> {
     let speaker = std::env::var("WILCO_SPEAKER").ok();
     let source = wilco_core::echo::devices(mic, speaker.as_deref()).and_then(|(m, sp)| {

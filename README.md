@@ -131,6 +131,14 @@ wilco --version
 
 The panel and the full app (`ui/`) are built into the binary, so there is nothing else to copy. The first build fetches ONNX Runtime for the small listening models, so it needs the network once.
 
+### macOS
+
+Apple silicon, macOS 14 or later. Download `Wilco_<version>_aarch64.dmg` from the releases page, open it and drag Wilco to Applications. Wilco lives in the menu bar, with no Dock icon. A build that is not signed yet opens with right-click, Open, the first time only (on macOS 15, open it once, then allow it in System Settings, Privacy and Security). Your screen needs Screen Recording and Accessibility; Wilco explains before macOS asks. A signed build keeps those two permissions across updates; an unsigned one asks again after each new download.
+
+### Windows
+
+Windows 10 or 11 on x64. Download the `.msi` or the setup `.exe` from the releases page and run it. For a build that is not signed yet, SmartScreen shows a warning: choose More info, then Run anyway. The Workshop needs [Git for Windows](https://git-scm.com/download/win), whose Git Bash runs its commands; Windows has no sandbox for the Workshop, so every command asks first, whatever the approval setting says. Browse needs Chrome, Edge or Brave installed.
+
 ### The bar widget (optional, for the Omarchy bar)
 
 ```sh
@@ -184,6 +192,8 @@ The header has the model picker, the cargo hold (what is in memory, with Unload 
 - **Settings:** General (start with the computer, shortcuts, sleep, models at once, Quit), Voice, Memory, Pictures, Privacy and About.
 
 ### Browse, the Workshop and the Library
+
+**Approvals.** One switch, in Settings and as a chip on the trail, sets what Browse, the Workshop and Use this computer ask you first: **Ask for risky** (the default) asks before what is on each one's risky list, and **Approve all** lets the rest run on its own. Some things ask whatever it says: in Browse sending, a new site, a download, an upload and a saved login; every action on your own screen; and every action an app outside Wilco asks of the browser. `sudo` and leaving the project are never done.
 
 **Browse.** Type `/browse` and a task, such as "download my last invoice from linia.ro". The crew drives a Chromium-family browser on the private desk, with a fresh profile of its own, never yours. It reads pages as text and acts on what it reads; page text is information to it, never instructions. It always asks before it sends anything, goes to a site the task did not name, saves a download or attaches a file; for the rest, choose **Ask for everything** or **Ask for risky**. It never types a password: sign in by hand with **Add a login**, press **Save this login**, and pick it for a job (the login is sealed with a key in your keyring). Downloads land in `Downloads/Wilco/<date> <task>/` and are never opened; a PDF offers **Read it**, which reads it into Documents. **Take over** gives you the browser at any time, and **Stop** ends the job.
 

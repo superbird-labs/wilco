@@ -1,0 +1,7 @@
+# Every process Wilco starts takes platform::process's start lock: on Windows a child inherits
+# whatever handle is inheritable at that moment, such as the browser's pipe ends.
+disallowed-methods = [
+    { path = "std::process::Command::spawn", reason = "use platform::process::HeldStart::spawn_held, which holds the start lock" },
+    { path = "std::process::Command::output", reason = "use platform::process::HeldStart::output_held, which holds the start lock" },
+    { path = "std::process::Command::status", reason = "use platform::process::HeldStart::status_held, which holds the start lock" },
+]

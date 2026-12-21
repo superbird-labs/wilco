@@ -1,6 +1,7 @@
 //! The real binary on a fresh machine with no model and no terminal: it says what to do, plainly,
 //! and fails. Private home, nothing downloaded, no network.
 use std::process::{Command, Output, Stdio};
+use wilco_core::platform::process::HeldStart;
 
 fn wilco(home: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_wilco"))
@@ -11,7 +12,7 @@ fn wilco(home: &std::path::Path, args: &[&str]) -> Output {
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
         .stdin(Stdio::null())
-        .output()
+        .output_held()
         .unwrap()
 }
 

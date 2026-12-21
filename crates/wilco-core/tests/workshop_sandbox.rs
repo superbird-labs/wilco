@@ -1,9 +1,11 @@
 //! The real sandbox: bwrap in its own systemd scope, in temp projects only.
+#![cfg(target_os = "linux")]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+use wilco_core::platform::process::HeldStart;
 
 use wilco_core::work::Asked;
 use wilco_core::workshop::event::Event;
@@ -25,7 +27,7 @@ fn project(git: bool) -> T {
         let ok = Command::new("git")
             .args(["init", "-q"])
             .current_dir(&root)
-            .status()
+            .status_held()
             .unwrap();
         assert!(ok.success());
     }
@@ -112,7 +114,7 @@ fn fails(t: &T, cmd: &str) -> String {
 fn alive(pattern: &str) -> bool {
     Command::new("pgrep")
         .args(["-fx", pattern])
-        .status()
+        .status_held()
         .unwrap()
         .success()
 }
@@ -411,7 +413,7 @@ fn exit_code_and_time() {
 fn scope_active(unit: &str) -> bool {
     Command::new("systemctl")
         .args(["--user", "is-active", "--quiet", &format!("{unit}.scope")])
-        .status()
+        .status_held()
         .unwrap()
         .success()
 }
@@ -569,12 +571,12 @@ fn the_session_keyring_is_a_fresh_one() {
     assert!(joined > 0);
     let added = Command::new("keyctl")
         .args(["add", "user", "wilco-test-key", "linia", "@s"])
-        .output()
+        .output_held()
         .unwrap();
     assert!(added.status.success());
     let here = Command::new("keyctl")
         .args(["show", "@s"])
-        .output()
+        .output_held()
         .unwrap();
     assert!(String::from_utf8_lossy(&here.stdout).contains("wilco-test-key"));
     let t = project(true);
@@ -624,7 +626,7 @@ fn host_recreates_git_only_after_killing_the_scopes() {
         let ok = Command::new("git")
             .args(["init", "-q"])
             .current_dir(&p.root)
-            .status()
+            .status_held()
             .unwrap();
         assert!(ok.success());
         job.join().unwrap()
@@ -701,7 +703,7 @@ fn internet_cannot_reach_the_lan() {
     let lan: Vec<String> = String::from_utf8_lossy(
         &Command::new("ip")
             .args(["-4", "-o", "addr", "show", "scope", "global"])
-            .output()
+            .output_held()
             .unwrap()
             .stdout,
     )
@@ -748,7 +750,10 @@ fn internet_cannot_reach_abstract_sockets() {
     let probe =
         format!("python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"\\0{name}\")'");
     // the probe works where the socket is reachable
-    let here = Command::new("sh").args(["-c", &probe]).status().unwrap();
+    let here = Command::new("sh")
+        .args(["-c", &probe])
+        .status_held()
+        .unwrap();
     assert!(here.success());
     fails(&online(), &probe);
 }
@@ -822,7 +827,7 @@ fn a_job_resolves_a_real_name() {
             .iter()
             .take_while(|a| *a != "--")
             .collect::<Vec<_>>(),
-        Command::new("pasta").arg("--help").output().map_or(String::new(), |o| {
+        Command::new("pasta").arg("--help").output_held().map_or(String::new(), |o| {
             String::from_utf8_lossy(&o.stderr)
                 .lines()
                 .take(2)
@@ -915,7 +920,7 @@ fn a_job_dies_with_wilco() {
         ])
         .env("WILCO_TEST_ORPHAN", "1")
         .stdout(std::process::Stdio::null())
-        .spawn()
+        .spawn_held()
         .unwrap();
     // the child's first unit
     let u = sandbox::unit(&format!("test-{}", child.id()), 0);
@@ -953,11 +958,11 @@ fn shop_rig(t: T, real_home: &Path) -> ShopRig {
     let p = paths::open(&t.sb.root, &t._dir.path().join("pdata"), real_home).unwrap();
     git::init(&p).unwrap();
     let job = ledger::new_job_id();
-    let before = snapshot::take(&p, &job, "before", false).unwrap();
+    let before = snapshot::take(&p, &job, "before").unwrap();
     let record = ledger::JobRecord {
         id: job,
         task: "Fix the invoice totals".into(),
-        mode: paths::Mode::Free,
+        mode: wilco_core::config::Approvals::All,
         model: "Qwen3.6".into(),
         started: 0,
         before,
@@ -966,7 +971,6 @@ fn shop_rig(t: T, real_home: &Path) -> ShopRig {
         commands: vec![],
         asked: 0,
         ended: None,
-        undone_from: None,
     };
     let events = Arc::new(Mutex::new(vec![]));
     let seen = events.clone();
@@ -980,15 +984,15 @@ fn shop_rig(t: T, real_home: &Path) -> ShopRig {
     let shop = Arc::new(tools::Shop {
         project: p,
         sandbox: Mutex::new(sandbox),
-        mode: Arc::new(Mutex::new(paths::Mode::Free)),
+        mode: Arc::new(Mutex::new(wilco_core::config::Approvals::All)),
         internet: Arc::new(AtomicBool::new(false)),
         record: Arc::new(Mutex::new(record)),
         emit: Arc::new(move |e| seen.lock().unwrap().push(e)),
         deadline: Arc::new(Deadline::in_(Duration::from_secs(1800))),
         log: Mutex::new(log),
-        next_unit: AtomicU32::new(0),
         held: Mutex::new(None),
         reads: Default::default(),
+        isolation: wilco_core::platform::Sandbox::Bwrap,
     });
     let tools = tools::tools(shop.clone());
     ShopRig {
@@ -1191,7 +1195,7 @@ fn active(unit: &str) -> bool {
     Command::new("systemctl")
         .args(["--user", "is-active", "--quiet"])
         .arg(format!("{unit}.scope"))
-        .status()
+        .status_held()
         .unwrap()
         .success()
 }
@@ -1586,6 +1590,80 @@ fn shell_works_with_the_internet_on() {
     );
     s.close();
     assert!(!active(&u));
+}
+
+/// Two commands never share a unit name while one is live: the end of a run kills its unit,
+/// so a second command under the same name is refused before it starts, and the first lives.
+#[test]
+fn ending_one_command_never_kills_another_under_the_same_name() {
+    let t = project(false);
+    let u = unit();
+    let first = {
+        let (sb, u) = (
+            Sandbox {
+                root: t.sb.root.clone(),
+                real_home: t.sb.real_home.clone(),
+                data: t.sb.data.clone(),
+                net: false,
+            },
+            u.clone(),
+        );
+        std::thread::spawn(move || {
+            let mut said = String::new();
+            let r = sandbox::run(
+                &sb,
+                &u,
+                &sb.root,
+                "sleep 3; echo alive",
+                &Deadline::in_(Duration::from_secs(60)),
+                &AtomicBool::new(false),
+                &mut vec![],
+                &mut |s| said.push_str(s),
+            )
+            .unwrap();
+            (r.exit, said)
+        })
+    };
+    std::thread::sleep(Duration::from_millis(1000));
+    let second = sandbox::run(
+        &t.sb,
+        &u,
+        &t.sb.root,
+        "true",
+        &Deadline::in_(Duration::from_secs(60)),
+        &AtomicBool::new(false),
+        &mut vec![],
+        &mut |_| {},
+    );
+    assert!(
+        second.as_ref().is_err_and(|e| e.contains("still running")),
+        "{:?}",
+        second.map(|r| r.exit)
+    );
+    let (exit, said) = first.join().unwrap();
+    assert_eq!((exit, said.trim()), (Some(0), "alive"));
+}
+
+/// The real data folder has spaces and, for many, letters past ASCII: a command runs from one
+/// like it, in a project named the same way.
+#[test]
+fn a_command_runs_with_wilcos_data_in_a_folder_with_spaces_and_accents() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let wilco = dir.path().join("Application Support").join("wilco é");
+    let root = dir.path().join("My Projects").join("linia é");
+    fs::create_dir_all(&root).unwrap();
+    let t = T {
+        sb: Sandbox {
+            root: root.clone(),
+            real_home: dir.path().join("home"),
+            data: wilco.join("workshop").join("linia"),
+            net: false,
+        },
+        other: dir.path().join("elsewhere"),
+        _dir: dir,
+    };
+    assert_eq!(ok(&t, "echo hi > made.txt; cat made.txt"), "hi\n");
+    assert_eq!(fs::read_to_string(root.join("made.txt")).unwrap(), "hi\n");
 }
 
 /// Run by the package CI with a stand-in second profile on /usr/bin/bwrap loaded: the check must

@@ -273,9 +273,9 @@ pub trait Tool: Send + Sync {
     /// `None`: never asks. An acting tool that gives `None` does not run (see `why_not`),
     /// unless it opts in through `runs_unasked`.
     fn asks(&self, args: &Value, ctx: &Asked) -> Option<Approval>;
-    /// Opt-in for an acting tool that gave no card: true when the person's approval mode lets
-    /// this step run unasked (the workshop's "Ask for risky": a repeat matched by
-    /// [`Asked::said_yes`]; "Ask for everything" never). Re-checked on every call.
+    /// Opt-in for an acting tool: true when the person's approval switch lets this step run
+    /// unasked (the workshop's "Ask for risky": a repeat matched by [`Asked::said_yes`];
+    /// "Approve all" on the private desk: the card it gave is not shown). Re-checked on every call.
     fn runs_unasked(&self, _args: &Value, _ctx: &Asked) -> bool {
         false
     }
@@ -1359,7 +1359,8 @@ fn steps(
             }
             continue;
         }
-        if let Some(a) = asked {
+        // a card the switch approves is not shown; an always card always is
+        if let Some(a) = asked.filter(|a| !unasked || a.group.as_deref() == Some("always")) {
             // answers that came before this step asked are not for it
             while answers.try_recv().is_ok() {}
             let covers = a.covers;
@@ -1371,7 +1372,10 @@ fn steps(
                 note: a.note,
                 picture: a.picture.as_deref().map(data_url),
                 rule: a.rule,
-                group: a.group,
+                // a card on the person's own screen says so: the switch never spares it
+                group: a
+                    .group
+                    .or_else(|| tool.always_asks().then(|| "screen".into())),
                 tool: Some(tool.name().into()),
                 yes: a.yes,
             });
@@ -1520,9 +1524,20 @@ fn steps(
                         crate::nudge::NOTE_WORDS,
                     ),
                 );
+                // the screen cannot be seen or acted on any more: nothing else may be tried, and
+                // the job's end says where to turn it on (once)
+                if e == crate::platform::screen_perm::WAITING {
+                    on(Piece::StepFailed {
+                        id: step,
+                        text: "Stopped.".into(),
+                        fix: None,
+                    });
+                    on(Piece::Failed(e));
+                    return messages;
+                }
                 on(Piece::StepFailed {
                     id: step,
-                    text: e,
+                    text: e.clone(),
                     fix: None,
                 });
                 if stuck {
@@ -2444,6 +2459,8 @@ pub(crate) mod tests {
         quiet: bool,
         /// acts on the person's own screen: never runs without a card
         real: bool,
+        /// Opts in to run unasked whatever was said before, as Approve all does.
+        free: bool,
     }
     impl Tool for T {
         fn name(&self) -> &'static str {
@@ -2513,7 +2530,7 @@ pub(crate) mod tests {
             self.acts
         }
         fn runs_unasked(&self, args: &Value, ctx: &Asked) -> bool {
-            self.unasked && ctx.said_yes(self.name, args, &format!("covers {args}"))
+            self.free || self.unasked && ctx.said_yes(self.name, args, &format!("covers {args}"))
         }
         fn always_asks(&self) -> bool {
             self.real
@@ -2559,6 +2576,7 @@ pub(crate) mod tests {
             picture: None,
             quiet: false,
             real: false,
+            free: false,
         }
     }
     fn press() -> T {
@@ -3208,6 +3226,30 @@ pub(crate) mod tests {
         assert_eq!(told[3], format!("09:00\n\n{}", crate::guard::warning(4)));
         assert_eq!(told[4], format!("09:00\n\n{CIRCLES}"));
         assert_eq!(got.last(), Some(&Piece::Failed(CIRCLES.into())));
+    }
+
+    #[test]
+    fn a_permission_taken_away_ends_the_job_with_its_line() {
+        use crate::platform::screen_perm::WAITING;
+        let (port, _) = engine(
+            (0..3)
+                .map(|i| calls(&format!("c{i}"), "what_time_is_it", "{}"))
+                .collect(),
+        );
+        let c = T {
+            out: Err(WAITING.into()),
+            ..clock()
+        };
+        let runs = c.runs.clone();
+        let (got, _) = go(port, job(vec![c]));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(got.last(), Some(&Piece::Failed(WAITING.into())));
+        // the line once: the step itself only says it stopped
+        let said = got
+            .iter()
+            .filter(|p| format!("{p:?}").contains(WAITING))
+            .count();
+        assert_eq!(said, 1, "{got:?}");
     }
 
     #[test]
@@ -6485,6 +6527,74 @@ pub(crate) mod tests {
             json!({"kind":"Approve","id":"step1.1","what":"Go to other.test (1)",
                 "group":"always","tool":"what_time_is_it","yes":"Go there"})
         );
+    }
+
+    #[test]
+    fn approve_all_skips_the_card_but_never_an_always_card_or_the_persons_screen() {
+        let script = || engine(vec![calls("c1", "press", "{\"n\":1}"), say("ok")]).0;
+        let asked = |got: &[Piece]| {
+            got.iter()
+                .filter(|p| matches!(p, Piece::Approve { .. }))
+                .count()
+        };
+        for (t, cards, runs) in [
+            (
+                T {
+                    free: true,
+                    ..press()
+                },
+                0,
+                1,
+            ),
+            (
+                T {
+                    free: true,
+                    always: Some("Send it"),
+                    ..press()
+                },
+                1,
+                1,
+            ),
+            (
+                T {
+                    free: true,
+                    real: true,
+                    ..press()
+                },
+                1,
+                1,
+            ),
+        ] {
+            let n = t.runs.clone();
+            let (got, _) = go_answering(script(), job(vec![t]), vec![true]);
+            assert_eq!(
+                (asked(&got), n.load(Ordering::SeqCst)),
+                (cards, runs),
+                "{got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_on_the_persons_screen_says_so() {
+        let groups = |t: T| {
+            let (port, _) = engine(vec![calls("c1", "press", "{\"n\":1}"), say("ok")]);
+            let (got, _) = go_answering(port, job(vec![t]), vec![true]);
+            got.into_iter()
+                .filter_map(|p| match p {
+                    Piece::Approve { group, .. } => Some(group),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            groups(T {
+                real: true,
+                ..press()
+            }),
+            [Some("screen".to_string())]
+        );
+        assert_eq!(groups(press()), [None]);
     }
 
     #[test]

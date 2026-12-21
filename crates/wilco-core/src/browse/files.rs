@@ -42,16 +42,11 @@ pub fn folder(downloads: &Path, date: &str, job: &str) -> PathBuf {
 
 /// Today, local time, as `2026-12-19`: the date in a job's downloads folder.
 pub fn today() -> String {
-    // SAFETY: time and localtime_r only fill what they are given
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    format!(
-        "{}-{:02}-{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday
-    )
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let t = crate::platform::fs::local_time(now);
+    format!("{}-{:02}-{:02}", t.year, t.month, t.day)
 }
 
 /// The person's Downloads folder, where saved downloads go (under `Wilco/`).
@@ -105,11 +100,7 @@ fn too_big() -> io::Error {
 /// through a link.
 pub fn place(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let src = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(from)?;
+    let src = crate::platform::fs::open_no_follow(from)?;
     if src.metadata()?.len() > MOST_FILE {
         return Err(too_big());
     }
@@ -121,12 +112,11 @@ pub fn place(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
             1 => dir.join(&name),
             n => dir.join(format!("{stem} ({n}){ext}")),
         };
-        let mut out = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(&path)
-        {
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o644);
+        let mut out = match o.open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -147,6 +137,7 @@ pub fn place(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
         if let Ok(d) = fs::File::open(dir) {
             let _ = d.sync_all();
         }
+        mark_from_web(&path);
         // the part sits in the job's private folder, which goes when the job ends
         let _ = fs::remove_file(from);
         return Ok(path);
@@ -155,6 +146,70 @@ pub fn place(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
         io::ErrorKind::AlreadyExists,
         "That folder already has 1,000 files of this name.",
     ))
+}
+
+/// Marks `path` as come from the web, as a browser marks its downloads: Gatekeeper (macOS) or
+/// SmartScreen (Windows) then checks an app or program before it first opens. Best effort: a
+/// disk that keeps no such mark (FAT, exFAT) still gets the file.
+fn mark_from_web(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        // flags;time;agent;event: 0083 is "downloaded, check before opening", as Safari writes
+        let mark = format!("0083;{secs:08x};Wilco;");
+        let Ok(p) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return;
+        };
+        // SAFETY: both strings are NUL-terminated and mark outlives the call
+        unsafe {
+            mac_xattr::setxattr(
+                p.as_ptr(),
+                c"com.apple.quarantine".as_ptr(),
+                mark.as_ptr().cast(),
+                mark.len(),
+                0,
+                mac_xattr::XATTR_NOFOLLOW,
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut zone = path.as_os_str().to_owned();
+        zone.push(":Zone.Identifier");
+        let _ = fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(target_os = "linux")]
+    let _ = path;
+}
+
+/// macOS's xattr calls, declared as Apple's headers give them (they take a position and
+/// options Linux's do not).
+#[cfg(target_os = "macos")]
+mod mac_xattr {
+    use std::ffi::{c_char, c_int, c_void};
+    pub const XATTR_NOFOLLOW: c_int = 0x0001;
+    extern "C" {
+        pub fn setxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *const c_void,
+            size: usize,
+            position: u32,
+            options: c_int,
+        ) -> c_int;
+        #[cfg(test)]
+        pub fn getxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *mut c_void,
+            size: usize,
+            position: u32,
+            options: c_int,
+        ) -> isize;
+    }
 }
 
 const FILE: &str = "Over 200 MB, so Wilco cancelled it.";
@@ -250,15 +305,15 @@ pub fn sweep_parts(cache: &Path) {
 /// A fresh private folder (0700) for one browser's unfinished downloads,
 /// `<cache>/wilco/browse-downloads/<random>`.
 pub fn parts(cache: &Path) -> io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
     let base = cache.join("wilco").join("browse-downloads");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&base)?;
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&base)?;
     sweep(&base);
     let dir = base.join(super::launch::random_name());
-    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    crate::platform::fs::private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -315,6 +370,7 @@ mod tests {
         // a link in there is never followed
         let elsewhere = tempfile::tempdir().unwrap();
         fs::write(elsewhere.path().join("keep"), "x").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(elsewhere.path(), base.join("link")).unwrap();
         sweep_parts(cache.path());
         assert!(!base.join("young").exists());
@@ -324,7 +380,17 @@ mod tests {
     }
     use crate::browse::cdp::fake_browser;
     use serde_json::Value;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn today_is_a_date_on_the_persons_clock() {
+        let d = today();
+        let b = d.as_bytes();
+        assert_eq!(b.len(), 10, "{d}");
+        assert!(b[4] == b'-' && b[7] == b'-', "{d}");
+        assert!(d.starts_with("20"), "{d}");
+    }
 
     #[test]
     fn names_are_cleaned() {
@@ -356,6 +422,53 @@ mod tests {
         ] {
             assert_eq!(clean(&clean(n)), clean(n));
         }
+    }
+
+    /// macOS: what Wilco places carries the mark a browser's download does, so Gatekeeper
+    /// checks an app or a program from the web before it first opens.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_placed_download_is_quarantined() {
+        let t = tempfile::tempdir().unwrap();
+        let part = t.path().join("part");
+        fs::write(&part, "x").unwrap();
+        let placed = place(&part, &t.path().join("out"), "setup.dmg").unwrap();
+        let path = std::ffi::CString::new(placed.as_os_str().as_encoded_bytes()).unwrap();
+        let mut buf = [0u8; 256];
+        // SAFETY: reads at most buf's length into buf
+        let n = unsafe {
+            mac_xattr::getxattr(
+                path.as_ptr(),
+                c"com.apple.quarantine".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                0,
+            )
+        };
+        assert!(n > 0, "no quarantine mark: {}", io::Error::last_os_error());
+        let mark = String::from_utf8_lossy(&buf[..n as usize]).into_owned();
+        assert!(
+            mark.starts_with("0083;") && mark.contains(";Wilco;"),
+            "{mark}"
+        );
+    }
+
+    /// Windows: what Wilco places carries the Internet zone a browser's download does, so
+    /// SmartScreen checks a program from the web before it first runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_placed_download_is_marked_from_the_internet() {
+        let t = tempfile::tempdir().unwrap();
+        let part = t.path().join("part");
+        fs::write(&part, "x").unwrap();
+        let placed = place(&part, &t.path().join("out"), "setup.exe").unwrap();
+        let mut zone = placed.into_os_string();
+        zone.push(":Zone.Identifier");
+        assert_eq!(
+            fs::read_to_string(&zone).unwrap(),
+            "[ZoneTransfer]\r\nZoneId=3\r\n"
+        );
     }
 
     #[test]
@@ -393,14 +506,17 @@ mod tests {
         assert_eq!(placed, dir.join("bashrc"));
         assert!(!t.path().join(".bashrc").exists());
         // a link already standing at the name is never written through
-        let target = t.path().join("target");
-        fs::write(&target, "mine").unwrap();
-        std::os::unix::fs::symlink(&target, dir.join("x.txt")).unwrap();
-        assert_eq!(
-            place(&part("x"), &dir, "x.txt").unwrap(),
-            dir.join("x (2).txt")
-        );
-        assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
+        #[cfg(unix)]
+        {
+            let target = t.path().join("target");
+            fs::write(&target, "mine").unwrap();
+            std::os::unix::fs::symlink(&target, dir.join("x.txt")).unwrap();
+            assert_eq!(
+                place(&part("x"), &dir, "x.txt").unwrap(),
+                dir.join("x (2).txt")
+            );
+            assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
+        }
         // a part over the file cap is refused and nothing is left in the folder
         let big = t.path().join("big");
         fs::File::create(&big)
@@ -411,6 +527,7 @@ mod tests {
         assert!(!dir.join("big.iso").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn placed_files_are_not_executable() {
         let t = tempfile::tempdir().unwrap();
@@ -474,6 +591,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn uploads_never_take_the_systems_own_files() {
         for p in [
@@ -508,10 +626,7 @@ mod tests {
         fs::create_dir_all(base.join("old/inner")).unwrap();
         fs::create_dir_all(base.join("live")).unwrap();
         let day_and_more = std::time::SystemTime::now() - std::time::Duration::from_secs(90_000);
-        fs::File::open(base.join("old"))
-            .unwrap()
-            .set_modified(day_and_more)
-            .unwrap();
+        crate::platform::fs::set_modified(&base.join("old"), day_and_more).unwrap();
         let mine = parts(t.path()).unwrap();
         assert!(!base.join("old").exists(), "a day old: swept");
         assert!(base.join("live").exists(), "another run's: kept");
@@ -526,8 +641,11 @@ mod tests {
         let b = parts(&cache).unwrap();
         assert_ne!(a, b, "each browser its own");
         assert_eq!(a.parent().unwrap(), cache.join("wilco/browse-downloads"));
-        let mode = fs::metadata(&a).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&a).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        }
         // where Wilco puts it: the person's cache on disk, never the runtime folder (tmpfs)
         assert_eq!(Some(cache_dir()), dirs::cache_dir());
         if let Some(run) = dirs::runtime_dir() {
@@ -624,9 +742,12 @@ mod tests {
             Err("gone.pdf is not a file.".into())
         );
         // never through a link, even to a file
-        let link = t.path().join("link.pdf");
-        std::os::unix::fs::symlink(&small, &link).unwrap();
-        assert_eq!(uploads_ok(&[link]), Err("link.pdf is not a file.".into()));
+        #[cfg(unix)]
+        {
+            let link = t.path().join("link.pdf");
+            std::os::unix::fs::symlink(&small, &link).unwrap();
+            assert_eq!(uploads_ok(&[link]), Err("link.pdf is not a file.".into()));
+        }
         // a name with direction marks is shown cleaned
         let odd = t.path().join("a\u{202e}fdp.exe");
         assert_eq!(uploads_ok(&[odd]), Err("afdp.exe is not a file.".into()));

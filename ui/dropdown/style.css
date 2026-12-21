@@ -158,6 +158,8 @@ button { font: inherit; color: inherit; }
 .approve img { max-width: 100%; max-height: 180px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); }
 .approve .fix { grid-column: auto; padding: 2px 0 0; }
 .approve .fix .again { align-self: center; color: var(--t60); font-size: 12.5px; }
+.approve .chip-sw { margin-left: auto; align-self: center; height: 24px; padding: 0 9px; border: 0; border-radius: 999px; background: var(--stone); box-shadow: inset 0 0 0 1px var(--hair); color: var(--t60); font: inherit; font-size: 12px; cursor: pointer; }
+.approve .chip-sw[aria-pressed="true"] { color: var(--ink); }
 .approve:focus-visible .fix .btn:first-child { outline: 2px solid var(--t60); outline-offset: 2px; }
 /* the always-ask card, red while it waits; Enter does not answer it, so its yes gets no focus ring from the box */
 .approve.always { padding: 8px 10px; border-radius: 8px; outline: 1px solid var(--red); outline-offset: 0; }

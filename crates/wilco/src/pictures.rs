@@ -309,14 +309,7 @@ pub fn open_picture(path: String, folder: Option<bool>) -> Result<(), String> {
         true => p.parent().map(std::path::Path::to_path_buf).unwrap_or(p),
         false => p,
     };
-    std::process::Command::new("xdg-open")
-        .arg(&p)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|mut c| drop(std::thread::spawn(move || c.wait()))) // reaped when it closes
-        .map_err(|e| format!("Could not open the picture: {e}"))
+    wilco_core::platform::fs::open_path(&p).map_err(|e| format!("Could not open the picture: {e}"))
 }
 
 /// `wilco draw ...`: one picture, progress on stderr, its path on stdout.

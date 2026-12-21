@@ -4,6 +4,12 @@ on:
   push:
     branches: [main, 'wilco-*']
   pull_request:
+  workflow_dispatch:
+    inputs:
+      real_browser:
+        description: Also run the Browse tests against the runner's own Chrome on Windows
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,23 +22,63 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust:
+  fmt:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
+  rust:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
+        # patched: the workshop's sandbox set up as on the owner's machine, and required to run;
+        # the arm job stays stock Ubuntu, so the AppArmor and pasta refusal paths (the product's
+        # rule: detect, say the fix, skip) keep being run
+        include:
+          - os: ubuntu-24.04
+            patched: true
+    steps:
+      - uses: actions/checkout@v7
       - name: System libraries for Tauri and layer-shell
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libgtk-layer-shell-dev libsoup-3.0-dev poppler-utils
+            libayatana-appindicator3-dev librsvg2-dev libgtk-layer-shell-dev libsoup-3.0-dev poppler-utils \
+            libasound2-dev keyutils
+      # the workshop's sandbox: Ubuntu's AppArmor keeps bwrap from making its namespaces, and
+      # its pasta is older than --map-host-loopback (pasta as on the owner's machine)
+      - name: Bubblewrap's namespaces and a current pasta
+        if: matrix.patched
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          git clone --depth 1 --branch 2026_10_02.cba3570 https://passt.top/passt "$RUNNER_TEMP/passt"
+          # the tag pinned to its commit
+          test "$(git -C "$RUNNER_TEMP/passt" rev-parse --short=7 HEAD)" = cba3570
+          make -C "$RUNNER_TEMP/passt" -j4
+          # under /usr/local: Ubuntu's AppArmor profile for /usr/bin/pasta would hold the new one
+          sudo make -C "$RUNNER_TEMP/passt" install prefix=/usr/local
+          echo /usr/local/bin >> "$GITHUB_PATH"
+          test "$(command -v pasta)" = /usr/local/bin/pasta
+          pasta --version
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
+        with:
+          key: ${{ matrix.os }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast ${{ runner.os == 'Windows' && inputs.real_browser && '--features wilco-core/real-browser-tests' || '' }}
+        env:
+          # the sandbox tests may not skip where the sandbox was set up
+          WILCO_REQUIRE_SANDBOX: ${{ matrix.patched && '1' || '' }}
 
   ui:
     runs-on: ubuntu-24.04

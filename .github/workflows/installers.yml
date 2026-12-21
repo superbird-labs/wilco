@@ -1,0 +1,169 @@
+name: Installers
+
+# The macOS .dmg and the Windows .msi and .exe. Signed when the signing secrets are set;
+# without them each is built unsigned and the job summary says so. On a tag they are added
+# to that tag's release.
+on:
+  push:
+    branches: [main, 'wilco-*']
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  licences:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      # every target in deny.toml: what goes into the Mac and Windows installers too
+      - run: cargo deny check licenses
+
+  package:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            bundles: app,dmg
+          - os: windows-latest
+            bundles: msi,nsis
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: installers-${{ matrix.os }}
+      - name: Tauri CLI
+        run: cargo install tauri-cli --version '^2' --locked
+      # which keys are set, as true or false only: no secret's value reaches this step (GitHub
+      # does not let `if:` read secrets)
+      - name: Signing keys
+        id: keys
+        shell: bash
+        env:
+          MAC: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+          WIN: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+        run: |
+          sign=0
+          if { [ "$RUNNER_OS" = macOS ] && [ "$MAC" = true ]; } || { [ "$RUNNER_OS" = Windows ] && [ "$WIN" = true ]; }; then
+            sign=1
+          fi
+          notarize=0
+          if [ "$RUNNER_OS" = macOS ] && [ "$sign" = 1 ] && [ "$NOTARY" = true ]; then
+            notarize=1
+          fi
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
+          echo "notarize=$notarize" >> "$GITHUB_OUTPUT"
+      - name: Windows certificate
+        if: runner.os == 'Windows' && steps.keys.outputs.sign == '1'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'wilco.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pw = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          Remove-Item $pfx
+          $conf = @{ bundle = @{ windows = @{ certificateThumbprint = $cert.Thumbprint; digestAlgorithm = 'sha256'; timestampUrl = 'http://timestamp.digicert.com' } } } | ConvertTo-Json -Compress -Depth 4
+          "WINDOWS_SIGN_CONFIG=$conf" >> $env:GITHUB_ENV
+      # the compile sees no secret (every build script would); only the bundling signs
+      - name: Build for signing on macOS
+        if: runner.os == 'macOS' && steps.keys.outputs.sign == '1'
+        working-directory: crates/wilco
+        run: cargo tauri build --no-bundle -- --locked
+      - name: Bundle, signed on macOS
+        if: runner.os == 'macOS' && steps.keys.outputs.sign == '1'
+        shell: bash
+        working-directory: crates/wilco
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ steps.keys.outputs.notarize == '1' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ steps.keys.outputs.notarize == '1' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ steps.keys.outputs.notarize == '1' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          # an empty variable is still read as set: notarization only with all three, and the
+          # identity only when given (Tauri finds it in the certificate otherwise)
+          [ -n "$APPLE_ID" ] || unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          [ -n "$APPLE_SIGNING_IDENTITY" ] || unset APPLE_SIGNING_IDENTITY
+          cargo tauri bundle --bundles "$BUNDLES"
+      - name: Build, unsigned or signed on Windows
+        if: runner.os == 'Windows' || steps.keys.outputs.sign != '1'
+        shell: bash
+        working-directory: crates/wilco
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+        run: |
+          args=()
+          # no certificate on a Mac: ad-hoc signed, so Apple silicon runs it
+          [ "$RUNNER_OS" = macOS ] && args=(--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}')
+          [ -n "$WINDOWS_SIGN_CONFIG" ] && args=(--config "$WINDOWS_SIGN_CONFIG")
+          cargo tauri build --bundles "$BUNDLES" "${args[@]}" -- --locked
+      - name: Signed or not
+        shell: bash
+        env:
+          SIGN: ${{ steps.keys.outputs.sign }}
+          NOTARIZE: ${{ steps.keys.outputs.notarize }}
+        run: |
+          case "$RUNNER_OS:$SIGN:$NOTARIZE" in
+            macOS:1:1) said="signed and notarized" ;;
+            macOS:1:*) said="signed, not notarized" ;;
+            *:1:*) said="signed" ;;
+            *) said="unsigned" ;;
+          esac
+          echo "$RUNNER_OS: $said" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wilco-${{ runner.os }}
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/msi/*.msi
+            target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  # the one job that may write: it only adds what package built to the tag's release
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wilco-*
+          path: installers
+          merge-multiple: true
+      - name: Add to the tag's release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # each artifact keeps its folders under the bundle (dmg/, msi/, nsis/) or none
+          shopt -s nullglob globstar
+          files=(installers/**/*.dmg installers/**/*.msi installers/**/*.exe)
+          # the Release workflow makes the release: wait for it, up to 20 minutes
+          for _ in $(seq 40); do
+            gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && break
+            sleep 30
+          done
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber

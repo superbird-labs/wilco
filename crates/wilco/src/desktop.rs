@@ -4,6 +4,7 @@
 //! the change is checked, and put back when the check fails.
 //! Never `/usr/share/omarchy`: those are Omarchy's own.
 use std::path::{Path, PathBuf};
+use wilco_core::platform::process::HeldStart;
 
 /// `$XDG_CONFIG_HOME`, else `~/.config`.
 pub fn config_root() -> PathBuf {
@@ -357,7 +358,11 @@ pub fn hypr_check() -> Result<(), String> {
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
         return Ok(());
     }
-    let run = |args: &[&str]| std::process::Command::new("hyprctl").args(args).output();
+    let run = |args: &[&str]| {
+        std::process::Command::new("hyprctl")
+            .args(args)
+            .output_held()
+    };
     match run(&["reload"]) {
         Err(_) => return Ok(()),
         Ok(o) if !o.status.success() => {

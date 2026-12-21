@@ -7,16 +7,15 @@
 //! writes and deletes open each folder with `O_NOFOLLOW` (no link is ever
 //! followed), reads use `openat2(RESOLVE_BENEATH)` and check where the open
 //! file really is. A link a command planted can't lead them out.
+use crate::config::Approvals as Mode;
 use crate::work::{self, Answer, Approval, Asked, Tool as _};
 use crate::workshop::event::Event;
-use crate::workshop::git::{self, git, git_raw};
+use crate::workshop::git::{self, git_raw};
 use crate::workshop::ledger::{self, CommandRecord, JobRecord};
-use crate::workshop::paths::{Mode, Project, Want};
+use crate::workshop::paths::{Project, Want};
 use crate::workshop::risk::{self, decide, judge_command, judge_edit, judge_git, Decision};
 use crate::workshop::sandbox::{self, Deadline, Ran, Sandbox};
-use crate::workshop::snapshot;
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::fs::File;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -33,12 +32,16 @@ pub struct Shop {
     pub emit: Arc<dyn Fn(Event) + Send + Sync>,
     pub deadline: Arc<Deadline>,
     pub log: Mutex<File>,
-    pub next_unit: AtomicU32,
     /// (tool, args, net) the last ask decided.
     pub held: Mutex<Option<(String, Value, bool)>>,
     /// The files this job read or wrote, as they were then: an edit needs the file as read.
     pub reads: Mutex<crate::edits::Reads>,
+    /// What keeps a command in: with none (Windows), every command asks.
+    pub isolation: crate::platform::Sandbox,
 }
+
+/// The rule on a command's card, and the shop's line, where nothing keeps commands in.
+pub const NO_SANDBOX: &str = "No sandbox on Windows: every command asks.";
 
 pub const SHOP_SYSTEM: &str =
     "You work in one project folder on this computer. Every path is inside it. \
@@ -185,6 +188,7 @@ fn launch(
         let stopped = stop.load(Ordering::SeqCst);
         return Ok(Ran {
             exit: (!stopped).then_some(0),
+            signal: None,
             ms: 1,
             why: stopped.then(|| "Stopped".into()),
             head: "ok\n".into(),
@@ -261,15 +265,10 @@ impl FileTool {
                 let Some(a) = git_args(args) else {
                     return refuse(GIT_WORDS.into());
                 };
-                let read = a.first().is_some_and(|s| GIT_READS.contains(&s.as_str()));
-                let kind = if read {
-                    risk::Kind::Read
-                } else {
-                    risk::Kind::Edit
-                };
+                // the git tool only reads: what it is not given is refused there
                 (
                     judge_git(&a, self.p()),
-                    kind,
+                    risk::Kind::Read,
                     format!("git {}", a.join(" ")),
                 )
             }
@@ -288,20 +287,43 @@ impl FileTool {
                         return refuse(e);
                     }
                 }
-                // counted only to just past the limit: a huge folder costs no more than that
-                let files = (self.kind == Kind::Delete).then(|| {
-                    fsx::files_under(&self.p().root, &rel, risk::LIMIT + 1).map_or(0, |f| f.0.len())
-                });
-                (judge_edit(&rel, files), risk::Kind::Edit, rel)
+                let delete = self.kind == Kind::Delete;
+                (judge_edit(self.p(), &rel, delete), risk::Kind::Edit, rel)
             }
         };
         let covers = v.reasons();
         let mode = *self.shop.mode.lock().unwrap();
-        // Ask for everything asks again even for a call said yes to before
-        let approved = (mode != Mode::Everything && ctx.said_yes(self.name(), args, &covers))
-            .then_some(covers.as_str());
+        // with nothing keeping a command in, each one asks, whatever was said yes to before
+        let bare = self.always_asks();
+        let approved =
+            (!bare && ctx.said_yes(self.name(), args, &covers)).then_some(covers.as_str());
         let internet = self.shop.internet.load(Ordering::SeqCst);
-        let d = decide(mode, kind, &v, internet, approved, &shown);
+        let mut d = decide(mode, kind, &v, internet, approved, &shown);
+        if bare {
+            d = match d {
+                Decision::Go { net } => Decision::Ask {
+                    what: "Runs a command".into(),
+                    reason: shown.clone(),
+                    rule: NO_SANDBOX.into(),
+                    group: risk::Group::Unchecked,
+                    net,
+                },
+                Decision::Ask {
+                    what,
+                    reason,
+                    group,
+                    net,
+                    ..
+                } => Decision::Ask {
+                    what,
+                    reason,
+                    rule: NO_SANDBOX.into(),
+                    group,
+                    net,
+                },
+                refused => refused,
+            };
+        }
         (d, covers, shown)
     }
 
@@ -532,7 +554,6 @@ impl FileTool {
         let (_, rel) = self.p().inside(arg(args, "path"), Want::Write)?;
         let text = args["text"].as_str().ok_or("Give the text to write.")?;
         let mut rec = self.shop.record.lock().unwrap();
-        snapshot::keep_ignored(self.p(), &mut rec.before, &rel)?;
         fsx::write(&self.p().root, &rel, text.as_bytes())?;
         self.saw(&rel, text);
         self.wrote(&mut rec, &rel, Some(text.as_bytes()));
@@ -552,7 +573,6 @@ impl FileTool {
         // what really changes, whole lines: a forgiving match may differ from the old text given
         let (line, old, new) = changed_lines(&text, &changed);
         let mut rec = self.shop.record.lock().unwrap();
-        snapshot::keep_ignored(self.p(), &mut rec.before, &rel)?;
         fsx::write(&self.p().root, &rel, changed.as_bytes())?;
         self.saw(&rel, &changed);
         self.wrote(&mut rec, &rel, Some(changed.as_bytes()));
@@ -576,36 +596,7 @@ impl FileTool {
         let root = &self.p().root;
         let (files, more) = fsx::files_under(root, &rel, risk::LIMIT)?;
         let folder = more || files.len() != 1 || files[0].0 != rel;
-        let spec = format!(":(literal){rel}");
-        let ls = ["ls-files", "-oi", "--exclude-standard", "-z", "--", &spec];
-        // shortcut: past 10,000 ignored files the rest go uncopied (the snapshot holds most)
-        let (_, ignored, _, _) = git::git_head(root, &ls, risk::LIMIT, 4096, 0, None)?;
-        let ignored: Vec<String> = ignored
-            .into_iter()
-            .filter(|(_, cut)| !cut)
-            .map(|(f, _)| String::from_utf8_lossy(&f).into_owned())
-            .collect();
         let mut rec = self.shop.record.lock().unwrap();
-        // rebuilt folders the snapshot skips (target, node_modules…) stay skipped
-        let skipped = |f: &str| {
-            rec.before
-                .skipped
-                .iter()
-                .any(|s| f == s.folder || f.starts_with(&format!("{}/", s.folder)))
-        };
-        let plain: HashSet<&str> = files
-            .iter()
-            .filter(|(_, file)| *file)
-            .map(|(p, _)| p.as_str())
-            .collect();
-        let keep: Vec<&String> = ignored
-            .iter()
-            .filter(|f| !f.is_empty() && !skipped(f))
-            .filter(|f| more || plain.contains(f.as_str()))
-            .collect();
-        for f in keep {
-            snapshot::keep_ignored(self.p(), &mut rec.before, f)?;
-        }
         fsx::remove(root, &rel)?;
         // a folder is one entry: the record stays small whatever it held
         self.wrote(&mut rec, &rel, None);
@@ -642,7 +633,10 @@ impl FileTool {
         }
         let secs = args["timeout"].as_u64().unwrap_or(600).clamp(1, 600);
         self.shop.deadline.restart(Duration::from_secs(secs));
-        let n = self.shop.next_unit.fetch_add(1, Ordering::SeqCst);
+        // one count for every job in this Wilco: a stopped job's command still ending never
+        // shares its name with the next job's first
+        static NEXT_UNIT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT_UNIT.fetch_add(1, Ordering::SeqCst);
         let unit = sandbox::unit(&self.p().id, n);
         let emit = &self.shop.emit;
         emit(Event::CmdStart {
@@ -673,6 +667,9 @@ impl FileTool {
             );
             // the internet is for this one command
             sb.net = false;
+            if let Err(e) = &ran {
+                let _ = writeln!(log, "! {e}");
+            }
             ran.inspect_err(|e| {
                 emit(Event::CmdEnd {
                     who: "model".into(),
@@ -715,78 +712,32 @@ impl FileTool {
 
     fn git_tool(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
         let _sb = self.shop.sandbox.lock().unwrap();
-        let mut a = git_args(args).ok_or(GIT_WORDS)?;
+        let a = git_args(args).ok_or(GIT_WORDS)?;
         git::check_args(&a, self.p())?;
-        // -C, --reuse-message and --amend keep the old author: the commit is the person's
-        let opts = crate::workshop::risk::git_options(&a);
-        let keeps_author = ["-C", "--reuse-message", "--amend"];
-        if a[0] == "commit"
-            && opts.iter().any(|o| keeps_author.contains(&o.as_str()))
-            && !opts.iter().any(|o| o == "--reset-author")
-        {
-            a.insert(1, "--reset-author".into());
-        }
-        let root = &self.p().root;
         let words: Vec<&str> = a.iter().map(String::as_str).collect();
-        let sub = words[0];
-        if sub == "commit" {
-            // -m, or a message taken from a commit (-C, --reuse-message, --no-edit)
-            let message = words.iter().skip(1).any(|w| {
-                ["--message", "--reuse-message", "--no-edit"]
-                    .iter()
-                    .any(|o| w.starts_with(o))
-                    || (w.starts_with('-') && !w.starts_with("--") && w.contains(['m', 'C']))
-            });
-            if !message {
-                return Err("Give the commit message with -m.".into());
-            }
-            git::identity(root)?;
+        let (code, found, more, err) = git::git_head(
+            &self.p().root,
+            &words,
+            MAX_LINES,
+            LINE_CHARS * 4,
+            b'\n',
+            Some(stop),
+        )?;
+        if code != 0 && !more {
+            return Err(git::last_line(&words, &err));
         }
-        let mut lines: Vec<String>;
-        if GIT_READS.contains(&sub) {
-            let (code, found, more, err) =
-                git::git_head(root, &words, MAX_LINES, LINE_CHARS * 4, b'\n', Some(stop))?;
-            if code != 0 && !more {
-                return Err(git::last_line(&words, &err));
-            }
-            lines = found
-                .iter()
-                .map(|(l, c)| cut_line(l, *c, LINE_CHARS))
-                .collect();
-            if more {
-                lines.push(format!("… stopped at {MAX_LINES} lines."));
-            }
-        } else {
-            let (code, out, err) = git::git_raw_until(root, &words, &[], None, Some(stop))?;
-            if code != 0 {
-                return Err(git::last_line(&words, &err));
-            }
-            let said = if out.is_empty() {
-                err.into_bytes()
-            } else {
-                out
-            };
-            let all: Vec<String> = said
-                .split(|b| *b == b'\n')
-                .filter(|l| !l.is_empty())
-                .map(|l| cut_line(l, false, LINE_CHARS))
-                .collect();
-            lines = vec![capped(&all, MAX_LINES)];
-            let rec = self.shop.record.lock().unwrap();
-            self.files_changed(&rec);
+        let mut lines: Vec<String> = found
+            .iter()
+            .map(|(l, c)| cut_line(l, *c, LINE_CHARS))
+            .collect();
+        if more {
+            lines.push(format!("… stopped at {MAX_LINES} lines."));
         }
         let text = match lines.join("\n") {
             t if t.is_empty() => "Done.".to_string(),
             t => t,
         };
-        let short = match sub {
-            "commit" => format!(
-                "Committed {}",
-                git(root, &["rev-parse", "--short", "HEAD"])?.trim()
-            ),
-            _ => format!("Ran git {sub}"),
-        };
-        Ok(answer(text, short))
+        Ok(answer(text, format!("Ran git {}", words[0])))
     }
 }
 
@@ -856,7 +807,7 @@ impl work::Tool for FileTool {
                 json!(["path"]),
             ),
             Kind::Run => (
-                "Runs a shell command in the project, in a sandbox, and gives its exit code and output. Not for git: use the git tool.",
+                "Runs a shell command in the project, in a sandbox, and gives its exit code and output. For git status, diff, log and show, use the git tool.",
                 json!({
                     "command": {"type": "string", "description": "The command line, run by bash."},
                     "cwd": path("The folder to run it in, relative to the project; empty for the project."),
@@ -865,9 +816,9 @@ impl work::Tool for FileTool {
                 json!(["command"]),
             ),
             Kind::Git => (
-                "Runs git in the project: status, diff, log, show, add, commit, branch, switch, restore, reset, rebase, clean, rm and mv. Nothing that reaches other machines.",
+                "Reads git in the project: status, diff, log and show. Committing is the person's, at the end of the job.",
                 json!({
-                    "args": {"type": "array", "items": {"type": "string"}, "description": "git's arguments, one word each, e.g. [\"commit\", \"-m\", \"Fix totals\"]."},
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "git's arguments, one word each, e.g. [\"diff\", \"--stat\"]."},
                 }),
                 json!(["args"]),
             ),
@@ -985,6 +936,11 @@ impl work::Tool for FileTool {
         self.acts_on(args) && matches!(self.decision(args, ctx).0, Decision::Go { .. })
     }
 
+    /// A command where nothing keeps it in (Windows) shows its card every time.
+    fn always_asks(&self) -> bool {
+        self.kind == Kind::Run && self.shop.isolation == crate::platform::Sandbox::None
+    }
+
     fn why_not(&self, args: &Value) -> String {
         match self.decision(args, &Asked { approved: &[] }).0 {
             Decision::Refuse(why) => why,
@@ -1039,16 +995,6 @@ impl work::Tool for FileTool {
         }
     }
 
-    fn icon_for(&self, args: &Value) -> &'static str {
-        let commit = self.kind == Kind::Git
-            && git_args(args).is_some_and(|a| a.first().is_some_and(|s| s == "commit"));
-        if commit {
-            "commit"
-        } else {
-            self.icon()
-        }
-    }
-
     fn run(&self, args: &Value, stop: &AtomicBool) -> Result<Answer, String> {
         match self.kind {
             Kind::List => self.list(args, stop),
@@ -1064,9 +1010,13 @@ impl work::Tool for FileTool {
 }
 
 /// The safe opens the app's own file views use too.
-pub use fsx::{open_dir, open_read, read_here, write};
+pub use fsx::{list_dir, open_read, read_here, write};
+
+#[cfg(windows)]
+use crate::workshop::fsx_win as fsx;
 
 /// Opening files under the project without following a link out of it.
+#[cfg(unix)]
 mod fsx {
     use crate::workshop::paths::{first_is_private, OUTSIDE, PRIVATE};
     use std::ffi::CString;
@@ -1140,9 +1090,36 @@ mod fsx {
         Ok((dir, last))
     }
 
-    /// `/proc/self/fd/<fd>/<name>`: a path that goes through the held folder.
-    fn through(dir: &OwnedFd, name: &str) -> PathBuf {
-        PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name)
+    /// The folder `name` in `dir`, not a link to one.
+    fn sub_dir(dir: &OwnedFd, name: &CString) -> io::Result<OwnedFd> {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        owned(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) })
+    }
+
+    /// The bytes of a name, for the *at calls.
+    fn c_os(name: &std::ffi::OsStr) -> io::Result<CString> {
+        use std::os::unix::ffi::OsStrExt;
+        CString::new(name.as_bytes()).map_err(io::Error::other)
+    }
+
+    /// Removes folder `name` in `dir` and everything in it, through open folders only: a link
+    /// is removed, never followed.
+    fn remove_tree(dir: &OwnedFd, name: &CString) -> io::Result<()> {
+        let sub = sub_dir(dir, name)?;
+        for n in crate::platform::fs::names_in(&File::from(sub.try_clone()?))? {
+            let n = c_os(&n)?;
+            match kind_at(sub.as_raw_fd(), &n) {
+                Some(libc::S_IFDIR) => remove_tree(&sub, &n)?,
+                _ if unsafe { libc::unlinkat(sub.as_raw_fd(), n.as_ptr(), 0) } != 0 => {
+                    return Err(io::Error::last_os_error())
+                }
+                _ => {}
+            }
+        }
+        match unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 
     /// For reading: links are followed only while they stay inside, and the
@@ -1162,10 +1139,53 @@ mod fsx {
     }
 
     /// A folder under the project, opened as [`open_read`] opens a file.
-    pub fn open_dir(root: &Path, rel: &str) -> Result<File, String> {
+    fn open_dir(root: &Path, rel: &str) -> Result<File, String> {
         beneath(root, rel, libc::O_DIRECTORY)
     }
 
+    /// The names in folder `rel` and whether each is a folder (a link never is), listed
+    /// through the folder held open, so a link swapped in later leads nowhere.
+    pub fn list_dir(root: &Path, rel: &str) -> Result<Vec<(std::ffi::OsString, bool)>, String> {
+        let dir = open_dir(root, rel)?;
+        let shown = if rel.is_empty() { "the project" } else { rel };
+        let fail = |e: io::Error| format!("Could not list {shown}: {e}.");
+        let mut v = vec![];
+        for n in crate::platform::fs::names_in(&dir).map_err(fail)? {
+            let is_dir = kind_at(dir.as_raw_fd(), &c_os(&n).map_err(fail)?) == Some(libc::S_IFDIR);
+            v.push((n, is_dir));
+        }
+        Ok(v)
+    }
+
+    /// macOS has no openat2: the file is opened following links, then where it really is
+    /// decides, so a link that leads out of the project is refused all the same.
+    #[cfg(not(target_os = "linux"))]
+    fn beneath(root: &Path, rel: &str, extra: libc::c_int) -> Result<File, String> {
+        let base = open_root(root)?;
+        let path = c(if rel.is_empty() { "." } else { rel })?;
+        if Path::new(rel).is_absolute() {
+            return Err(OUTSIDE.into());
+        }
+        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC | extra;
+        let fd = owned(unsafe { libc::openat(base.as_raw_fd(), path.as_ptr(), flags) }).map_err(
+            |e| match e.raw_os_error() {
+                Some(libc::ELOOP) => OUTSIDE.to_string(),
+                Some(libc::ENOENT) => format!("{rel} is not there."),
+                Some(libc::ENOTDIR) => format!("{rel} is not a folder."),
+                _ => format!("Could not read {rel}: {e}."),
+            },
+        )?;
+        let real =
+            crate::platform::fs::path_of(&fd).map_err(|e| format!("Could not read {rel}: {e}."))?;
+        let root = crate::platform::fs::path_of(&base).map_err(|_| OUTSIDE)?;
+        let tail = real.strip_prefix(&root).map_err(|_| OUTSIDE)?;
+        if first_is_private(tail) {
+            return Err(PRIVATE.into());
+        }
+        Ok(File::from(fd))
+    }
+
+    #[cfg(target_os = "linux")]
     fn beneath(root: &Path, rel: &str, extra: libc::c_int) -> Result<File, String> {
         let base = open_root(root)?;
         let path = c(if rel.is_empty() { "." } else { rel })?;
@@ -1187,8 +1207,8 @@ mod fsx {
             Some(libc::ENOTDIR) => format!("{rel} is not a folder."),
             _ => format!("Could not read {rel}: {e}."),
         })?;
-        let real = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
-            .map_err(|e| format!("Could not read {rel}: {e}."))?;
+        let real =
+            crate::platform::fs::path_of(&fd).map_err(|e| format!("Could not read {rel}: {e}."))?;
         let tail = real.strip_prefix(root).map_err(|_| OUTSIDE)?;
         if first_is_private(tail) {
             return Err(PRIVATE.into());
@@ -1232,6 +1252,8 @@ mod fsx {
 
     /// Writes a new file beside `rel` and renames it over: a link or a hard
     /// link at `rel` is replaced, never written through. Permissions kept.
+    // u32::from is a no-op on Linux, where mode_t is u32 already
+    #[allow(clippy::useless_conversion)]
     pub fn write(root: &Path, rel: &str, bytes: &[u8]) -> Result<(), String> {
         // callers pass a path the guard cleaned; this holds even if one does not
         let plain = |c: std::path::Component| matches!(c, std::path::Component::Normal(_));
@@ -1264,7 +1286,8 @@ mod fsx {
         let done = file
             .write_all(bytes)
             .and_then(|_| match mode {
-                Some(m) => file.set_permissions(fs::Permissions::from_mode(m)),
+                // mode_t is u16 on a Mac
+                Some(m) => file.set_permissions(fs::Permissions::from_mode(u32::from(m))),
                 None => Ok(()),
             })
             .and_then(|_| {
@@ -1282,6 +1305,50 @@ mod fsx {
         Ok(())
     }
 
+    /// `rel` under `root` opened one name at a time, each with `O_NOFOLLOW`, each folder with
+    /// `O_DIRECTORY`: no link anywhere on the way is followed, and nothing leads out (macOS has no
+    /// openat2). Built on every unix so Linux runs its tests.
+    pub(super) fn open_beneath_walk(
+        root: &Path,
+        rel: &Path,
+        flags: libc::c_int,
+    ) -> io::Result<fs::File> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Component;
+        let at = |dir: &fs::File, name: &OsStr, flags: libc::c_int| {
+            let name = std::ffi::CString::new(name.as_bytes()).map_err(io::Error::other)?;
+            // SAFETY: a folder this owns and a NUL-ended name; the new descriptor is owned here
+            let fd =
+                unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC) };
+            match fd {
+                fd if fd < 0 => Err(io::Error::last_os_error()),
+                // SAFETY: as above
+                fd => Ok(unsafe { fs::File::from_raw_fd(fd) }),
+            }
+        };
+        let names = rel
+            .components()
+            .filter(|c| *c != Component::CurDir)
+            .map(|c| match c {
+                Component::Normal(n) => Ok(n),
+                _ => Err(io::Error::other("not beneath the project")),
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut dir = fs::File::open(root)?;
+        let Some((last, path)) = names.split_last() else {
+            return at(&dir, OsStr::new("."), flags);
+        };
+        for name in path {
+            dir = at(
+                &dir,
+                name,
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+            )?;
+        }
+        at(&dir, last, flags | libc::O_NOFOLLOW)
+    }
+
     /// (path, is a plain file) of `rel` or of everything under it but folders,
     /// at most `max` of them; true when there were more.
     pub fn files_under(
@@ -1290,20 +1357,23 @@ mod fsx {
         max: usize,
     ) -> Result<(Vec<(String, bool)>, bool), String> {
         let (dir, last) = parent(root, rel, false)?;
-        let at = through(&dir, last);
-        let m = fs::symlink_metadata(&at).map_err(|_| format!("{rel} is not there."))?;
-        if !m.is_dir() {
-            return Ok((vec![(rel.into(), m.is_file())], false));
+        let name = c(last)?;
+        match kind_at(dir.as_raw_fd(), &name) {
+            None => return Err(format!("{rel} is not there.")),
+            Some(libc::S_IFDIR) => {}
+            Some(k) => return Ok((vec![(rel.into(), k == libc::S_IFREG)], false)),
         }
-        let (mut files, mut todo) = (vec![], vec![(at, rel.to_string())]);
-        while let Some((at, name)) = todo.pop() {
-            for e in fs::read_dir(&at).map_err(says)? {
-                let e = e.map_err(says)?;
-                let r = format!("{name}/{}", e.file_name().to_string_lossy());
-                match e.file_type().map_err(says)? {
-                    t if t.is_dir() => todo.push((e.path(), r)),
+        // each folder by its path from the project's own, so only one is open at a time
+        let (mut files, mut todo) = (vec![], vec![(PathBuf::from(rel), rel.to_string())]);
+        while let Some((at, shown)) = todo.pop() {
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+            let d = open_beneath_walk(root, &at, flags).map_err(says)?;
+            for n in crate::platform::fs::names_in(&d).map_err(says)? {
+                let r = format!("{shown}/{}", n.to_string_lossy());
+                match kind_at(d.as_raw_fd(), &c_os(&n).map_err(says)?) {
+                    Some(libc::S_IFDIR) => todo.push((at.join(&n), r)),
                     _ if files.len() == max => return Ok((files, true)),
-                    t => files.push((r, t.is_file())),
+                    k => files.push((r, k == Some(libc::S_IFREG))),
                 }
             }
         }
@@ -1316,8 +1386,7 @@ mod fsx {
         let name = c(last)?;
         match kind_at(dir.as_raw_fd(), &name) {
             None => Err(format!("{rel} is not there.")),
-            // std's remove_dir_all opens each level without following links
-            Some(libc::S_IFDIR) => fs::remove_dir_all(through(&dir, last)).map_err(says),
+            Some(libc::S_IFDIR) => remove_tree(&dir, &name).map_err(says),
             Some(_) => match unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } {
                 0 => Ok(()),
                 _ => Err(says(io::Error::last_os_error())),
@@ -1329,9 +1398,12 @@ mod fsx {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workshop::git::git;
     use crate::workshop::paths::open;
+    use crate::workshop::snapshot;
     use std::collections::BTreeMap;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::path::Path;
 
@@ -1356,6 +1428,62 @@ mod tests {
         rig_with(mode, |_| {})
     }
 
+    /// A rig whose computer has `isolation` for its commands (Windows has none).
+    fn run_tool_with(isolation: crate::platform::Sandbox, mode: Mode) -> Rig {
+        let Rig {
+            t,
+            shop,
+            tools: old,
+            events,
+        } = rig(mode);
+        drop(old);
+        let shop = Arc::new(Shop {
+            isolation,
+            ..Arc::try_unwrap(shop).ok().expect("the rig's only holder")
+        });
+        Rig {
+            t,
+            tools: tools(shop.clone()),
+            shop,
+            events,
+        }
+    }
+
+    #[test]
+    fn without_a_sandbox_every_command_asks_even_on_ask_for_risky() {
+        for mode in [Mode::Risky, Mode::All] {
+            let r = run_tool_with(crate::platform::Sandbox::None, mode);
+            let run = r.tool("run");
+            assert!(run.always_asks());
+            let ls = json!({"command": "ls"});
+            let card = run.asks(&ls, &Asked { approved: &[] }).expect("asks");
+            assert_eq!(card.rule.as_deref(), Some(NO_SANDBOX));
+            // a yes before does not let it run unasked
+            let yes = [("run".to_string(), ls.clone(), card.covers.clone())];
+            assert!(run.asks(&ls, &Asked { approved: &yes }).is_some());
+            assert!(!run.runs_unasked(&ls, &Asked { approved: &yes }));
+            // what never runs is still refused, never asked
+            assert!(run
+                .asks(&json!({"command": "sudo ls"}), &Asked { approved: &[] })
+                .is_none());
+            // the file tools act on the host everywhere: they are as before
+            assert!(!r.tool("write_file").always_asks());
+        }
+    }
+
+    #[test]
+    fn with_a_sandbox_nothing_changes() {
+        for isolation in [
+            crate::platform::Sandbox::Bwrap,
+            crate::platform::Sandbox::SandboxExec,
+        ] {
+            let r = run_tool_with(isolation, Mode::All);
+            assert!(!r.tool("run").always_asks());
+            assert!(r.asks("run", &json!({"command": "ls"})).is_none());
+            assert!(r.unasked("run", &json!({"command": "ls"})));
+        }
+    }
+
     fn rig_with(mode: Mode, files: impl FnOnce(&Path)) -> Rig {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("linia-invoices");
@@ -1371,7 +1499,7 @@ mod tests {
         );
         files(&p.root);
         let job = ledger::new_job_id();
-        let before = snapshot::take(&p, &job, "before", false).unwrap();
+        let before = snapshot::take(&p, &job, "before").unwrap();
         let record = JobRecord {
             id: job,
             task: "Fix the invoice totals".into(),
@@ -1384,7 +1512,6 @@ mod tests {
             commands: vec![],
             asked: 0,
             ended: None,
-            undone_from: None,
         };
         let events = Arc::new(Mutex::new(vec![]));
         let seen = events.clone();
@@ -1403,9 +1530,9 @@ mod tests {
             emit: Arc::new(move |e| seen.lock().unwrap().push(e)),
             deadline: Arc::new(Deadline::in_(Duration::from_secs(1800))),
             log: Mutex::new(File::create(t.path().join("log")).unwrap()),
-            next_unit: AtomicU32::new(0),
             held: Mutex::new(None),
             reads: Default::default(),
+            isolation: crate::platform::Sandbox::Bwrap,
         });
         let tools = tools(shop.clone());
         Rig {
@@ -1523,7 +1650,6 @@ mod tests {
             (json!({"args": ["status"]}), false, "branch"),
             (json!({"args": ["log", "-3"]}), false, "branch"),
             (json!({"args": ["add", "x"]}), true, "branch"),
-            (json!({"args": ["commit", "-m", "x"]}), true, "commit"),
             (json!({"args": "status"}), true, "branch"),
         ] {
             assert_eq!(git_tool.acts_on(&args), acts, "{args}");
@@ -1704,6 +1830,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn read_refuses_folders_fifos_and_links_out() {
         let r = rig(Mode::Risky);
@@ -1877,6 +2004,7 @@ mod tests {
         assert_eq!(f.text.lines().count(), 101);
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_creates_parents_and_emits() {
         let r = rig_with(Mode::Risky, |root| {
@@ -1993,20 +2121,23 @@ mod tests {
 
     #[test]
     fn an_edit_needs_the_file_as_read_and_its_card_shows_the_real_change() {
-        let r = rig(Mode::Everything);
+        let r = rig(Mode::Risky);
+        put(r.root(), ".env.local", "fn main() {\n      total();\n}\n");
         // indented differently from the file: the forgiving match finds it
-        let args = json!({"path": "src/main.rs", "old": "total();", "new": "let t = total();"});
-        assert!(r.asks("edit_file", &args).is_none(), "never read: no card");
+        let env = json!({"path": ".env.local", "old": "total();", "new": "let t = total();"});
+        assert!(r.asks("edit_file", &env).is_none(), "never read: no card");
         assert_eq!(
-            r.tool("edit_file").why_not(&args),
-            "Read src/main.rs before you edit it."
+            r.tool("edit_file").why_not(&env),
+            "Read .env.local before you edit it."
         );
-        r.run("read_file", json!({"path": "src/main.rs"})).unwrap();
-        let a = r.asks("edit_file", &args).unwrap();
+        r.run("read_file", json!({"path": ".env.local"})).unwrap();
+        let a = r.asks("edit_file", &env).unwrap();
         assert_eq!(
             a.typed.as_deref(),
-            Some("src/main.rs\n-     total();\n+     let t = total();")
+            Some(".env.local\n-       total();\n+       let t = total();")
         );
+        let args = json!({"path": "src/main.rs", "old": "total();", "new": "let t = total();"});
+        r.run("read_file", json!({"path": "src/main.rs"})).unwrap();
         // the person changed it since the read: read it again
         put(r.root(), "src/main.rs", "fn main() {\n    total();\n}\n");
         assert_eq!(
@@ -2026,7 +2157,7 @@ mod tests {
 
     #[test]
     fn a_write_that_breaks_brackets_or_json_says_so() {
-        let r = rig(Mode::Free);
+        let r = rig(Mode::All);
         let t = r.text(
             "write_file",
             json!({"path": "src/a.rs", "text": "fn a() {\n"}),
@@ -2071,7 +2202,7 @@ mod tests {
             Some("Deletes more than 10,000 files in big/")
         );
         r.tool("delete_path").said_no();
-        r.set_mode(Mode::Free);
+        r.set_mode(Mode::All);
         let done = r.run("delete_path", args).unwrap();
         assert_eq!(done.short, "Deleted big, more than 10,000 files");
         assert!(!r.root().join("big").exists());
@@ -2132,40 +2263,8 @@ mod tests {
     }
 
     #[test]
-    fn everything_mode_asks_for_every_edit() {
-        let r = rig(Mode::Everything);
-        let calls = [
-            ("write_file", json!({"path": "src/a.rs", "text": "x"})),
-            (
-                "edit_file",
-                json!({"path": "src/main.rs", "old": "main", "new": "start"}),
-            ),
-            ("delete_path", json!({"path": "Cargo.toml"})),
-        ];
-        r.run("read_file", json!({"path": "src/main.rs"})).unwrap();
-        for (name, args) in &calls {
-            let a = r.asks(name, args).expect(name);
-            assert_eq!(
-                a.rule.as_deref(),
-                Some("Asked because Ask for everything is on.")
-            );
-            assert_eq!(a.group.as_deref(), Some("everything"));
-            // an earlier yes to the same call never skips the ask here
-            let yes = [(name.to_string(), args.clone(), a.covers.clone())];
-            assert!(r.asks_after(name, args, &yes).is_some(), "{name}");
-            assert!(!r.tool(name).runs_unasked(args, &Asked { approved: &yes }));
-        }
-        // the switch is read on every call
-        r.set_mode(Mode::Free);
-        for (name, args) in &calls {
-            assert!(r.asks(name, args).is_none(), "{name}");
-            assert!(r.unasked(name, args), "{name}");
-        }
-    }
-
-    #[test]
     fn free_mode_never_asks_for_edits() {
-        let r = rig_with(Mode::Free, |root| build(root, 30));
+        let r = rig_with(Mode::All, |root| build(root, 30));
         for (name, args) in [
             ("write_file", json!({"path": ".env", "text": "KEY=1"})),
             ("delete_path", json!({"path": "build"})),
@@ -2176,7 +2275,7 @@ mod tests {
     }
 
     #[test]
-    fn root_dotfile_asks_in_risky() {
+    fn env_file_asks_in_risky() {
         let r = rig(Mode::Risky);
         let args = json!({"path": ".env", "text": "KEY=1"});
         let a = r.asks("write_file", &args).expect("asks");
@@ -2184,9 +2283,15 @@ mod tests {
         assert_eq!(a.group.as_deref(), Some("secrets"));
         assert_eq!(a.typed.as_deref(), Some(".env"));
         assert!(!r.unasked("write_file", &args));
-        let nested = json!({"path": "src/.env", "text": "KEY=1"});
-        assert!(r.asks("write_file", &nested).is_none());
-        assert!(r.unasked("write_file", &nested));
+        assert!(r
+            .asks(
+                "write_file",
+                &json!({"path": "src/.env.local", "text": "K=1"})
+            )
+            .is_some());
+        let other = json!({"path": ".gitattributes", "text": "*.rs text"});
+        assert!(r.asks("write_file", &other).is_none());
+        assert!(r.unasked("write_file", &other));
         // the same call said yes to before runs unasked; a yes that covered nothing does not count
         let yes = [("write_file".to_string(), args.clone(), a.covers.clone())];
         assert!(r.asks_after("write_file", &args, &yes).is_none());
@@ -2212,9 +2317,10 @@ mod tests {
         assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"yes");
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_file_refuses_a_link_made_by_a_command() {
-        let r = rig(Mode::Free);
+        let r = rig(Mode::All);
         let outside = r.t.path().join("bashrc");
         fs::write(&outside, "keep me\n").unwrap();
         symlink(&outside, r.root().join("notes.txt")).unwrap();
@@ -2253,7 +2359,7 @@ mod tests {
 
     #[test]
     fn paths_outside_are_errors_not_approvals() {
-        let r = rig(Mode::Everything);
+        let r = rig(Mode::Risky);
         fs::write(r.t.path().join("x"), "outside\n").unwrap();
         for (path, words) in [
             ("../x", OUTSIDE),
@@ -2267,7 +2373,7 @@ mod tests {
                 ("edit_file", json!({"path": path, "old": "o", "new": "x"})),
                 ("delete_path", json!({"path": path})),
             ] {
-                for m in [Mode::Everything, Mode::Risky, Mode::Free] {
+                for m in [Mode::Risky, Mode::All] {
                     r.set_mode(m);
                     assert!(r.asks(name, &args).is_none(), "{name} {path}");
                     assert!(!r.unasked(name, &args), "{name} {path}");
@@ -2290,33 +2396,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ignored_file_is_copied_before_the_first_write() {
-        let r = rig_with(Mode::Risky, |root| put(root, "notes.log", "old\n"));
-        r.run("write_file", json!({"path": "notes.log", "text": "new\n"}))
-            .unwrap();
-        let rec = r.shop.record.lock().unwrap();
-        let kept = rec
-            .before
-            .kept
-            .iter()
-            .find(|k| k.path == "notes.log")
-            .unwrap();
-        assert!(kept.existed);
-        let copy = snapshot::job_dir(&r.shop.project, &rec.id).join(&kept.copy);
-        assert_eq!(fs::read_to_string(copy).unwrap(), "old\n");
-        drop(rec);
-        // a folder of ignored files is kept file by file before it goes
-        put(r.root(), "logs/a.log", "a\n");
-        r.run("delete_path", json!({"path": "logs"})).unwrap();
-        let rec = r.shop.record.lock().unwrap();
-        assert!(rec
-            .before
-            .kept
-            .iter()
-            .any(|k| k.path == "logs/a.log" && k.existed));
-    }
-
     fn says_both(r: &Rig, name: &str, args: Value) -> (String, String) {
         r.tool(name).says(&args)
     }
@@ -2331,23 +2410,18 @@ mod tests {
     }
 
     #[test]
-    fn run_refuses_git_and_sudo() {
-        let r = rig(Mode::Free);
+    fn run_refuses_sudo_and_leaving_the_project() {
+        let r = rig(Mode::All);
         fake_launch();
         for (cmd, words) in [
-            ("git status", "Use the git tool for git."),
             (
                 "sudo make install",
                 "Wilco never runs commands as another user.",
             ),
-            ("cat .git/config", PRIVATE),
-            (
-                "vim src/main.rs",
-                "The workshop terminal does not run interactive programs.",
-            ),
+            ("rm -rf ../barn", OUTSIDE),
         ] {
             let args = json!({"command": cmd});
-            for m in [Mode::Everything, Mode::Risky, Mode::Free] {
+            for m in [Mode::Risky, Mode::All] {
                 r.set_mode(m);
                 assert!(r.asks("run", &args).is_none(), "{cmd}");
                 assert!(!r.unasked("run", &args), "{cmd}");
@@ -2384,19 +2458,17 @@ mod tests {
             }]
         );
         assert!(!r.unasked("run", &args));
-        // a plain command in Ask for risky runs unasked, in Ask for everything it asks
+        // a plain command in Ask for risky runs unasked
         let plain = json!({"command": "ls src"});
         assert!(r.asks("run", &plain).is_none());
         assert!(r.unasked("run", &plain));
         assert!(r.events().is_empty());
-        r.set_mode(Mode::Everything);
-        let a = r.asks("run", &plain).expect("asks");
-        assert_eq!(a.what, "Runs a command");
-        let yes = [("run".to_string(), plain.clone(), a.covers.clone())];
-        assert!(r.asks_after("run", &plain, &yes).is_some());
-        assert!(!r
-            .tool("run")
-            .runs_unasked(&plain, &Asked { approved: &yes }));
+        // the switch is read on every call: Approve all runs the install unasked too
+        // (with the internet on; off, it still asks to turn it on)
+        r.set_mode(Mode::All);
+        r.shop.internet.store(true, Ordering::SeqCst);
+        assert!(r.asks("run", &args).is_none());
+        assert!(r.unasked("run", &args));
     }
 
     #[test]
@@ -2431,7 +2503,7 @@ mod tests {
         r.tool("run").said_no();
         assert!(r.shop.held.lock().unwrap().is_none());
         // with Internet on, Free never asks and the command gets the internet
-        r.set_mode(Mode::Free);
+        r.set_mode(Mode::All);
         r.shop.internet.store(true, Ordering::SeqCst);
         assert!(r.asks("run", &install).is_none());
         r.run("run", install).unwrap();
@@ -2451,10 +2523,10 @@ mod tests {
         let build = json!({"command": "cargo build"});
         assert!(r.asks("run", &build).is_none());
         r.run("run", build.clone()).unwrap();
-        // asked for everything: the yes runs it online too
-        r.set_mode(Mode::Everything);
-        assert!(r.asks("run", &build).is_some());
-        r.run("run", build).unwrap();
+        // said yes to an install: online too
+        let install = json!({"command": "npm install left-pad"});
+        assert!(r.asks("run", &install).is_some());
+        r.run("run", install).unwrap();
         assert_eq!(launched(), [true, true]);
         // off again: offline
         r.shop.internet.store(false, Ordering::SeqCst);
@@ -2463,123 +2535,78 @@ mod tests {
         assert_eq!(launched(), [true, true, false]);
     }
 
-    fn identity(root: &Path) {
-        git(root, &["config", "user.name", "Linia"]).unwrap();
-        git(root, &["config", "user.email", "linia@example.invalid"]).unwrap();
-    }
-
+    #[cfg(unix)]
     #[test]
-    fn git_tool_commits_on_the_host_with_hooks_off() {
-        let r = rig(Mode::Free);
-        identity(r.root());
-        let hooks = r.root().join(".git/hooks");
-        fs::create_dir_all(&hooks).unwrap();
-        let mark = r.t.path().join("hook-ran");
-        let hook = hooks.join("pre-commit");
-        fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", mark.display())).unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-        let add = json!({"args": ["add", "src/main.rs", "Cargo.toml"]});
-        assert!(r.asks("git", &add).is_none());
-        assert!(r.unasked("git", &add));
-        let a = r.run("git", add).unwrap();
-        assert_eq!(a.short, "Ran git add");
-        assert!(matches!(r.events().last(), Some(Event::Files { .. })));
-        assert_eq!(
-            r.run("git", json!({"args": ["commit"]})).err().unwrap(),
-            "Give the commit message with -m."
-        );
-        let a = r
-            .run(
-                "git",
-                json!({"args": ["commit", "-m", "Fix the invoice totals"]}),
-            )
-            .unwrap();
-        let short = git(r.root(), &["rev-parse", "--short", "HEAD"]).unwrap();
-        assert_eq!(a.short, format!("Committed {}", short.trim()));
-        assert_eq!(
-            r.tool("git")
-                .says(&json!({"args": ["commit", "-m", "x"]}))
-                .1,
-            "Ran git commit"
-        );
-        assert!(!mark.exists());
-        // a commit that reuses a message needs no -m
-        for reuse in [json!(["-C", "HEAD"]), json!(["--reuse-message=HEAD"])] {
-            let mut a = vec![json!("commit"), json!("--allow-empty")];
-            a.extend(reuse.as_array().unwrap().iter().cloned());
-            let done = r.run("git", json!({ "args": a })).unwrap();
-            assert!(done.short.starts_with("Committed "), "{}", done.short);
-        }
-        let amend = json!({"args": ["commit", "--amend", "--no-edit", "--allow-empty"]});
-        assert!(r.run("git", amend).unwrap().short.starts_with("Committed "));
-        r.events();
-        let log = r.run("git", json!({"args": ["log", "--oneline"]})).unwrap();
-        assert!(log.text.contains("Fix the invoice totals"), "{}", log.text);
-        assert_eq!(log.short, "Ran git log");
-        // reads change nothing, so no Files
-        assert!(!matches!(r.events().last(), Some(Event::Files { .. })));
-        // Ask for everything asks for a commit but never for a read
-        r.set_mode(Mode::Everything);
-        let commit = json!({"args": ["commit", "-m", "x"]});
-        assert!(r.asks("git", &commit).is_some());
-        assert!(!r.unasked("git", &commit));
-        let status = json!({"args": ["status"]});
-        assert!(r.asks("git", &status).is_none());
-        assert!(!r.tool("git").acts_on(&status));
-    }
-
-    #[test]
-    fn git_tool_commits_are_never_credited_to_someone_else() {
-        let r = rig(Mode::Free);
-        identity(r.root());
-        for reuse in [
-            json!(["commit", "--allow-empty", "-C", "HEAD"]),
-            json!(["commit", "--allow-empty", "-CHEAD"]),
-            json!(["commit", "--allow-empty", "--reuse-message=HEAD"]),
-            json!(["commit", "--allow-empty", "--reuse-message", "HEAD"]),
-            json!(["commit", "--amend", "--no-edit", "--allow-empty"]),
-            json!([
-                "commit",
-                "--amend",
-                "--allow-empty",
-                "-C",
-                "HEAD",
-                "--reset-author"
-            ]),
+    fn the_component_walk_refuses_a_symlink_anywhere_on_the_way() {
+        let open = fsx::open_beneath_walk;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(root.join("a/b/f"), "in").unwrap();
+        fs::write(t.path().join("outside"), "out").unwrap();
+        symlink(root.join("a"), root.join("l")).unwrap();
+        symlink("f", root.join("a/b/s")).unwrap();
+        symlink(t.path(), root.join("a/up")).unwrap();
+        let read = |rel: &str| {
+            open(&root, Path::new(rel), libc::O_RDONLY).map(|f| {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut &f, &mut s).unwrap();
+                s
+            })
+        };
+        assert_eq!(read("a/b/f").unwrap(), "in");
+        for bad in [
+            "l/b/f",
+            "a/b/s",
+            "a/up/outside",
+            "../outside",
+            "a/../../outside",
         ] {
-            git(
-                r.root(),
-                &[
-                    "commit",
-                    "--allow-empty",
-                    "-m",
-                    "Barn work",
-                    "--author=Barn Planner <barn@example.invalid>",
-                ],
-            )
-            .unwrap();
-            let done = r.run("git", json!({ "args": reuse })).unwrap();
-            assert!(done.short.starts_with("Committed "), "{}", done.short);
-            let who = git(r.root(), &["log", "-1", "--format=%an <%ae>"]).unwrap();
-            assert_eq!(who.trim(), "Linia <linia@example.invalid>", "{reuse}");
+            assert!(read(bad).is_err(), "{bad}");
         }
-        let forged = json!({"args": ["commit", "-m", "x", "--author=Barn <barn@example.invalid>"]});
-        assert_eq!(
-            r.run("git", forged).err().unwrap(),
-            "The git tool does not take --author for commit."
-        );
+        assert!(open(&root, Path::new("/etc/hostname"), libc::O_RDONLY).is_err());
+        // the root itself, and a folder by its name
+        assert!(open(&root, Path::new(""), libc::O_RDONLY | libc::O_DIRECTORY).is_ok());
+        assert!(open(&root, Path::new("a/b"), libc::O_RDONLY | libc::O_DIRECTORY).is_ok());
+        assert!(open(&root, Path::new("l"), libc::O_RDONLY | libc::O_DIRECTORY).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_git_tool_only_reads_and_never_asks() {
+        let r = rig(Mode::Risky);
+        for args in [json!(["status", "--short"]), json!(["diff", "--stat"])] {
+            let args = json!({ "args": args });
+            assert!(r.asks("git", &args).is_none(), "{args}");
+            assert!(!r.tool("git").acts_on(&args), "{args}");
+            assert!(r
+                .run("git", args.clone())
+                .unwrap()
+                .short
+                .starts_with("Ran git "));
+        }
+        let offered = "The git tool only reads: status, diff, log and show. The person commits, with Commit at the end of the job.";
+        for args in [
+            json!(["add", "-A"]),
+            json!(["commit", "-m", "x"]),
+            json!(["reset", "--hard"]),
+        ] {
+            let args = json!({ "args": args });
+            assert_eq!(r.run("git", args).err().as_deref(), Some(offered));
+        }
+        assert!(r.events().is_empty());
     }
 
     #[test]
     fn git_tool_output_is_bounded() {
-        let r = rig_with(Mode::Free, |root| {
+        let r = rig_with(Mode::All, |root| {
             put(root, "big.txt", &"a line of text\n".repeat(5000));
         });
         let a = r
             .run("git", json!({"args": ["status", "--short"]}))
             .unwrap();
         assert!(a.text.contains("big.txt"), "{}", a.text);
-        r.run("git", json!({"args": ["add", "big.txt"]})).unwrap();
+        git(r.root(), &["add", "big.txt"]).unwrap();
         let d = r.run("git", json!({"args": ["diff", "--cached"]})).unwrap();
         let lines: Vec<&str> = d.text.lines().collect();
         assert_eq!(lines.len(), 401, "{}", &d.text[..300]);
@@ -2588,7 +2615,7 @@ mod tests {
 
     #[test]
     fn git_tool_refuses_push_and_options() {
-        let r = rig(Mode::Free);
+        let r = rig(Mode::All);
         for args in [
             json!({"args": ["push"]}),
             json!({"args": ["-c", "core.pager=sh", "log"]}),
@@ -2597,7 +2624,7 @@ mod tests {
             json!({"args": []}),
             json!({"args": "status"}),
         ] {
-            for m in [Mode::Everything, Mode::Risky, Mode::Free] {
+            for m in [Mode::Risky, Mode::All] {
                 r.set_mode(m);
                 assert!(r.asks("git", &args).is_none(), "{args}");
                 assert!(!r.unasked("git", &args), "{args}");
@@ -2607,37 +2634,26 @@ mod tests {
         }
         assert_eq!(
             r.run("git", json!({"args": ["push"]})).err().unwrap(),
-            "Wilco does not reach other machines. Push and pull from your own terminal."
+            "The git tool only reads: status, diff, log and show. The person commits, with Commit at the end of the job."
         );
         assert!(!r.t.path().join("x").exists());
     }
 
     #[test]
-    fn git_reset_hard_asks_in_risky() {
-        let r = rig(Mode::Risky);
-        let args = json!({"args": ["reset", "--hard"]});
-        let a = r.asks("git", &args).expect("asks");
-        assert_eq!(a.what, "Rewrites history");
-        assert_eq!(a.group.as_deref(), Some("history"));
-        assert_eq!(a.typed.as_deref(), Some("git reset --hard"));
-        assert!(!r.unasked("git", &args));
-        let yes = [("git".to_string(), args.clone(), a.covers.clone())];
-        assert!(r.asks_after("git", &args, &yes).is_none());
-        assert!(r.tool("git").runs_unasked(&args, &Asked { approved: &yes }));
-        r.set_mode(Mode::Free);
-        assert!(r.asks("git", &args).is_none());
-        assert!(r.unasked("git", &args));
-    }
-
-    #[test]
     fn a_command_that_cannot_start_ends_and_a_stopped_test_says_stopped() {
-        let r = rig(Mode::Free);
+        let r = rig(Mode::All);
         fake_launch();
         let err = r
             .run("run", json!({"command": "echo cannot-start"}))
             .err()
             .unwrap();
         assert_eq!(err, "Could not start the sandbox: test.");
+        // the job's command log says why too: a run that never started is never silent
+        let log = std::fs::read_to_string(r.t.path().join("log")).unwrap();
+        assert!(
+            log.contains("$ echo cannot-start\n! Could not start the sandbox: test.\n"),
+            "{log}"
+        );
         let ev = r.events();
         assert!(matches!(ev[0], Event::CmdStart { .. }), "{ev:?}");
         assert_eq!(
@@ -2659,7 +2675,7 @@ mod tests {
 
     #[test]
     fn list_and_search_stop_with_the_job() {
-        let r = rig(Mode::Free);
+        let r = rig(Mode::All);
         let stop = AtomicBool::new(true);
         for (tool, args) in [
             ("list_files", json!({})),
@@ -2675,12 +2691,9 @@ mod tests {
 
     #[test]
     fn git_tool_stops_with_the_job() {
-        let r = rig(Mode::Free);
+        let r = rig(Mode::All);
         let stop = AtomicBool::new(true);
-        for args in [
-            json!({"args": ["status"]}),
-            json!({"args": ["add", "Cargo.toml"]}),
-        ] {
+        for args in [json!({"args": ["status"]}), json!({"args": ["log"]})] {
             assert_eq!(
                 r.tool("git").run(&args, &stop).err().unwrap(),
                 "Stopped",
@@ -2689,7 +2702,6 @@ mod tests {
         }
         // git was told to stop cleanly: no lock left behind
         assert!(!r.root().join(".git/index.lock").exists());
-        r.run("git", json!({"args": ["add", "Cargo.toml"]}))
-            .unwrap();
+        r.run("git", json!({"args": ["status"]})).unwrap();
     }
 }

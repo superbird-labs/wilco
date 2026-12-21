@@ -2,6 +2,7 @@
 //! job there. The bind is added at runtime for the job only (`hyprctl keyword`, `swaymsg
 //! bindsym`), never written to the person's config files, and a marker file lets the next start
 //! remove one that a crash left behind.
+use crate::platform::process::HeldStart;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -66,7 +67,7 @@ impl Ipc {
             .command()
             .args(args)
             .stdin(std::process::Stdio::null())
-            .output()
+            .output_held()
             .map_err(|e| e.to_string())?;
         let said = String::from_utf8_lossy(&out.stdout);
         // hyprctl says "ok", or why not, and ends well either way

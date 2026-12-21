@@ -431,17 +431,15 @@ impl Gateway {
             }
         };
         let stream = v["stream_format"] == "audio";
-        let served =
-            crate::voices::resident(&tts.with_file_name("llama-server"), &voice).and_then(|r| {
-                let res = crate::speak::from_server(
-                    r.port,
-                    &r.key,
-                    voice.speaker.as_deref(),
-                    text,
-                    stream,
-                )?;
-                Ok((r, res))
-            });
+        let served = crate::voices::resident(
+            &tts.with_file_name(crate::engines::bin("llama-server")),
+            &voice,
+        )
+        .and_then(|r| {
+            let res =
+                crate::speak::from_server(r.port, &r.key, voice.speaker.as_deref(), text, stream)?;
+            Ok((r, res))
+        });
         if let Ok((_held, res)) = served {
             if res.status() == 200 {
                 let _ = stream_reply(req, 200, "audio/wav", res.into_reader());
@@ -1292,9 +1290,11 @@ mod tests {
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{seen}");
     }
 
+    #[cfg(unix)]
     /// The voice server is one per process: speech tests take turns.
     static ONE_VOICE: Mutex<()> = Mutex::new(());
 
+    #[cfg(unix)]
     #[test]
     fn speech_comes_back_as_a_wav_made_by_the_voice() {
         use std::os::unix::fs::PermissionsExt;
@@ -1342,6 +1342,7 @@ mod tests {
         assert_eq!(speech(&long).status, 413);
     }
 
+    #[cfg(unix)]
     #[test]
     fn speech_uses_the_chosen_voice_running_as_a_server_and_a_new_choice_counts_at_once() {
         use std::os::unix::fs::PermissionsExt;

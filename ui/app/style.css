@@ -178,8 +178,6 @@ body[data-sheets="no"] .sheet { display: none; }
 .endst .tile .ic { width: 15px; height: 15px; }
 .endst b { display: block; font-weight: 500; } .endst span { display: block; color: var(--t50); font-size: 12.5px; overflow-wrap: anywhere; }
 .col2 { display: grid; gap: 8px; justify-items: start; }
-.redo-ask { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--stone); }
-.redo-ask .warn { color: var(--t75); font-size: 13px; }
 .col2 .b-btn[aria-pressed="true"] { background: var(--stone2); color: var(--ink); }
 .sheet .log { margin: 0; padding: 12px 14px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--hair); background: rgb(0 0 0 / .14); color: var(--t75); font: 400 12.5px/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; }
 .used { display: grid; gap: 8px; align-content: start; }
@@ -610,6 +608,7 @@ body[data-tab="browse"] .tab[data-tab="browse"], body[data-tab="logins"] .tab[da
 .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 17px; height: 17px; border-radius: 50%; background: var(--ink); }
 .sw[aria-checked="true"] { background: var(--red); }
 .sw[aria-checked="true"]::after { left: auto; right: 2px; background: #fff; }
+.start-line { max-width: 230px; text-align: right; }
 .sw:disabled { opacity: .6; }
 .keys { display: inline-flex; gap: 4px; min-height: 30px; align-items: center; padding: 0; border: 0; background: none; cursor: pointer; }
 .keys kbd { font: 500 12px/1 var(--face); padding: 6px 8px; border-radius: 6px; background: var(--ground); box-shadow: inset 0 0 0 1px var(--hair); }
@@ -625,11 +624,11 @@ body[data-tab="browse"] .tab[data-tab="browse"], body[data-tab="logins"] .tab[da
 .settings-page .said { margin-top: 14px; color: var(--t75); }
 
 /* Settings, Browse and Logins: the switch, a row per saved login, signing in on the desk */
-.browse-mode { display: flex; }
-.browse-mode .b-btn { border-radius: 0; color: var(--t60); box-shadow: inset 0 0 0 1px var(--hair); }
-.browse-mode .b-btn:first-child { border-radius: 8px 0 0 8px; }
-.browse-mode .b-btn:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }
-.browse-mode .b-btn[aria-pressed="true"] { background: var(--ground); color: var(--ink); }
+.approvals { display: flex; }
+.approvals .b-btn { border-radius: 0; color: var(--t60); box-shadow: inset 0 0 0 1px var(--hair); }
+.approvals .b-btn:first-child { border-radius: 8px 0 0 8px; }
+.approvals .b-btn:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }
+.approvals .b-btn[aria-pressed="true"] { background: var(--ground); color: var(--ink); }
 .login-row > div:first-child > span { display: block; margin-top: 2px; }
 .login-row .site { color: var(--t75); }
 .login-row .broken { color: var(--t75); }
@@ -666,7 +665,6 @@ body[data-tab="browse"] .tab[data-tab="browse"], body[data-tab="logins"] .tab[da
 .pr small { display: block; overflow: hidden; color: var(--t50); font-size: 12.5px; white-space: nowrap; text-overflow: ellipsis; }
 .pr .rt { display: grid; justify-items: end; gap: 4px; }
 .pr time { color: var(--t50); font-size: 12px; }
-.pg { padding: 1px 8px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--hair); color: var(--t60); font-size: 12px; white-space: nowrap; }
 .workshop-page .row2 { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
 .new-name { height: 32px; padding: 0 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--ground); color: var(--ink); font: inherit; }
 .jobc { display: grid; align-content: start; gap: 14px; padding: 16px; border-radius: 16px; background: var(--stone); box-shadow: inset 0 0 0 1px var(--hair); }
@@ -679,12 +677,6 @@ body[data-tab="browse"] .tab[data-tab="browse"], body[data-tab="logins"] .tab[da
 .r3 { display: flex; align-items: center; gap: 2px; min-height: 28px; }
 .workshop-page .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; background: var(--stone2); box-shadow: inset 0 0 0 1px var(--hair); color: var(--t75); font-size: 12.5px; }
 .workshop-page .chip .ic { width: 13px; height: 13px; color: var(--t50); }
-.workshop-page .mode { display: grid; gap: 8px; }
-.workshop-page .mode .seg { justify-self: start; background: var(--ground); box-shadow: inset 0 0 0 1px var(--hair); }
-.workshop-page .mode .seg button { display: inline-flex; align-items: center; gap: 6px; }
-.workshop-page .mode .seg .ic { width: 14px; height: 14px; }
-.workshop-page .mode .seg [aria-pressed="true"] { background: var(--stone2); }
-.workshop-page .mode p { color: var(--t60); font-size: 13px; }
 .netrow { display: grid; gap: 4px; }
 .netrow .net { display: inline-flex; align-items: center; gap: 8px; color: var(--t60); font-size: 13px; font-weight: 500; }
 .netrow .net .ic { width: 15px; height: 15px; color: var(--t50); }
@@ -709,14 +701,11 @@ body[data-tab="browse"] .tab[data-tab="browse"], body[data-tab="logins"] .tab[da
 .workshop-page header :is(.proj, .back) .ic { width: 14px; height: 14px; color: var(--t50); }
 .workshop-page header .proj b { font-weight: 500; }
 .proj .br { display: inline-flex; align-items: center; gap: 4px; color: var(--t50); }
+.workshop-page > .nosandbox { margin: 0; padding: 6px 32px; border-bottom: 1px solid var(--hair); color: var(--t75); font-size: 13px; }
+.workshop-page > .nosandbox[hidden] { display: none; }
 .workshop-page .work { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr) 300px; border-top: 1px solid var(--hair); }
 /* the work view's header: the mode, the internet, Stop, Extend (s16 A) */
-.workshop-page:not([data-view="work"]) header :is(.hseg, .vsep, .hnet, .stop, .extend, .newjob) { display: none; }
-.workshop-page header .hseg { background: var(--ground); box-shadow: inset 0 0 0 1px var(--hair); }
-.workshop-page header .hseg button { display: inline-flex; align-items: center; gap: 6px; }
-.workshop-page header .hseg .ic { width: 14px; height: 14px; }
-.workshop-page header .hseg [aria-pressed="true"] { background: var(--stone2); }
-.workshop-page header .vsep { flex: none; width: 1px; height: 20px; background: var(--hair); }
+.workshop-page:not([data-view="work"]) header :is(.hnet, .stop, .extend, .newjob) { display: none; }
 .workshop-page header .hnet { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 4px; color: var(--t60); font-size: 13px; font-weight: 500; }
 .workshop-page header .hnet .ic { width: 15px; height: 15px; color: var(--t50); }
 .workshop-page header .hnet .sw { width: 30px; height: 18px; }
@@ -857,7 +846,7 @@ button.fr:hover { background: rgb(var(--fg) / .03); }
 .cv .cvf { flex: none; padding: 6px 12px 0; }
 .cv .field3 { min-height: 0; grid-template-rows: auto auto; }
 .cv .field3 textarea { min-height: 22px; max-height: 8em; }
-.cv .tchip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; background: var(--stone2); box-shadow: inset 0 0 0 1px var(--hair); color: var(--t75); font-size: 12.5px; }
+.cv .tchip { border: 0; font: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; background: var(--stone2); box-shadow: inset 0 0 0 1px var(--hair); color: var(--t75); font-size: 12.5px; }
 .cv .tchip .ic { width: 13px; height: 13px; color: var(--t50); }
 .cv .round { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--ink); color: var(--ground); cursor: pointer; }
 .cv .round .ic { width: 16px; height: 16px; }
@@ -889,7 +878,7 @@ button.fr:hover { background: rgb(var(--fg) / .03); }
 .shop-sheet .sfoot > .ic { width: 14px; height: 14px; }
 .shop-sheet .sfoot .why { max-width: 60%; color: var(--t75); text-align: right; }
 .shop-sheet .sfoot .why:empty { display: none; }
-.shop-sheet .yrow { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; background: var(--stone); }
+.shop-sheet .yrow { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; background: var(--stone); }
 .shop-sheet .yrow .tile { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--ground); color: var(--t60); box-shadow: inset 0 0 0 1px var(--hair); }
 .shop-sheet .yrow .tile .ic { width: 14px; height: 14px; }
 .shop-sheet .yrow b { display: block; font-weight: 500; overflow-wrap: anywhere; }

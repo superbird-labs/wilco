@@ -100,7 +100,7 @@
         <p class="said" aria-live="polite"></p>
         <div class="cols2">
           <div class="sec">
-            <h4>Projects<span>The mode you chose is kept with each one</span></h4>
+            <h4>Projects<span>The ones you worked on, newest first</span></h4>
             <div class="projects" role="group" aria-label="Projects"></div>
             <div class="row2"><button class="b-btn b-secondary" type="button" data-ic="fopen">Open a folder</button><button class="b-btn b-quiet" type="button" data-ic="fplus">New project</button></div>
           </div>
@@ -151,7 +151,8 @@
             <h3>Starting</h3>
             <div class="box">
               <div class="opt"><div><b id="auto-l">Start with the computer</b><span>Wilco starts when you log in. Models stay asleep until you ask.</span></div>
-                <button id="autostart" class="sw" type="button" role="switch" aria-checked="false" aria-labelledby="auto-l"></button></div>
+                <button id="autostart" class="sw" type="button" role="switch" aria-checked="false" aria-labelledby="auto-l"></button>
+                <span id="start-line" class="start-line" hidden></span></div>
               <div class="opt shortcut"><div><b id="ask-l">Shortcut to ask</b><span>Opens the panel from anywhere</span></div>
                 <button class="keys" type="button" data-which="ask" aria-labelledby="ask-l"></button></div>
               <div class="opt shortcut"><div><b id="talk-l">Shortcut to talk out loud</b><span>Starts a voice call straight away</span></div>
@@ -159,6 +160,11 @@
             </div>
             <p class="hint no-keys" hidden></p>
             <p class="hint keys-hint" hidden>Press the keys, with Super, Ctrl or Alt. Keys the desktop already uses may not reach Wilco: if nothing happens, try others. Backspace takes the shortcut away, Esc keeps it.</p>
+            <h3>Approvals</h3>
+            <div class="box">
+              <div class="opt"><div><b id="appr-l">What the crew asks you first</b><span>For the Workshop, Use this computer and Browse. Ask for risky asks before what is on the risky list. Approve all runs the rest on its own. Either way, sending, paying and a new site in Browse ask, so does every action on your own screen and from an app outside Wilco, and sudo and leaving the project are never done.</span></div>
+                <div class="approvals" role="group" aria-labelledby="appr-l"><button class="b-btn b-quiet" type="button" data-approvals="risky">Ask for risky</button><button class="b-btn b-quiet" type="button" data-approvals="all">Approve all</button></div></div>
+            </div>
             <h3>Memory</h3>
             <div class="box">
               <div class="opt"><div><b id="sleep-l">Let models sleep after</b><span>A quiet model gives its memory back on its own</span></div>
@@ -204,8 +210,6 @@
             <h3>The crew's browser</h3>
             <div class="box">
               <div class="opt"><div><b>Browser</b><span class="uses"></span></div></div>
-              <div class="opt"><div><b id="bmode-l">What the crew asks before</b><span>Ask for everything asks before every action. Ask for risky asks only before what is on the risky list. Sending, a new site, a download, an upload and a saved login always ask.</span></div>
-                <div class="browse-mode" role="group" aria-labelledby="bmode-l"><button class="b-btn b-quiet" type="button" data-mode="everything">Ask for everything</button><button class="b-btn b-quiet" type="button" data-mode="risky">Ask for risky</button></div></div>
             </div>
             <p class="hint">Saved logins are under <a href="#settings/logins">Logins</a>.</p>
           </div>

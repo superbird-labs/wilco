@@ -134,6 +134,7 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_links_back_to_itself_ends() {
         let d = tempfile::tempdir().unwrap();

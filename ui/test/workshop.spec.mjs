@@ -29,12 +29,12 @@ after(async () => { await browser?.close(); server?.close(); });
 
 const now = Math.floor(Date.now() / 1000);
 const PROJECTS = [
-  { id: 'a1', name: 'linia-invoices', path: '~/code/linia-invoices', language: 'Rust', mode: 'risky', last_job: 'fixed the totals, committed 3f2a91c', last_used: now - 600, git: true },
-  { id: 'b2', name: 'barn-planner', path: '~/code/barn-planner', language: 'TypeScript', mode: 'everything', last_job: 'undone', last_used: now - 86400, git: true },
-  { id: 'c3', name: 'trail-notes', path: '~/Wilco/projects/trail-notes', language: 'Python', mode: 'free', last_job: 'kept', last_used: now - 86400 * 6, git: true },
-  { id: 'd4', name: 'garden-sensors', path: '~/code/garden-sensors', language: null, mode: 'risky', last_job: null, last_used: now - 86400 * 15, git: false },
+  { id: 'a1', name: 'linia-invoices', path: '~/code/linia-invoices', language: 'Rust', last_job: 'fixed the totals, committed 3f2a91c', last_used: now - 600, git: true },
+  { id: 'b2', name: 'barn-planner', path: '~/code/barn-planner', language: 'TypeScript', last_job: 'undone', last_used: now - 86400, git: true },
+  { id: 'c3', name: 'trail-notes', path: '~/Wilco/projects/trail-notes', language: 'Python', last_job: 'kept', last_used: now - 86400 * 6, git: true },
+  { id: 'd4', name: 'garden-sensors', path: '~/code/garden-sensors', language: null, last_job: null, last_used: now - 86400 * 15, git: false },
 ];
-const view = (p, over = {}) => ({ id: p.id, name: p.name, path: p.path, branch: 'main', mode: p.mode, internet: false, internet_why: null, sandbox_why: null,
+const view = (p, over = {}) => ({ id: p.id, name: p.name, path: p.path, branch: 'main', mode: 'risky', internet: false, internet_why: null, sandbox_why: null,
   who: 'Qwen3.6-35B-A3B-Q4_K_M', changed: [], terminal: [], job: null, ...over });
 
 async function open(over = {}) {
@@ -96,18 +96,15 @@ test('workshop/<id> opens that project first', async () => {
   assert.equal(await page.getAttribute(shop, 'data-view'), 'work');
 });
 
-test('projects_list_with_mode_and_last_job', async () => {
+test('projects_list_with_last_job', async () => {
   const page = await open();
-  assert.equal(await page.locator(`${shop} .sec h4`).innerText(), 'Projects\nThe mode you chose is kept with each one');
+  assert.equal(await page.locator(`${shop} .sec h4`).innerText(), 'Projects\nThe ones you worked on, newest first');
   const rows = page.locator(`${shop} .pr`);
   assert.equal(await rows.count(), 4);
   assert.equal(await rows.nth(0).locator('b').innerText(), 'linia-invoices');
   assert.equal(await rows.nth(0).locator('small').innerText(), '~/code/linia-invoices, Rust. Last job: fixed the totals, committed 3f2a91c');
   assert.match(await rows.nth(0).locator('time').innerText(), /^Today \d{2}:\d{2}$/);
   assert.equal(await rows.nth(1).locator('time').innerText(), 'Yesterday');
-  assert.equal(await rows.nth(0).locator('.pg').innerText(), 'Ask for risky');
-  assert.equal(await rows.nth(1).locator('.pg').innerText(), 'Ask for everything');
-  assert.equal(await rows.nth(2).locator('.pg').innerText(), 'Free in the sandbox');
   assert.equal(await rows.nth(1).locator('small').innerText(), '~/code/barn-planner, TypeScript. Last job: undone');
   // no project is chosen until one is picked, so nothing is started on its own
   assert.equal(await page.locator(`${shop} .chip`).count(), 0);
@@ -119,7 +116,6 @@ test('projects_list_with_mode_and_last_job', async () => {
   assert.equal(await page.locator(`${shop} .chip`).innerText(), 'barn-planner');
   assert.deepEqual(await calls(page, 'workshop_open'), [{ path: '~/code/barn-planner' }]);
   assert.equal(await rows.nth(1).getAttribute('aria-pressed'), 'true');
-  assert.equal(await page.locator(`${shop} .mode [aria-pressed="true"]`).innerText(), 'Ask for everything', 'the mode the project keeps');
   assert.equal(await page.locator(`${shop} .who2`).innerText(), 'Qwen3.6 does the work, from Roles');
   assert.equal(await page.getAttribute(shop, 'data-view'), 'start', 'picking stays on the start');
 });
@@ -161,24 +157,6 @@ test('new_project_name_field_creates_it', async () => {
   assert.equal(await page.locator(`${shop} input.new-name`).count(), 0, 'Esc puts it away');
 });
 
-test('mode_switch_updates_the_line_and_is_sent', async () => {
-  const page = await open({ replies: { workshop_open: view(PROJECTS[0]), workshop_start: 'Qwen3.6-35B-A3B-Q4_K_M' } });
-  await page.locator(`${shop} .pr`).nth(0).click();
-  await page.waitForSelector(`${shop} .chip`);
-  const line = page.locator(`${shop} .mode p`);
-  assert.equal(await line.innerText(), 'Edits and tests run on their own. Asks before deleting many files, installing, rewriting history, or touching .env and git hooks.');
-  await page.click(`${shop} .mode button:text("Ask for everything")`);
-  assert.equal(await line.innerText(), 'Asks before every edit and every command.');
-  await page.click(`${shop} .mode button:text("Free in the sandbox")`);
-  assert.equal(await line.innerText(), 'Runs everything in the sandbox on its own. Asks only for the internet.');
-  assert.deepEqual(await page.locator(`${shop} .mode button`).evaluateAll(b => b.map(x => x.getAttribute('aria-pressed'))), ['false', 'false', 'true']);
-  await page.fill(`${shop} textarea`, 'Add a CSV export');
-  await page.click(`${shop} button:text("Start")`);
-  await page.waitForSelector(`${shop}[data-view="work"]`);
-  const [c] = await calls(page, 'workshop_start');
-  assert.equal(c.mode, 'free');
-});
-
 test('internet_unavailable_hides_the_switch_and_says_why', async () => {
   const page = await open({ replies: { workshop_open: view(PROJECTS[0]) } });
   await page.locator(`${shop} .pr`).nth(0).click();
@@ -199,7 +177,31 @@ test('internet_unavailable_hides_the_switch_and_says_why', async () => {
   assert.equal(await page.locator(`${shop} .netrow p`).innerText(), why);
 });
 
-test('start_needs_a_task_and_sends_mode_and_internet', async () => {
+test('with no sandbox the shop says every command asks', async () => {
+  const line = 'No sandbox on Windows: every command asks.';
+  const plain = await open({ replies: { workshop_view: view(PROJECTS[0]) } });
+  assert.equal(await plain.getAttribute(shop, 'data-view'), 'work');
+  assert.equal(await plain.locator(`${shop} .nosandbox:visible`).count(), 0, 'a sandbox here: no line');
+  await plain.close();
+
+  const v = view(PROJECTS[1], { sandbox_line: line });
+  const page = await open({ replies: { workshop_view: v, workshop_open: v, workshop_start: 'Qwen3.6-35B-A3B-Q4_K_M' } });
+  assert.equal(await page.getAttribute(shop, 'data-view'), 'work');
+  assert.equal(await page.locator(`${shop} .nosandbox:visible`).count(), 1);
+  assert.equal(await page.locator(`${shop} .nosandbox`).innerText(), line);
+  // a job started again takes the view again: still one line
+  await page.locator(`${shop} .newjob`).click();
+  await page.locator(`${shop} .pr`).nth(1).click();
+  await page.waitForSelector(`${shop} .chip`);
+  await page.fill(`${shop} textarea`, 'Add a CSV export next to the PDF.');
+  await page.locator(`${shop} button:text("Start")`).click();
+  await page.waitForFunction(() => window.__calls.some(x => x[0] === 'workshop_start'));
+  assert.equal(await page.locator(`${shop} .nosandbox`).count(), 1);
+  assert.equal(await page.locator(`${shop} .nosandbox:visible`).count(), 1);
+  await page.close();
+});
+
+test('start_needs_a_task_and_sends_the_internet', async () => {
   const page = await open({ replies: { workshop_open: view(PROJECTS[0]), workshop_start: 'Qwen3.6-35B-A3B-Q4_K_M' } });
   const start = page.locator(`${shop} button:text("Start")`);
   await page.fill(`${shop} textarea`, 'Add a CSV export');
@@ -215,7 +217,7 @@ test('start_needs_a_task_and_sends_mode_and_internet', async () => {
   await start.click();
   await page.waitForSelector(`${shop}[data-view="work"]`);
   const c = await page.evaluate(() => { const a = window.__calls.find(x => x[0] === 'workshop_start')[1]; return { ...a, on: a.on?.constructor?.name }; });
-  assert.deepEqual(c, { task: 'Add a CSV export next to the PDF.', mode: 'risky', internet: true, on: 'Channel' });
+  assert.deepEqual(c, { task: 'Add a CSV export next to the PDF.', internet: true, on: 'Channel' });
 });
 
 test('a start that fails says why and stays', async () => {
@@ -239,7 +241,7 @@ test('sandbox_missing_says_why_and_offers_no_start', async () => {
   assert.equal(await page.locator(`${shop} h2.echo`).innerText(), 'The workshop.', 'the headline stays');
 });
 
-test('keys stay on the mode and the internet switch', async () => {
+test('keys stay on the internet switch', async () => {
   const page = await open({ replies: { workshop_open: view(PROJECTS[0]) } });
   await page.locator(`${shop} .pr`).nth(0).click();
   await page.waitForSelector(`${shop} .chip`);
@@ -248,22 +250,6 @@ test('keys stay on the mode and the internet switch', async () => {
   await page.keyboard.press('Space');
   assert.equal(await sw.getAttribute('aria-checked'), 'true');
   assert.ok(await sw.evaluate(e => e === document.activeElement), 'Space keeps the keys on the switch');
-  const free = page.locator(`${shop} .mode button:text("Free in the sandbox")`);
-  await free.focus();
-  await page.keyboard.press('Space');
-  assert.equal(await free.getAttribute('aria-pressed'), 'true');
-  assert.ok(await free.evaluate(e => e === document.activeElement), 'and on the mode');
-});
-
-test('a mode picked for an open project is kept with it', async () => {
-  const page = await open({ replies: { workshop_open: view(PROJECTS[0]) } });
-  await page.click(`${shop} .mode button:text("Ask for everything")`);
-  assert.equal((await calls(page, 'workshop_mode')).length, 0, 'no project yet');
-  await page.locator(`${shop} .pr`).nth(0).click();
-  await page.waitForSelector(`${shop} .chip`);
-  await page.click(`${shop} .mode button:text("Free in the sandbox")`);
-  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_mode'));
-  assert.deepEqual(await calls(page, 'workshop_mode'), [{ mode: 'free' }]);
 });
 
 test('start checks the project is still the open one', async () => {
@@ -971,20 +957,22 @@ test('interactive_programs_say_so', async () => {
   assert.equal(await said(page), '');
 });
 
-test('mode_switch_mid_job_calls_workshop_mode', async () => {
-  const page = await openWork({ replies: { workshop_mode: null } });
-  const seg = page.locator(`${shop} header .hseg`);
-  assert.deepEqual(await seg.locator('button').allInnerTexts(), ['Ask for everything', 'Ask for risky', 'Free in the sandbox']);
-  assert.equal(await seg.locator('[aria-pressed="true"]').innerText(), 'Ask for risky');
-  const free = seg.locator('button[data-mode="free"]');
-  await free.click();
-  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_mode'));
-  assert.deepEqual(await calls(page, 'workshop_mode'), [{ mode: 'free' }]);
-  assert.equal(await free.getAttribute('aria-pressed'), 'true');
-  assert.ok(await focused(free), 'the keys stay on the switch');
-  await reply(page, 'workshop_mode', { error: 'Could not keep the mode in Wilco\'s data: disk full.' });
-  await seg.locator('button[data-mode="everything"]').click();
-  await page.waitForFunction(() => document.querySelector('.workshop-page .term .said')?.textContent.startsWith('Could not keep'));
+test('the_chip_flips_the_one_approval_switch_mid_job', async () => {
+  const page = await openWork({ replies: { set_approvals: null } });
+  const chip = page.locator(`${shop} .cv .tchip`);
+  assert.equal(await chip.innerText(), 'Ask for risky');
+  assert.equal(await chip.getAttribute('aria-pressed'), 'false');
+  assert.equal(await page.locator(`${shop} header .hseg`).count(), 0, 'one switch, on the trail');
+  await chip.click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'set_approvals'));
+  assert.deepEqual(await calls(page, 'set_approvals'), [{ approvals: 'all' }]);
+  await page.waitForFunction(c => document.querySelector(c)?.textContent === 'Approve all', `${shop} .cv .tchip`);
+  assert.equal(await chip.getAttribute('aria-pressed'), 'true');
+  assert.ok(await focused(chip), 'the keys stay on the chip');
+  await reply(page, 'set_approvals', { error: 'Could not save the settings: disk full.' });
+  await chip.click();
+  await page.waitForFunction(() => document.querySelector('.workshop-page .term .said')?.textContent.startsWith('Could not save'));
+  assert.equal(await chip.innerText(), 'Approve all', 'refused: the switch stays as it was');
 });
 
 test('internet_switch_and_header_line', async () => {
@@ -1077,7 +1065,7 @@ test('workshop-live screenshot', async () => {
 const cv = `${shop} .cv`;
 const ASK = { kind: 'Approve', id: 's3', what: 'Installs a package', typed: 'cargo add chrono', group: 'installs', tool: 'run',
   note: 'Adds chrono to Cargo.toml and downloads it from crates.io. The internet goes on for this one command, then off again.',
-  rule: 'Asked because installs are on the risky list. Free in the sandbox would ask too, for the internet.' };
+  rule: 'Asked because installs are on the risky list. Approve all would ask too, for the internet.' };
 const SUMMARY = { files: [
   { path: 'src/parse.rs', added: 9, removed: 1, binary: false, job: true, you: false },
   { path: 'src/render.rs', added: 6, removed: 1, binary: false, job: true, you: true },
@@ -1088,8 +1076,8 @@ const ENDED = { ...JOB, running: false, summary: SUMMARY, ended: null, ended_at:
 const COMMIT = { branch: 'main', after: '2a7c0d4', more: 0, identity: null,
   message: 'Count quantity in invoice totals\n\ntotal() added each line once. Lines are now unit price times quantity before VAT.',
   files: SUMMARY.files, mine: [{ path: 'src/render.rs', lines: [30, 41], at: now - 300, job_too: true }] };
-const PLAN = { line: 'linia-invoices goes back to exactly how it was at 14:02, before Qwen3.6 started: 3 files, and main back where it was.',
-  mine: [], mine_more: 0, skipped: ["target is over 200 MB and isn't copied back. cargo rebuilds it on the next run."], shell: false };
+const PLAN = { line: 'linia-invoices goes back to how it was at 14:02, before Qwen3.6 started: 3 files. Ignored files (build output, .env) are not part of it: any the job changed or deleted stay that way.',
+  skipped: ["target is over 200 MB and isn't copied back. cargo rebuilds it on the next run."], shell: false };
 const stat = page => page.locator(`${cv} .stat3`).innerText();
 const STEPS = [
   { tool: 'pen', text: 'Edited src/parse.rs', ms: 1400, failed: false, note: 'Edited src/parse.rs, +5 −1', file: null },
@@ -1317,7 +1305,7 @@ test('summary_lists_files_commands_tests_and_four_ways_out', async () => {
   assert.deepEqual(await sum.locator('h5').allInnerTexts(), ['Files changed\n+53 −2', 'Commands', 'Tests']);
   assert.deepEqual(await sum.locator('.cf').allInnerTexts(), ['src/parse.rs\n+9 −1', 'src/render.rs you too\n+6 −1', 'tests/totals.rs\n+38']);
   assert.deepEqual(await sum.locator('.ln2').allInnerTexts(), ['cargo test, 3 runs\nlast exit 0', 'cargo add chrono\nyou said yes', '8 passed, none failed']);
-  assert.deepEqual(await page.locator(`${cv} .ends button`).allInnerTexts(), ['Keep', 'Undo this job', 'Commit', 'Go on']);
+  assert.deepEqual(await page.locator(`${cv} .ends button`).allInnerTexts(), ['Keep', 'Undo whole job', 'Commit', 'Go on']);
   assert.match(await stat(page), /^Ended \d{2}:\d{2}, nothing kept or undone yet$/);
   assert.equal(await page.locator(`${cv} textarea`).getAttribute('placeholder'), 'Ask about it, or give it more');
   await page.click(`${cv} .ends button:text("Go on")`);
@@ -1327,7 +1315,7 @@ test('summary_lists_files_commands_tests_and_four_ways_out', async () => {
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_keep'));
   assert.deepEqual(await calls(page, 'workshop_keep'), [{ project: 'a1' }]);
   await page.waitForFunction(() => document.querySelector('.workshop-page .cv .stat3').innerText.startsWith('Kept'));
-  assert.deepEqual(await page.locator(`${cv} .ends button:visible`).allInnerTexts(), ['Undo this job', 'Commit', 'Go on'], 'no Keep twice');
+  assert.deepEqual(await page.locator(`${cv} .ends button:visible`).allInnerTexts(), ['Undo whole job', 'Commit', 'Go on'], 'no Keep twice');
   // a page coming back to the ended job sees the same
   const back = await openWork({ view: { job: { ...ENDED, steps: STEPS } } });
   assert.equal(await back.locator(`${cv} button.done`).innerText(), 'Worked 7 min 40 s, 19 steps');
@@ -1335,7 +1323,7 @@ test('summary_lists_files_commands_tests_and_four_ways_out', async () => {
   assert.equal(await stat(back), `Ended ${hhmm(now - 120)}, nothing kept or undone yet`);
   const committed = await openWork({ view: { job: { ...ENDED, ended: { state: 'committed', hash: '9c1f2e0', message: 'x' } } } });
   assert.equal(await stat(committed), 'Committed 9c1f2e0');
-  assert.deepEqual(await committed.locator(`${cv} .ends button:visible`).allInnerTexts(), ['Undo this job', 'Go on']);
+  assert.deepEqual(await committed.locator(`${cv} .ends button:visible`).allInnerTexts(), ['Undo whole job', 'Go on']);
 });
 
 test('a job that changed nothing offers no Commit or Undo, and a long list says how many more', async () => {
@@ -1344,7 +1332,7 @@ test('a job that changed nothing offers no Commit or Undo, and a long list says 
   assert.deepEqual(await page.locator(`${cv} .ends button:visible`).allInnerTexts(), ['Keep', 'Go on']);
   // it only committed: the files match, but Undo puts the branch back
   const moved = await openWork({ view: { job: { ...ENDED, summary: { ...empty, moved: true } } } });
-  assert.deepEqual(await moved.locator(`${cv} .ends button:visible`).allInnerTexts(), ['Keep', 'Undo this job', 'Go on']);
+  assert.deepEqual(await moved.locator(`${cv} .ends button:visible`).allInnerTexts(), ['Keep', 'Undo whole job', 'Go on']);
   const many = Array.from({ length: 60 }, (_, i) => ({ path: `src/f${i}.rs`, added: 1, removed: 0, binary: false, job: true, you: false }));
   const big = await openWork({ view: { job: { ...ENDED, summary: { ...SUMMARY, files: many, more_files: 1940 } } } });
   assert.equal(await big.locator(`${cv} .sum .ln2`).first().innerText(), 'and 1950 more');
@@ -1397,72 +1385,66 @@ test('commit_without_a_name_says_how_and_has_no_button', async () => {
   assert.equal((await calls(page, 'workshop_commit')).length, 0);
 });
 
-test('undo_asks_once_only_when_you_edited', async () => {
-  const restored = { files: 3, kept_as_left: [], skipped: [] };
+test('undo_puts_the_whole_job_back', async () => {
+  const restored = { files: 3, skipped: [] };
   const page = await openWork({ view: { job: ENDED }, replies: { workshop_undo_plan: PLAN, workshop_undo: restored } });
-  await page.click(`${cv} .ends button:text("Undo this job")`);
+  await page.click(`${cv} .ends button:text("Undo whole job")`);
   let dlg = page.locator('dialog.shop-sheet.undo');
   await dlg.waitFor();
-  assert.equal(await dlg.locator('h3').innerText(), 'Undo this job?');
+  assert.equal(await dlg.locator('h3').innerText(), 'Undo the whole job?');
   assert.equal(await dlg.locator('p').first().innerText(), PLAN.line);
-  assert.equal(await dlg.locator('.yrow').count(), 0);
-  assert.deepEqual(await dlg.locator('.note2 span').allInnerTexts(), [PLAN.skipped[0], "The job's version is kept in Sessions, so this can be redone."]);
-  assert.deepEqual(await dlg.locator('.sfoot button').allInnerTexts(), ['Cancel', 'Undo this job']);
-  await dlg.locator('.sfoot button:text("Undo this job")').click();
+  assert.deepEqual(await dlg.locator('.note2 span').allInnerTexts(), [PLAN.skipped[0]]);
+  assert.deepEqual(await dlg.locator('.sfoot button').allInnerTexts(), ['Cancel', 'Undo whole job']);
+  await dlg.locator('.sfoot button:text("Undo whole job")').click();
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_undo'));
-  assert.deepEqual(await calls(page, 'workshop_undo'), [{ project: 'a1', keepMine: true, shell: false }], 'asked once');
+  assert.deepEqual(await calls(page, 'workshop_undo'), [{ project: 'a1', shell: false }], 'asked once');
   await page.waitForFunction(() => !document.querySelector('dialog.shop-sheet'));
   assert.equal(await stat(page), 'Undone');
   assert.equal(await page.locator(`${cv} .ends button:visible`).count(), 0, 'nothing left that works on an undone job');
-  assert.equal(await page.locator(`${cv} textarea`).getAttribute('placeholder'), 'Undone. Redo it from Sessions, or start a New job');
+  assert.equal(await page.locator(`${cv} textarea`).getAttribute('placeholder'), 'Undone. Start a New job');
 
-  // edited too: the two honest answers, a See for the edit, and the shell warned about
-  const mine = { ...PLAN, shell: true, mine: [{ path: 'src/render.rs', lines: [30, 41], at: now - 300, job_too: true }] };
-  const two = await openWork({ view: { job: ENDED }, replies: { workshop_undo_plan: mine, workshop_undo: restored } });
-  await two.click(`${cv} .ends button:text("Undo this job")`);
+  // the shell is warned about
+  const two = await openWork({ view: { job: ENDED }, replies: { workshop_undo_plan: { ...PLAN, shell: true, skipped: [] }, workshop_undo: restored } });
+  await two.click(`${cv} .ends button:text("Undo whole job")`);
   dlg = two.locator('dialog.shop-sheet.undo');
   await dlg.waitFor();
   assert.ok((await dlg.innerText()).includes('Your shell in the terminal stops first, and whatever runs in it ends.'));
-  assert.ok((await dlg.innerText()).includes('You changed a file while the job ran:'));
-  assert.equal(await dlg.locator('.yrow').innerText(), `src/render.rs\nLines 30 to 41, at ${hhmm(now - 300)}. The job changed it too.\nSee`);
-  assert.deepEqual(await dlg.locator('.sfoot button').allInnerTexts(), ['Cancel', 'Undo mine too', 'Keep mine']);
-  await dlg.locator('.sfoot button:text("Undo mine too")').click();
+  assert.equal(await dlg.locator('.note2').isHidden(), true, 'no notes, no empty box');
+  await dlg.locator('.sfoot button:text("Undo whole job")').click();
   await two.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_undo'));
-  assert.deepEqual(await calls(two, 'workshop_undo'), [{ project: 'a1', keepMine: false, shell: true }]);
+  assert.deepEqual(await calls(two, 'workshop_undo'), [{ project: 'a1', shell: true }]);
 
   // a shell started after the dialog opened: the Undo is refused, the dialog warns, the next press goes
   const since = 'Your shell started after you opened this. Undo stops it first, and whatever runs in it ends.';
   const late = await openWork({ view: { job: ENDED }, replies: { workshop_undo_plan: PLAN, workshop_undo: { error: since } } });
-  await late.click(`${cv} .ends button:text("Undo this job")`);
+  await late.click(`${cv} .ends button:text("Undo whole job")`);
   dlg = late.locator('dialog.shop-sheet.undo');
   await dlg.waitFor();
   await reply(late, 'workshop_undo_plan', { ...PLAN, shell: true });
-  await dlg.locator('.sfoot button:text("Undo this job")').click();
+  await dlg.locator('.sfoot button:text("Undo whole job")').click();
   await dlg.locator('p.warn:text("Your shell in the terminal stops first, and whatever runs in it ends.")').waitFor();
   assert.equal(await dlg.locator('.said').innerText(), since);
   await reply(late, 'workshop_undo', restored);
-  await dlg.locator('.sfoot button:text("Undo this job")').click();
+  await dlg.locator('.sfoot button:text("Undo whole job")').click();
   await late.waitForFunction(() => window.__calls.filter(c => c[0] === 'workshop_undo').length === 2);
-  assert.deepEqual((await calls(late, 'workshop_undo')).at(-1), { project: 'a1', keepMine: true, shell: true });
-
-  // See opens the edit's diff
-  const see = await openWork({ view: { job: ENDED }, replies: { workshop_undo_plan: { ...mine, mine: [{ ...mine.mine[0], path: 'src/parse.rs' }] } } });
-  await see.click(`${cv} .ends button:text("Undo this job")`);
-  await see.locator('dialog.shop-sheet.undo .yrow button').click();
-  await see.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_diff' && c[1].path === 'src/parse.rs'));
-  await see.waitForFunction(() => !document.querySelector('dialog.shop-sheet'));
-  assert.equal((await calls(see, 'workshop_undo')).length, 0, 'looking undoes nothing');
+  assert.deepEqual((await calls(late, 'workshop_undo')).at(-1), { project: 'a1', shell: true });
 });
 
-test('keep_mine_conflict_is_said', async () => {
-  const mine = { ...PLAN, mine: [{ path: 'src/render.rs', lines: [30, 41], at: now - 300, job_too: true }] };
-  const page = await openWork({ view: { job: ENDED }, replies: { workshop_undo_plan: mine, workshop_undo: { files: 3, kept_as_left: ['src/render.rs'], skipped: [] } } });
-  await page.click(`${cv} .ends button:text("Undo this job")`);
-  await page.locator('dialog.shop-sheet.undo .sfoot button:text("Keep mine")').click();
-  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_undo'));
-  assert.deepEqual(await calls(page, 'workshop_undo'), [{ project: 'a1', keepMine: true, shell: false }]);
-  await page.waitForSelector(`${cv} .left span`);
-  assert.equal(await page.locator(`${cv} .left span`).innerText(), "src/render.rs kept as you left it: your edit and the job's touch the same lines.");
+test('undo_warns_about_the_persons_own_edits', async () => {
+  const mine = [{ path: 'src/render.rs', lines: [30, 41], at: now - 300, job_too: true }, { path: 'README.md', lines: null, at: now - 60, job_too: false }];
+  const page = await openWork({ view: { job: ENDED }, replies: { workshop_undo_plan: { ...PLAN, mine, mine_more: 1 } } });
+  await page.click(`${cv} .ends button:text("Undo whole job")`);
+  const dlg = page.locator('dialog.shop-sheet.undo');
+  await dlg.waitFor();
+  assert.equal(await dlg.locator('p.mine').innerText(), 'You changed 3 files while the job ran. Undo puts them back as they were before the job, so your edits there are lost.');
+  assert.deepEqual(await dlg.locator('.yrow b').allInnerTexts(), ['src/render.rs', 'README.md']);
+  assert.ok((await dlg.locator('.yrow div span').first().innerText()).startsWith('Lines 30 to 41, at '));
+  assert.equal(await dlg.locator('p.more').innerText(), 'and 1 more');
+  // no edits of the person's: no warning
+  const quiet = await openWork({ view: { job: ENDED }, replies: { workshop_undo_plan: PLAN } });
+  await quiet.click(`${cv} .ends button:text("Undo whole job")`);
+  await quiet.locator('dialog.shop-sheet.undo').waitFor();
+  assert.equal(await quiet.locator('dialog.shop-sheet.undo p.mine').count(), 0);
 });
 
 test('model_words_are_text', async () => {
@@ -1511,7 +1493,7 @@ test('workshop-commit and workshop-undo screenshots', async () => {
   await page.waitForTimeout(300);
   await page.screenshot({ path: `${SHOTS}/workshop-commit.png` });
   await page.keyboard.press('Escape');
-  await page.click(`${cv} .ends button:text("Undo this job")`);
+  await page.click(`${cv} .ends button:text("Undo whole job")`);
   await page.locator('dialog.shop-sheet.undo').waitFor();
   await page.mouse.move(0, 0);
   await page.waitForTimeout(300);

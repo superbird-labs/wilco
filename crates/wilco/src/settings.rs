@@ -2,6 +2,7 @@
 //! how models sleep and how many are awake, where pictures go, what is kept,
 //! and Quit. Desktop files change only here, when the person asks.
 use crate::app::{Msg, Shared};
+#[cfg(target_os = "linux")]
 use crate::desktop;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,22 +14,38 @@ use wilco_core::{config, sheets};
 #[tauri::command]
 pub fn settings() -> Result<serde_json::Value, String> {
     let cfg = config::load_or_create()?;
+    #[cfg(target_os = "linux")]
     let root = desktop::config_root();
+    // starting with the computer and the shortcuts are Omarchy's files; elsewhere not yet
+    #[cfg(target_os = "linux")]
+    let (autostart, ask, talk) = (
+        desktop::autostart(&root),
+        desktop::shortcut(&root, "ask"),
+        desktop::shortcut(&root, "talk"),
+    );
+    // off Linux the shortcuts are Wilco's own; starting with the computer is not here yet
+    #[cfg(not(target_os = "linux"))]
+    let (autostart, (ask, talk)) = (None::<bool>, crate::panel::keys());
+    let start_line = wilco_core::platform::can().start_with_computer;
+    #[cfg(target_os = "linux")]
+    let hypr = desktop::on_hyprland();
+    #[cfg(not(target_os = "linux"))]
+    let hypr = false;
+    let shortcuts = wilco_core::platform::shortcuts(wilco_core::platform::Target::HERE, hypr);
     let sessions = sheets::list(&sheets::root()).len();
     let (_, sessions_bytes) = count(&sheets::root(), false);
     let pics = crate::pictures::pictures_dir();
     let (pictures, pictures_bytes) = count(&pics, true);
     let old = crate::pictures::old_pictures_dir();
     Ok(serde_json::json!({
-        "autostart": desktop::autostart(&root),
-        "shortcuts": wilco_core::platform::shortcuts(
-            wilco_core::platform::Target::HERE,
-            desktop::on_hyprland(),
-        ),
-        "ask": desktop::shortcut(&root, "ask"),
-        "talk": desktop::shortcut(&root, "talk"),
+        "autostart": autostart,
+        "start_line": start_line,
+        "shortcuts": shortcuts,
+        "ask": ask,
+        "talk": talk,
         "sleep_minutes": cfg.sleep_minutes,
         "models_at_once": cfg.models_at_once,
+        "approvals": cfg.approvals,
         "pictures_dir": pics,
         // the old name's folder, offered only while something is in it
         "old_pictures": (count(&old, true).0 > 0).then_some(old),
@@ -63,6 +80,25 @@ fn is_picture(p: &Path) -> bool {
         .is_some_and(|e| ["png", "jpg", "jpeg", "webp"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// The one approval switch as it is now, for the chips on the trail.
+#[tauri::command]
+pub fn approvals(state: tauri::State<Shared>) -> config::Approvals {
+    *state.approvals().lock().unwrap()
+}
+
+/// The one approval switch, from now on: the running job sees it at its next step.
+#[tauri::command]
+pub fn set_approvals(
+    approvals: config::Approvals,
+    state: tauri::State<Shared>,
+) -> Result<(), String> {
+    config::set_approvals(approvals)?;
+    *state.approvals().lock().unwrap() = approvals;
+    crate::workshop::switched(&state);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub fn set_autostart(on: bool) -> Result<(), String> {
     desktop::set_autostart(
@@ -73,6 +109,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     )
 }
 
+#[cfg(target_os = "linux")]
 /// `which` is ask or talk; no keys takes the shortcut away.
 #[tauri::command]
 pub fn set_shortcut(which: String, keys: Option<String>) -> Result<(), String> {
@@ -84,6 +121,30 @@ pub fn set_shortcut(which: String, keys: Option<String>) -> Result<(), String> {
         desktop::lua_command,
         desktop::hypr_check,
     )
+}
+
+/// `which` is ask or talk; no keys takes the shortcut away. Saved, then bound at once.
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub fn set_shortcut(app: AppHandle, which: String, keys: Option<String>) -> Result<(), String> {
+    if let Some(k) = keys.as_deref() {
+        k.parse::<tauri_plugin_global_shortcut::Shortcut>()
+            .map_err(|_| format!("{k} is not a shortcut Wilco can use. Try other keys."))?;
+    }
+    let (old_ask, old_talk) = crate::panel::keys();
+    let (mut ask, mut talk) = (old_ask.clone(), old_talk.clone());
+    match which.as_str() {
+        "ask" => ask = keys,
+        "talk" => talk = keys,
+        _ => return Err(format!("There is no {which} shortcut.")),
+    }
+    // bound first, saved only if it took: a failed change leaves the old shortcuts working
+    let back = |e: String| {
+        let _ = crate::panel::bind(&app, old_ask.as_deref(), old_talk.as_deref());
+        e
+    };
+    crate::panel::bind(&app, ask.as_deref(), talk.as_deref()).map_err(back)?;
+    config::set_shortcuts(config::Shortcuts { ask, talk }).map_err(back)
 }
 
 static WAITING: AtomicBool = AtomicBool::new(false);
@@ -122,8 +183,20 @@ pub fn set_engine(sleep_minutes: u32, models_at_once: u8, app: AppHandle) -> Res
 /// The folder chooser; the folder picked is where pictures go from now on. None when closed.
 #[tauri::command]
 pub async fn pick_pictures_folder(app: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(target_os = "linux")]
     let (tx, rx) = std::sync::mpsc::channel();
     let start = crate::pictures::pictures_dir();
+    #[cfg(not(target_os = "linux"))]
+    let picked: Option<PathBuf> = {
+        use tauri_plugin_dialog::DialogExt;
+        app.dialog()
+            .file()
+            .set_title("Where pictures go")
+            .set_directory(start.parent().unwrap_or(&start))
+            .blocking_pick_folder()
+            .and_then(|f| f.into_path().ok())
+    };
+    #[cfg(target_os = "linux")]
     app.run_on_main_thread(move || {
         use gtk::prelude::*;
         let d = gtk::FileChooserDialog::with_buttons(
@@ -143,7 +216,9 @@ pub async fn pick_pictures_folder(app: AppHandle) -> Result<Option<String>, Stri
         let _ = tx.send(picked);
     })
     .map_err(|e| e.to_string())?;
-    let Some(dir) = rx.recv().map_err(|e| e.to_string())? else {
+    #[cfg(target_os = "linux")]
+    let picked = rx.recv().map_err(|e| e.to_string())?;
+    let Some(dir) = picked else {
         return Ok(None);
     };
     config::use_pictures_dir(&dir)?;
@@ -240,13 +315,7 @@ pub fn open_link(which: String) -> Result<(), String> {
         "issues" => "https://github.com/superbird-labs/wilco/issues",
         _ => return Err(format!("There is no link called {which}.")),
     };
-    std::process::Command::new("xdg-open")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|mut c| drop(std::thread::spawn(move || c.wait()))) // reaped when it closes
+    wilco_core::platform::fs::open_path(Path::new(url))
         .map_err(|e| format!("Could not open the link: {e}"))
 }
 

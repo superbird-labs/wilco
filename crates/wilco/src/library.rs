@@ -60,14 +60,7 @@ pub(crate) fn free_space(dir: &Path) -> u64 {
     let Some(at) = dir.ancestors().find(|p| p.is_dir()) else {
         return 0;
     };
-    let Ok(c) = std::ffi::CString::new(at.as_os_str().as_encoded_bytes().to_vec()) else {
-        return 0;
-    };
-    let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut v) } != 0 {
-        return 0;
-    }
-    (v.f_bavail as u64).saturating_mul(v.f_frsize as u64)
+    wilco_core::platform::fs::free_space(at).unwrap_or(0)
 }
 
 #[tauri::command]
@@ -124,7 +117,19 @@ pub async fn pick_model_file(
     app: AppHandle,
     state: State<'_, Shared>,
 ) -> Result<Option<link::LocalFile>, String> {
+    #[cfg(not(target_os = "linux"))]
+    let picked: Option<std::path::PathBuf> = {
+        use tauri_plugin_dialog::DialogExt;
+        app.dialog()
+            .file()
+            .set_title("Add a model from this computer")
+            .add_filter("Models (*.gguf)", &["gguf"])
+            .blocking_pick_file()
+            .and_then(|f| f.into_path().ok())
+    };
+    #[cfg(target_os = "linux")]
     let (tx, rx) = std::sync::mpsc::channel();
+    #[cfg(target_os = "linux")]
     app.run_on_main_thread(move || {
         use gtk::prelude::*;
         let d = gtk::FileChooserDialog::with_buttons(
@@ -147,7 +152,9 @@ pub async fn pick_model_file(
         let _ = tx.send(picked);
     })
     .map_err(|e| e.to_string())?;
-    let Some(path) = rx.recv().map_err(|e| e.to_string())? else {
+    #[cfg(target_os = "linux")]
+    let picked = rx.recv().map_err(|e| e.to_string())?;
+    let Some(path) = picked else {
         return Ok(None);
     };
     let (vram, ram, _) = state.shelf.room_now();
@@ -204,6 +211,7 @@ mod tests {
         assert!(room_for(u64::MAX, Fit::Fast, u64::MAX).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_local_file_that_is_too_big_is_refused_copied_or_linked() {
         let gib = 1u64 << 30;

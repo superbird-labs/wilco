@@ -12,11 +12,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Button {
-    Left,
-    Right,
-}
+pub use crate::computer::Button;
 
 impl Button {
     fn code(self) -> u32 {

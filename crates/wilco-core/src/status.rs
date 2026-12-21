@@ -1042,14 +1042,11 @@ pub fn parse_gpu_memory(csv: &str) -> Option<(u64, u64)> {
 pub fn machine_memory() -> MachineMemory {
     let (ram_total, avail) =
         parse_meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
-    let gpu = std::process::Command::new("nvidia-smi")
-        .args([
+    let gpu =
+        crate::platform::process::output(crate::platform::process::command("nvidia-smi").args([
             "--query-gpu=memory.used,memory.total",
             "--format=csv,noheader,nounits",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
+        ]))
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| parse_gpu_memory(&String::from_utf8_lossy(&o.stdout)));
@@ -1236,6 +1233,7 @@ mod tests {
         assert_eq!(remembered(&mut missed, "n", || Some(5)), Some(5));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_bar_file_is_replaced_whole_never_written_in_place() {
         use std::os::unix::fs::MetadataExt;

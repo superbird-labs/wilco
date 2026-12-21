@@ -82,3 +82,12 @@ pub struct Summary {
     pub ms: u64,
     pub steps: usize,
 }
+
+/// How a Workshop job ended.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum End {
+    Kept,
+    Undone,
+    Committed { hash: String, message: String },
+}

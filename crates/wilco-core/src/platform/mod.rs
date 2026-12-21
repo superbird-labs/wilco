@@ -2,6 +2,21 @@
 
 use serde::Serialize;
 
+pub mod fs;
+#[cfg(windows)]
+pub mod job;
+#[cfg(target_os = "macos")]
+pub mod machine_mac;
+#[cfg(windows)]
+pub mod machine_win;
+pub mod process;
+#[cfg(target_os = "macos")]
+pub mod screen_mac;
+pub mod screen_perm;
+#[cfg(windows)]
+pub mod screen_win;
+pub mod screen_win_math;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Os {
@@ -94,33 +109,33 @@ pub fn can_on(t: Target) -> Can {
         },
         // Intel Macs are not a target: their row is Apple silicon's
         (Os::Macos, _) => Can {
-            draw: Some("Draw is not on macOS yet."),
-            voice: Some("Read aloud and Talk are not on macOS yet."),
-            browse: Some("Browse is not on macOS yet."),
+            draw: None,
+            voice: None,
+            browse: None,
             get_browser: None,
-            saved_logins: Some("Saved logins are not on macOS yet."),
-            code: Some("The workshop is not on macOS yet."),
+            saved_logins: None,
+            code: None,
             private_desk: Some(
                 "There is no private desk on macOS: Use this computer works on your screen.",
             ),
-            your_screen: Some("Use this computer is not on macOS yet."),
+            your_screen: None,
             start_with_computer: Some("Starting with the computer is not on macOS yet."),
             sandbox: Sandbox::SandboxExec,
-            talk_over: Some("Talking over an answer needs headphones on macOS."),
+            talk_over: None,
             stop_keys: "Cmd+Esc",
         },
         // ARM64 Windows is not a target: its row is x64's
         (Os::Windows, _) => Can {
-            draw: Some("Draw is not on Windows yet."),
-            voice: Some("Read aloud and Talk are not on Windows yet."),
-            browse: Some("Browse is not on Windows yet."),
+            draw: None,
+            voice: None,
+            browse: None,
             get_browser: None,
-            saved_logins: Some("Saved logins are not on Windows yet."),
-            code: Some("The workshop is not on Windows yet."),
+            saved_logins: None,
+            code: None,
             private_desk: Some(
                 "There is no private desk on Windows: Use this computer works on your screen.",
             ),
-            your_screen: Some("Use this computer is not on Windows yet."),
+            your_screen: None,
             start_with_computer: Some("Starting with the computer is not on Windows yet."),
             sandbox: Sandbox::None,
             talk_over: Some("Talking over an answer needs headphones on Windows."),
@@ -129,15 +144,35 @@ pub fn can_on(t: Target) -> Can {
     }
 }
 
-/// Whether Wilco can set its own shortcuts here: only in Hyprland's config, so on Linux only
-/// inside a Hyprland session (`hypr`). Elsewhere the person sets them in the desktop's own settings.
+/// Whether Wilco can set its own shortcuts here: on Linux only in Hyprland's config, so only
+/// inside a Hyprland session (`hypr`); on macOS and Windows its own global shortcuts. Elsewhere
+/// the person sets them in the desktop's own settings.
 pub fn shortcuts(t: Target, hypr: bool) -> bool {
-    t.os == Os::Linux && hypr
+    t.os != Os::Linux || hypr
 }
 
 /// What this computer can do.
 pub fn can() -> Can {
     can_on(Target::HERE)
+}
+
+static HELPER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Wilco's own program, which stands in for tools a platform lacks (`wilco play`, `wilco
+/// record`). The app sets it at start; tests leave it unset.
+pub fn set_helper(exe: std::path::PathBuf) {
+    let _ = HELPER.set(exe);
+}
+
+pub fn helper_exe() -> Option<std::path::PathBuf> {
+    HELPER.get().cloned()
+}
+
+/// Wilco's own program with `verb`; None when it is not set.
+pub fn helper(verb: &str) -> Option<std::process::Command> {
+    let mut c = process::command(HELPER.get()?);
+    c.arg(verb);
+    Some(c)
 }
 
 #[cfg(test)]
@@ -186,14 +221,12 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_are_on_only_for_linux_in_hyprland() {
-        for t in ALL {
-            assert!(!shortcuts(t, false));
+    fn shortcuts_are_on_off_linux_and_in_hyprland() {
+        assert!(!shortcuts(ALL[0], false) && !shortcuts(ALL[1], false));
+        assert!(shortcuts(ALL[0], true) && shortcuts(ALL[1], true));
+        for hypr in [false, true] {
+            assert!(shortcuts(ALL[2], hypr) && shortcuts(ALL[3], hypr));
         }
-        assert!(shortcuts(ALL[0], true));
-        assert!(shortcuts(ALL[1], true));
-        assert!(!shortcuts(ALL[2], true));
-        assert!(!shortcuts(ALL[3], true));
     }
 
     #[test]
@@ -229,58 +262,69 @@ mod tests {
         };
         for (t, arch) in [(ALL[0], "x86_64"), (ALL[1], "aarch64")] {
             let c = can_on(t);
-            let has_sd = sd_asset(variant_on(&m, arch), arch).is_some();
+            let has_sd = sd_asset(variant_on(&m, arch, t.os), arch, t.os).is_some();
             assert_eq!(c.draw.is_none(), has_sd, "{arch}");
-            assert_eq!(c.get_browser.is_none(), fetch::get_offered(arch), "{arch}");
+            assert_eq!(c.get_browser.is_none(), fetch::get_offered(t), "{arch}");
         }
         assert_eq!(can_on(ALL[1]).draw, Some(NO_DRAW));
         assert_eq!(can_on(ALL[1]).get_browser, Some(fetch::INSTALL_CHROMIUM));
         assert_eq!(
-            fetch::no_browser_line("aarch64", None),
+            fetch::no_browser_line(ALL[1], None),
             fetch::INSTALL_CHROMIUM
         );
     }
 
     #[test]
-    fn mac_and_windows_rows_as_built_so_far() {
+    fn mac_and_windows_rows_are_the_final_table() {
         assert_eq!(
             can_on(ALL[2]),
             Can {
-                draw: Some("Draw is not on macOS yet."),
-                voice: Some("Read aloud and Talk are not on macOS yet."),
-                browse: Some("Browse is not on macOS yet."),
+                draw: None,
+                voice: None,
+                browse: None,
                 get_browser: None,
-                saved_logins: Some("Saved logins are not on macOS yet."),
-                code: Some("The workshop is not on macOS yet."),
+                saved_logins: None,
+                code: None,
                 private_desk: Some(
                     "There is no private desk on macOS: Use this computer works on your screen."
                 ),
-                your_screen: Some("Use this computer is not on macOS yet."),
+                your_screen: None,
                 start_with_computer: Some("Starting with the computer is not on macOS yet."),
                 sandbox: Sandbox::SandboxExec,
-                talk_over: Some("Talking over an answer needs headphones on macOS."),
+                talk_over: None,
                 stop_keys: "Cmd+Esc",
             }
         );
         assert_eq!(
             can_on(ALL[3]),
             Can {
-                draw: Some("Draw is not on Windows yet."),
-                voice: Some("Read aloud and Talk are not on Windows yet."),
-                browse: Some("Browse is not on Windows yet."),
+                draw: None,
+                voice: None,
+                browse: None,
                 get_browser: None,
-                saved_logins: Some("Saved logins are not on Windows yet."),
-                code: Some("The workshop is not on Windows yet."),
+                saved_logins: None,
+                code: None,
                 private_desk: Some(
                     "There is no private desk on Windows: Use this computer works on your screen."
                 ),
-                your_screen: Some("Use this computer is not on Windows yet."),
+                your_screen: None,
                 start_with_computer: Some("Starting with the computer is not on Windows yet."),
                 sandbox: Sandbox::None,
                 talk_over: Some("Talking over an answer needs headphones on Windows."),
                 stop_keys: "Ctrl+Alt+Esc",
             }
         );
+    }
+
+    #[test]
+    fn draw_works_on_mac_and_windows_now() {
+        for os in [Os::Macos, Os::Windows] {
+            let t = Target {
+                os,
+                arch: Arch::X86_64,
+            };
+            assert_eq!(can_on(t).draw, None);
+        }
     }
 
     #[test]

@@ -1,6 +1,8 @@
 // Use this computer in the panel: its tray. Private desk (the default) or Your screen, the person's
 // own. Start the desk or stop it, the screen as the model last saw it (small, a tap enlarges it),
-// "Looking at ..." while it looks, and Stop (Super+Esc on Your screen).
+// "Looking at ..." while it looks, and Stop (Super+Esc on Your screen, Cmd+Esc on a Mac).
+// Where there is no private desk (a Mac) the tray is Your screen only, and it first says why
+// macOS will ask for Screen Recording and Accessibility.
 // Open an app: the person (never the model) starts an installed app on the desk.
 // The backend's words are untrusted: text only; the picture only as a PNG data URL.
 import { ic } from './look/icons.js';
@@ -15,10 +17,18 @@ const PNG = 'data:image/png;base64,';
  *  `onAsk()`: a card asks on Your screen and the tray has folded: bring the card into view. */
 export function setupComputer({ invoke, tell, onStop, onChange = () => {}, onAsk = () => {} }) {
   let up = false, starting = false, looking = null, yours = false, running = false;
+  // from can(): no private desk here, so Your screen only; the keys that stop a job
+  let screenOnly = false, stopKeys = 'Super+Esc', asked = false;
   const box = el('div', 'pc'), seen = el('img', 'seen'), look = el('p', 'looking'), help = el('p', 'help');
   const desk = el('button', 'act desk'), stop = el('button', 'act stop'), acts = el('div', 'acts');
   const apps = el('button', 'act apps', 'Open an app'), list = el('div', 'applist'), mode = el('div', 'mode');
   const superEsc = el('kbd', '', 'Super+Esc');
+  const perm = el('div', 'perm'), permLine = el('p'), permBtn = el('button', 'act');
+  permBtn.type = 'button';
+  perm.append(permLine, permBtn);
+  perm.hidden = true;
+  // after the why, Continue lets macOS ask; once asked, Try again reads it again
+  permBtn.addEventListener('click', () => { asked = true; access(true); });
   desk.type = stop.type = apps.type = 'button';
   list.hidden = true;
   stop.append(ic('stop', 'act-stop'), el('span', '', 'Stop'), superEsc);
@@ -34,7 +44,18 @@ export function setupComputer({ invoke, tell, onStop, onChange = () => {}, onAsk
   mode.setAttribute('role', 'group');
   mode.setAttribute('aria-label', 'Where Wilco works');
   acts.append(desk, apps, stop);
-  box.append(mode, help, seen, look, acts, list);
+  box.append(mode, help, perm, seen, look, acts, list);
+  /** Whether Wilco may see and act on this screen; the step that says what to do when not. */
+  async function access(ask) {
+    if (!screenOnly) return;
+    const why = await invoke('screen_access', { ask }).then(() => null, e => String(e));
+    perm.hidden = why === null;
+    if (why !== null) {
+      permLine.textContent = why;
+      permBtn.textContent = asked ? 'Try again' : 'Continue';
+    }
+    refit();
+  }
   async function choose(mine) {
     if (mine === yours || running) return;
     yours = mine;
@@ -80,13 +101,14 @@ export function setupComputer({ invoke, tell, onStop, onChange = () => {}, onAsk
   function paint() {
     const where = yours ? 'Your screen' : 'Private desk';
     for (const [mine, b] of modes) b.setAttribute('aria-pressed', String(mine === yours));
-    mode.hidden = running;
+    mode.hidden = running || screenOnly;
     const name = box.parentElement?.querySelector('.th .name');
     if (name) name.textContent = where;
-    help.textContent = yours ? SCREEN_HELP : HELP;
+    help.textContent = yours ? SCREEN_HELP.replace('Super+Esc', stopKeys) : HELP;
     look.textContent = yours ? 'Looking at your screen' : 'Looking at the private desk';
     seen.alt = `${yours ? 'Your screen' : 'The private desk'} as Wilco last saw it`;
     superEsc.hidden = !yours;
+    superEsc.textContent = stopKeys;
     desk.textContent = starting ? 'Starting the private desk' : up ? 'Stop it' : 'Start the private desk';
     desk.disabled = starting;
     desk.hidden = yours;
@@ -98,6 +120,7 @@ export function setupComputer({ invoke, tell, onStop, onChange = () => {}, onAsk
   }
   // the desk and the choice live in the app, not this page: asked again whenever they may have changed
   async function refresh() {
+    if (screenOnly) { paint(); onChange(); return access(false); }
     const [now, mine] = await Promise.all([invoke('desk_up').catch(() => null), invoke('screen_choice', {}).catch(() => null)]);
     if (starting) return;
     if (typeof now === 'boolean') up = now;
@@ -118,6 +141,14 @@ export function setupComputer({ invoke, tell, onStop, onChange = () => {}, onAsk
   return {
     open() { openTray(yours ? 'Your screen' : 'Private desk', t => t.append(box), 'monitor'); refresh(); },
     refresh,
+    /** What this computer can do (the platform's table): Your screen only where it has no
+     *  private desk, and its stop keys. No answer: as on Linux. */
+    can(c) {
+      screenOnly = !!c?.private_desk && !c?.your_screen;
+      if (typeof c?.stop_keys === 'string') stopKeys = c.stop_keys;
+      if (screenOnly) yours = true;
+      paint();
+    },
     get isOpen() { return box.isConnected; },
     /** Where a job works: the person's own screen (true) or the private desk. */
     get yours() { return yours; },

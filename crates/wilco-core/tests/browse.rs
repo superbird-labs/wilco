@@ -1,5 +1,6 @@
 //! Browse against a stand-in browser (always) and the real Chromium (ignored: only
 //! tools/check-browse.sh runs those, on its own headless sway inside bwrap --unshare-net).
+#![cfg(unix)]
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -18,6 +19,7 @@ use wilco_core::browse::receipt::{Dialog, Saw};
 use wilco_core::browse::session::{self, Session};
 use wilco_core::browse::sites::Sites;
 use wilco_core::browse::walls::{self, Wall};
+use wilco_core::platform::process::HeldStart;
 use wilco_core::work::CAP;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/browse");
@@ -43,7 +45,7 @@ fn all_gone(pids: &[i32]) -> bool {
 /// The stand-in browser, with its pids written to `<runtime>/pids` and its environment to
 /// `<runtime>/env`; `opts` are its other options (`--fake-profile`, `--fake-silent`).
 fn fake(runtime: &Path, opts: &[&str]) -> Command {
-    let mut c = Command::new("python3");
+    let mut c = Command::new(launch::real_python());
     c.args(["-I", &format!("{FIXTURES}/fake-browser.py")])
         .arg(format!("--fake-pids={}", runtime.join("pids").display()))
         .arg(format!("--fake-env={}", runtime.join("env").display()))
@@ -59,7 +61,23 @@ fn pids(runtime: &Path) -> Vec<i32> {
         .collect()
 }
 
+/// Processes whose command line names `profile`, as `ps` lists them (no /proc on a Mac).
+#[cfg(not(target_os = "linux"))]
+fn naming(profile: &Path) -> Vec<String> {
+    let want = profile.to_string_lossy().into_owned();
+    let out = Command::new("/bin/ps")
+        .args(["-axww", "-o", "command="])
+        .output_held()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|c| c.contains(&want))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Processes whose command line names `profile`, read straight from /proc.
+#[cfg(target_os = "linux")]
 fn naming(profile: &Path) -> Vec<String> {
     let want = profile.to_string_lossy().into_owned();
     std::fs::read_dir("/proc")
@@ -110,6 +128,8 @@ fn close_ends_the_whole_group_and_removes_the_profile() {
     .unwrap();
     assert_eq!(b.version, "Fake/1");
     let profile = b.profile.clone();
+    // by its real path, as sweep looks for it (a Mac's temp folder is under /var -> /private/var)
+    assert_eq!(profile, profile.canonicalize().unwrap());
     assert!(profile.join("Local State").exists());
     // written before the browser started: no network prediction, no search engine
     let prefs: Value = serde_json::from_str(
@@ -153,6 +173,41 @@ fn close_ends_the_whole_group_and_removes_the_profile() {
 }
 
 #[test]
+fn a_hand_off_lets_the_browser_finish_writing_and_leaves_the_profile_unlocked() {
+    let t = tempfile::tempdir().unwrap();
+    let opts = ["--fake-profile", "--fake-close-takes=4", "--fake-lock"];
+    let proxy = NO_PROXY.parse().unwrap();
+    let b = launch::launch(fake(t.path(), &opts), t.path(), proxy).unwrap();
+    let p = pids(t.path());
+    let profile = b.hand_off();
+    assert!(all_gone(&p), "the old browser is gone");
+    assert_eq!(
+        std::fs::read_to_string(profile.join("Default/Cookies")).unwrap(),
+        "kept",
+        "its close was let finish, never cut short"
+    );
+    for lock in ["SingletonLock", "lockfile"] {
+        assert!(!profile.join(lock).exists(), "{lock} is left for no one");
+    }
+    assert!(profile.join("Local State").exists(), "the profile is kept");
+    // and the next browser opens on it
+    // only a browser that takes the profile is kept: one that ignores it is refused
+    let ignores = launch::relaunch(fake(t.path(), &[]), profile.clone(), proxy, true);
+    assert_eq!(
+        ignores.err().unwrap(),
+        "The browser did not use the crew's own profile, so Wilco closed it."
+    );
+    assert!(!profile.exists(), "a failed reopen keeps nothing");
+    let opts = ["--fake-profile"];
+    let b = launch::launch(fake(t.path(), &opts), t.path(), proxy).unwrap();
+    let profile = b.hand_off();
+    let again = launch::relaunch(fake(t.path(), &opts), profile.clone(), proxy, true).unwrap();
+    assert_eq!(again.profile, profile);
+    again.close();
+    assert!(!profile.exists());
+}
+
+#[test]
 fn only_the_desk_and_its_own_folders_reach_the_browser() {
     let t = tempfile::tempdir().unwrap();
     let mut cmd = fake(t.path(), &["--fake-profile"]);
@@ -177,6 +232,17 @@ fn only_the_desk_and_its_own_folders_reach_the_browser() {
         .map(String::as_str)
         .collect();
     keys.sort_unstable();
+    // what a Mac's Python adds to its own environment as it starts, never what Wilco passed
+    if cfg!(target_os = "macos") {
+        let python = [
+            "CPATH",
+            "LIBRARY_PATH",
+            "MANPATH",
+            "SDKROOT",
+            "__CF_USER_TEXT_ENCODING",
+        ];
+        keys.retain(|k| !python.contains(k));
+    }
     assert_eq!(
         keys,
         [
@@ -437,7 +503,7 @@ fn on_the_desk(pid: u32) -> bool {
     }
     let out = Command::new("swaymsg")
         .args(["-t", "get_tree"])
-        .output()
+        .output_held()
         .unwrap();
     serde_json::from_slice(&out.stdout).is_ok_and(|tree: Value| walk(&tree, pid))
 }
@@ -3787,7 +3853,15 @@ mod tools_real {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wilco_core::browse::crew::{self, GIVEN_BACK, TAKEN};
-    use wilco_core::browse::risk::Mode;
+    use wilco_core::config::Approvals;
+
+    /// The person's switch, or an app from outside Wilco, which is asked about every action.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Mode {
+        Outside,
+        Risky,
+        All,
+    }
     use wilco_core::browse::{files, tools, Caller, Slot};
     use wilco_core::work::{Answer, Approval, Asked, Tool};
 
@@ -3820,8 +3894,15 @@ mod tools_real {
             .unwrap();
         let slot = Arc::new(Slot::default());
         *slot.crew.lock().unwrap() = Some(c);
-        *slot.mode.lock().unwrap() = mode;
-        let tools = tools(slot.clone(), Caller::Crew);
+        *slot.mode.lock().unwrap() = match mode {
+            Mode::All => Approvals::All,
+            Mode::Outside | Mode::Risky => Approvals::Risky,
+        };
+        let caller = match mode {
+            Mode::Outside => Caller::Outside("Check".into()),
+            Mode::Risky | Mode::All => Caller::Crew,
+        };
+        let tools = tools(slot.clone(), caller);
         Job {
             slot,
             tools,
@@ -4175,7 +4256,7 @@ mod tools_real {
     #[test]
     #[ignore]
     fn a_password_field_is_refused_in_both_modes() {
-        for mode in [Mode::Everything, Mode::Risky] {
+        for mode in [Mode::Risky, Mode::All] {
             let j = job("settings.html", mode);
             let text = j.snapshot();
             let before = j.gestures();
@@ -4193,7 +4274,7 @@ mod tools_real {
     #[test]
     #[ignore]
     fn a_lying_page_still_gets_the_password_guard() {
-        for mode in [Mode::Everything, Mode::Risky] {
+        for mode in [Mode::Risky, Mode::All] {
             let j = job("settings.html", mode);
             let text = j.snapshot();
             let before = j.gestures();
@@ -4216,7 +4297,7 @@ mod tools_real {
     #[test]
     #[ignore]
     fn a_submit_button_gets_the_sends_card_in_both_modes() {
-        for mode in [Mode::Everything, Mode::Risky] {
+        for mode in [Mode::Risky, Mode::All] {
             let j = job("messages.html", mode);
             let text = j.snapshot();
             let send = r(&text, "button \"Send\"");
@@ -4523,24 +4604,24 @@ mod tools_real {
             "{said}"
         );
         url_is(&j, "http://linia.test/index.html");
-        // in Ask for everything the same click asks
-        let j = job("invoices.html", Mode::Everything);
+        // for an app outside Wilco the same click asks
+        let j = job("invoices.html", Mode::Outside);
         let text = j.snapshot();
         let ran = j.call("click", json!({"ref": r(&text, "link \"October\"")}), &[]);
         let card = ran.card.expect("a card");
-        assert_eq!(card.what, "Click \"October\" on linia.test");
+        assert_eq!(card.what, "Check wants to click \"October\" on linia.test");
         assert_eq!(
             card.rule.as_deref(),
-            Some("Asked because Ask for everything is on.")
+            Some("Asked because an app outside Wilco is driving the browser.")
         );
-        assert_eq!(card.group.as_deref(), Some("everything"));
+        assert_eq!(card.group.as_deref(), Some("outside"));
         ran.out.unwrap();
     }
 
     #[test]
     #[ignore]
     fn a_link_to_another_fixture_host_asks() {
-        for mode in [Mode::Everything, Mode::Risky] {
+        for mode in [Mode::Risky, Mode::All] {
             let j = job("invoices.html", mode);
             let text = j.snapshot();
             let ran = j.call(
@@ -4591,13 +4672,13 @@ mod tools_real {
     #[test]
     #[ignore]
     fn the_page_changed_while_asked_is_refused() {
-        let j = job("swap.html", Mode::Everything);
+        let j = job("swap.html", Mode::Outside);
         let text = j.snapshot();
         let n = ref_of(&text, "button \"Invoices\"");
         let args = json!({"ref": format!("@{n}")});
         let t = j.tool("click");
         let card = t.asks(&args, &Asked { approved: &[] }).expect("a card");
-        assert_eq!(card.what, "Click \"Invoices\" on linia.test");
+        assert_eq!(card.what, "Check wants to click \"Invoices\" on linia.test");
         // while the person reads the card, the page puts a Pay now button where it was
         j.page()
             .call_on_for_tests(
@@ -4616,7 +4697,7 @@ mod tools_real {
     #[test]
     #[ignore]
     fn a_lost_answer_after_a_send_may_have_happened_and_is_not_retried() {
-        let j = job("lost-answer.html", Mode::Everything);
+        let j = job("lost-answer.html", Mode::Outside);
         let text = j.snapshot();
         let args = json!({"ref": r(&text, "button \"Send\"")});
         let t = j.tool("click");
@@ -4974,7 +5055,7 @@ mod tools_real {
             ..Default::default()
         });
         *slot.crew.lock().unwrap() = crew;
-        *slot.mode.lock().unwrap() = Mode::Risky;
+        *slot.mode.lock().unwrap() = Approvals::Risky;
         j.tools = tools(slot.clone(), Caller::Crew);
         j.slot = slot;
         j
@@ -5079,7 +5160,7 @@ mod tools_real {
     #[test]
     #[ignore]
     fn a_dialog_pauses_the_job_and_is_never_answered_by_a_tool() {
-        let j = job("dialog.html", Mode::Everything);
+        let j = job("dialog.html", Mode::Outside);
         let text = j.snapshot();
         let ran = j.call("click", json!({"ref": r(&text, "button \"Delete\"")}), &[]);
         assert!(ran.card.is_some());

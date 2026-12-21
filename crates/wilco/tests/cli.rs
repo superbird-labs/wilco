@@ -1,7 +1,13 @@
 //! The command line, run as a real process.
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::{
+    path::Path,
+    process::Child,
+    time::{Duration, Instant},
+};
+use wilco_core::platform::process::HeldStart;
 
 /// The binary with folders of its own, gone with the returned guard: a test
 /// never reads or moves the real ones, and no window reaches the real desktop.
@@ -29,13 +35,14 @@ fn env_of(c: &Command, key: &str) -> PathBuf {
         .unwrap()
 }
 
+#[cfg(target_os = "linux")]
 /// A stand-in for an old app still running: a process whose program is called `horse`.
 fn old_app(run: &Path) -> Child {
     let bin = run.join("horse");
     std::fs::copy("/usr/bin/sleep", &bin).unwrap();
     // another test's fork may hold the new copy open for a moment ("text file busy")
     let child = (0..50)
-        .find_map(|_| match Command::new(&bin).arg("30").spawn() {
+        .find_map(|_| match Command::new(&bin).arg("30").spawn_held() {
             Err(e) if e.raw_os_error() == Some(26) => {
                 std::thread::sleep(Duration::from_millis(20));
                 None
@@ -47,6 +54,7 @@ fn old_app(run: &Path) -> Child {
     child
 }
 
+#[cfg(target_os = "linux")]
 fn ended(child: &mut Child) -> bool {
     let until = Instant::now() + Duration::from_secs(5);
     while Instant::now() < until {
@@ -66,7 +74,7 @@ fn a_reader_that_stops_early_is_not_a_crash() {
         .arg("machine")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_held()
         .unwrap();
     drop(child.stdout.take());
     let out = child.wait_with_output().unwrap();
@@ -77,7 +85,7 @@ fn a_reader_that_stops_early_is_not_a_crash() {
 #[test]
 fn an_unknown_command_fails_and_lists_the_commands() {
     let (_t, mut c) = wilco();
-    let out = c.arg("nonsense").output().unwrap();
+    let out = c.arg("nonsense").output_held().unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -91,7 +99,7 @@ fn quit_with_nothing_running_says_so() {
     let (_t, mut c) = wilco();
     // a stale pid file from an app that is gone must not matter
     std::fs::write(env_of(&c, "XDG_RUNTIME_DIR").join("wilco.pid"), "999999999").unwrap();
-    let out = c.arg("quit").output().unwrap();
+    let out = c.arg("quit").output_held().unwrap();
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
@@ -99,11 +107,12 @@ fn quit_with_nothing_running_says_so() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn quit_stops_an_old_app_found_by_its_old_pid_file() {
     let (_t, mut c) = wilco();
     let mut old = old_app(&env_of(&c, "XDG_RUNTIME_DIR"));
-    let out = c.arg("quit").output().unwrap();
+    let out = c.arg("quit").output_held().unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
         "Stopping the older version of Wilco."
@@ -111,6 +120,7 @@ fn quit_stops_an_old_app_found_by_its_old_pid_file() {
     assert!(ended(&mut old), "the old app was not stopped");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_old_app_running_keeps_a_second_app_from_starting_and_its_folders_in_place() {
     let (_t, mut c) = wilco();
@@ -123,7 +133,7 @@ fn an_old_app_running_keeps_a_second_app_from_starting_and_its_folders_in_place(
     .unwrap();
     std::fs::create_dir_all(data.join("super-power-horse/sheets")).unwrap();
     let mut old = old_app(&env_of(&c, "XDG_RUNTIME_DIR"));
-    let out = c.arg("toggle").output().unwrap();
+    let out = c.arg("toggle").output_held().unwrap();
     let _ = old.kill();
     let _ = old.wait();
     assert!(!out.status.success());
@@ -138,6 +148,7 @@ fn an_old_app_running_keeps_a_second_app_from_starting_and_its_folders_in_place(
     assert!(data.join("super-power-horse/sheets").exists() && !data.join("wilco").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_first_start_moves_the_old_folders_and_keeps_the_key() {
     let (_t, mut c) = wilco();
@@ -154,7 +165,7 @@ fn the_first_start_moves_the_old_folders_and_keeps_the_key() {
         ),
     )
     .unwrap();
-    let out = c.arg("key").output().unwrap();
+    let out = c.arg("key").output_held().unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -174,7 +185,7 @@ fn the_first_start_moves_the_old_folders_and_keeps_the_key() {
 #[test]
 fn version_prints_the_package_version() {
     let (_t, mut c) = wilco();
-    let out = c.arg("--version").output().unwrap();
+    let out = c.arg("--version").output_held().unwrap();
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),

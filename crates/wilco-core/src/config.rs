@@ -3,10 +3,31 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// The person's own name, face and character line for one model.
+/// The person's one approval switch. Only the person sets it; nothing the model or a page
+/// says reaches it. Older saves load: Ask for everything is Ask for risky, and the Workshop's
+/// Free in the sandbox is Approve all.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Approvals {
+    #[default]
+    #[serde(alias = "everything")]
+    Risky,
+    #[serde(alias = "free")]
+    All,
+}
+
+impl Approvals {
+    pub fn label(self) -> &'static str {
+        match self {
+            Approvals::Risky => "Ask for risky",
+            Approvals::All => "Approve all",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Look {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,12 +68,24 @@ pub struct Config {
     /// Where pictures go; `~/Pictures/Wilco` when none.
     #[serde(default)]
     pub pictures_dir: Option<PathBuf>,
-    /// Browse's switch: Ask for everything until the person picks Ask for risky.
-    #[serde(default)]
-    pub browse_mode: crate::browse::risk::Mode,
+    /// The one approval switch, for the Workshop, Use this computer and Browse.
+    #[serde(default, alias = "browse_mode")]
+    pub approvals: Approvals,
     /// The person's name, face and line per exact model id.
     #[serde(default)]
     pub looks: BTreeMap<String, Look>,
+    /// The panel's shortcuts off Linux (Omarchy's own files hold them there); None: the defaults.
+    #[serde(default)]
+    pub shortcuts: Option<Shortcuts>,
+}
+
+/// Keys for asking and for talking out loud; None takes that shortcut away.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Shortcuts {
+    #[serde(default)]
+    pub ask: Option<String>,
+    #[serde(default)]
+    pub talk: Option<String>,
 }
 
 fn default_sleep() -> u32 {
@@ -103,17 +136,14 @@ pub fn load_or_create_at(path: &Path) -> Result<Config, String> {
                 sleep_minutes: default_sleep(),
                 models_at_once: default_at_once(),
                 pictures_dir: None,
-                browse_mode: Default::default(),
+                approvals: Approvals::default(),
                 looks: BTreeMap::new(),
+                shortcuts: None,
             };
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)
+            let mut f = crate::platform::fs::create_private(path)
                 .map_err(|e| format!("Could not save settings to {}: {e}", path.display()))?;
             f.write_all(serde_json::to_string_pretty(&c).unwrap().as_bytes())
                 .map_err(|e| e.to_string())?;
@@ -131,11 +161,7 @@ fn update_at(path: &Path, change: impl FnOnce(&mut Config)) -> Result<(), String
     change(&mut c);
     let tmp = path.with_extension("json.tmp");
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
+    let mut f = crate::platform::fs::create_private(&tmp)
         .map_err(|e| format!("Could not save settings to {}: {e}", tmp.display()))?;
     f.write_all(serde_json::to_string_pretty(&c).unwrap().as_bytes())
         .and_then(|_| f.sync_all())
@@ -207,13 +233,21 @@ pub fn set_engine(sleep_minutes: u32, models_at_once: u8) -> Result<(), String> 
     set_engine_at(&config_path(), sleep_minutes, models_at_once)
 }
 
-/// Browse's switch, from now on.
-pub fn set_browse_mode_at(path: &Path, mode: crate::browse::risk::Mode) -> Result<(), String> {
-    update_at(path, |c| c.browse_mode = mode)
+/// The approval switch, from now on.
+pub fn set_approvals_at(path: &Path, a: Approvals) -> Result<(), String> {
+    update_at(path, |c| c.approvals = a)
 }
 
-pub fn set_browse_mode(mode: crate::browse::risk::Mode) -> Result<(), String> {
-    set_browse_mode_at(&config_path(), mode)
+pub fn set_approvals(a: Approvals) -> Result<(), String> {
+    set_approvals_at(&config_path(), a)
+}
+
+pub fn set_shortcuts_at(path: &Path, keys: Shortcuts) -> Result<(), String> {
+    update_at(path, |c| c.shortcuts = Some(keys))
+}
+
+pub fn set_shortcuts(keys: Shortcuts) -> Result<(), String> {
+    set_shortcuts_at(&config_path(), keys)
 }
 
 /// Pictures go to `dir` from now on.
@@ -307,6 +341,7 @@ pub fn merged_aliases(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -318,6 +353,7 @@ mod tests {
         let c = load_or_create_at(&p).unwrap();
         assert_eq!(c.models_dir, Path::new("/somewhere/models"));
         assert_eq!(c.key, key);
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
@@ -331,10 +367,24 @@ mod tests {
         let c = load_or_create_at(&p).unwrap();
         assert!(c.key.starts_with("wilco-"));
         assert_eq!(c.gateway_port, 4321);
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn shortcuts_are_kept_and_an_old_file_has_none() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        assert_eq!(load_or_create_at(&p).unwrap().shortcuts, None);
+        let keys = Shortcuts {
+            ask: Some("Cmd+Shift+Space".into()),
+            talk: None,
+        };
+        set_shortcuts_at(&p, keys.clone()).unwrap();
+        assert_eq!(load_or_create_at(&p).unwrap().shortcuts, Some(keys));
     }
 
     #[test]
@@ -372,6 +422,7 @@ mod tests {
         let back = load_or_create_at(&p).unwrap();
         assert_eq!(back.key, c.key);
         assert_eq!(back.aliases.unwrap()["talk"], "lfm3-1.7b");
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
@@ -451,15 +502,33 @@ mod tests {
     }
 
     #[test]
-    fn old_configs_load_without_browse_mode() {
-        use crate::browse::risk::Mode;
+    fn old_configs_load_with_one_approval_switch() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("config.json");
         std::fs::write(&p, r#"{"key": "fox-old"}"#).unwrap();
-        assert_eq!(load_or_create_at(&p).unwrap().browse_mode, Mode::Everything);
-        set_browse_mode_at(&p, Mode::Risky).unwrap();
+        assert_eq!(load_or_create_at(&p).unwrap().approvals, Approvals::Risky);
+        // Browse's old switch: Ask for everything is Ask for risky now
+        for old in ["everything", "risky"] {
+            std::fs::write(
+                &p,
+                format!(r#"{{"key": "fox-old", "browse_mode": "{old}"}}"#),
+            )
+            .unwrap();
+            assert_eq!(
+                load_or_create_at(&p).unwrap().approvals,
+                Approvals::Risky,
+                "{old}"
+            );
+        }
+        set_approvals_at(&p, Approvals::All).unwrap();
         let c = load_or_create_at(&p).unwrap();
-        assert_eq!((c.browse_mode, c.key.as_str()), (Mode::Risky, "fox-old"));
+        assert_eq!((c.approvals, c.key.as_str()), (Approvals::All, "fox-old"));
+        // the Workshop's old modes, as job records and projects saved them
+        let read = |w: &str| serde_json::from_str::<Approvals>(w).unwrap();
+        assert_eq!(read(r#""everything""#), Approvals::Risky);
+        assert_eq!(read(r#""free""#), Approvals::All);
+        assert_eq!(serde_json::to_string(&Approvals::All).unwrap(), r#""all""#);
+        assert_eq!(Approvals::All.label(), "Approve all");
     }
 
     #[test]

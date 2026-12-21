@@ -12,7 +12,8 @@ import { icl } from './icons.js';
 import { setupCrew, drawGauge, nameOf } from './crew.js';
 import { setupLookEdit } from './look-edit.js';
 import { setupSettings, sleepNote } from './settings.js';
-import { setupWorkshop, MODES } from './workshop.js';
+import { setupWorkshop } from './workshop.js';
+import { APPROVALS } from './approvals.js';
 import { diffRows, codeRows } from './shop-code.js';
 import { ansi } from './shop-term.js';
 import { langOf } from './highlight.js';
@@ -436,41 +437,9 @@ async function show(id, focus) {
   sheet.scrollTop = 0;
 }
 
-/* Redo works on the workshop's open project: it opens this one first, found by its id.
-   What that would end (another project's shell or unsaved edit, this one's shell) is
-   said first, and the person goes on only by Redo anyway. */
-async function redoJob(s, w) {
-  side.querySelector('.redo-ask')?.remove();
-  const r = (await invoke('workshop_projects'))?.projects?.find(x => x.id === w.project_id);
-  if (!r) throw GONE;
-  const now = await invoke('workshop_view').catch(() => null);
-  const other = now && now.id !== r.id;
-  const warn = [];
-  if (other) warn.push(`${now.name} is open in the workshop. Redo opens ${r.name} there instead.`);
-  if (other && now.shell) warn.push(`Your shell in ${now.name} stops, and whatever runs in it ends.`);
-  if (shop.unsaved()) warn.push('What you typed in the pinned file and did not save is lost.');
-  if (!other && now?.shell) warn.push(SHELL_STOPS);
-  const run = async () => {
-    await invoke('workshop_open', { path: r.path });
-    // only a shell the person was told about may be stopped; one started since makes the backend say so
-    await invoke('workshop_redo', { job: w.job, shell: !other && !!now?.shell });
-    await load(s.id);
-  };
-  if (!warn.length) return run();
-  const anyway = act('again', 'Redo anyway', async () => { box.remove(); await run(); });
-  anyway.className = 'b-btn b-secondary';
-  const cancel = el('button', { type: 'button', className: 'b-btn b-quiet' }, 'Cancel');
-  const box = el('div', { className: 'redo-ask' }, ...warn.map(t => el('p', { className: 'warn', textContent: t })), el('div', { className: 'row2' }, anyway, cancel));
-  cancel.addEventListener('click', () => box.remove());
-  side.querySelector('.col2')?.after(box);
-  anyway.focus();
-}
-
 /* a workshop job's page (s16 G): each step, an edit folding out to its diff in the code face */
 const STEPS = 300, LEFT = 5;
-const modeLabel = m => MODES[m]?.[1] ?? 'A mode this Wilco does not know';
-const GONE = 'This project is no longer in the workshop. Open its folder there, then Redo again.';
-const SHELL_STOPS = 'Your shell in the terminal stops first, and whatever runs in it ends.';
+const modeLabel = m => APPROVALS[m]?.[1] ?? 'A setting this Wilco does not know';
 function shopStep(s, t) {
   const li = el('li', { className: `st${t.failed ? ' fail' : ''}` }, el('span', { className: 'tile' }, icl(t.failed ? 'x' : t.tool === 'ask' ? 'shield' : t.tool)));
   const time = el('time', { textContent: t.failed || !t.ms ? '' : `${(t.ms / 1000).toFixed(1)} s` });
@@ -511,7 +480,7 @@ function shopAside(s, w, kids) {
   const files = w.files ?? [], n = files.length + (w.more_files ?? 0), sum = k => files.reduce((a, f) => a + f[k], 0);
   const asked = { 0: 'never asked', 1: 'asked once', 2: 'asked twice' }[w.asked] ?? `asked ${w.asked} times`;
   const log = s.files?.includes('commands.log'), left = w.left_out ?? [];
-  out.push(factList([['Project', w.project], ['Mode', `${modeLabel(w.mode)}, ${asked}`], ['Files', n ? `${n} changed, +${sum('added')} −${sum('removed')}` : 'None changed'],
+  out.push(factList([['Project', w.project], ['Approvals', `${modeLabel(w.mode)}, ${asked}`], ['Files', n ? `${n} changed, +${sum('added')} −${sum('removed')}` : 'None changed'],
     ['Commands', w.commands ? `${w.commands}${log ? ', the full log on disk' : ''}` : 'None'], ['Tests', w.tests],
     ['Left out', [...left.slice(0, LEFT), left.length > LEFT && `and ${left.length - LEFT} more`].filter(Boolean).join(' ')]]));
   const acts = [];
@@ -528,7 +497,6 @@ function shopAside(s, w, kids) {
     b.setAttribute('aria-pressed', 'false');
     acts.push(b);
   }
-  if (e?.state === 'undone') acts.push(act('again', 'Redo this job', () => redoJob(s, w)));
   // the house buttons: the way back to the project first, the rest quiet
   acts.forEach((b, i) => { b.className = `b-btn ${i || !w.project_id ? 'b-quiet' : 'b-secondary'}`; });
   if (acts.length) out.push(el('div', { className: 'col2' }, ...acts));

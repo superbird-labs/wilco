@@ -8,7 +8,13 @@ use std::time::Instant;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use wilco_core::ask::Piece;
+#[cfg(not(target_os = "linux"))]
+use wilco_core::computer;
+#[cfg(target_os = "linux")]
 use wilco_core::computer::{self, Desk};
+/// Off Linux the person's own screen, through its driver.
+#[cfg(not(target_os = "linux"))]
+type Desk = dyn wilco_core::driver::Driver;
 use wilco_core::docs::Doc;
 use wilco_core::fit;
 use wilco_core::sheets::{Attached, Sheet, StepRecord};
@@ -23,6 +29,7 @@ pub(crate) struct Working {
     /// It works on the private desk: stopping the desk stops it.
     pub(crate) on_desk: bool,
     /// The workshop: the person's words, each given to the model before its next turn.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) notes: Option<mpsc::Sender<String>>,
 }
 
@@ -100,7 +107,7 @@ fn job_now(
     tools: bool,
     messages: &[(String, String)],
     held: &Mutex<Vec<Held>>,
-    desk: Option<Arc<Desk>>,
+    desk: Option<(Arc<Desk>, computer::Switch)>,
 ) -> Result<work::Job, String> {
     job_for(
         kind,
@@ -145,6 +152,7 @@ fn without_tools(eyes: bool, fallback: Result<String, String>) -> Result<(String
 
 const NO_DESK: &str = "Start the private desk first.";
 
+#[cfg(target_os = "linux")]
 /// Why a job of `kind` cannot run without the desk: asked before any model is picked or
 /// checked. Browse starts the desk itself; a job on `yours` (the person's own screen) needs none.
 fn no_computer(kind: &str, desk_up: bool, yours: bool) -> Option<&'static str> {
@@ -209,16 +217,16 @@ fn job_for(
     tools: bool,
     messages: &[(String, String)],
     held: &[Held],
-    desk: Option<Arc<Desk>>,
+    desk: Option<(Arc<Desk>, computer::Switch)>,
 ) -> Result<work::Job, String> {
     if kind == "computer" {
-        let desk = desk.ok_or(NO_DESK)?;
+        let (desk, sw) = desk.ok_or(NO_DESK)?;
         let msgs = computer_messages(messages)?;
         return Ok(work::Job {
             model: model.into(),
-            system: computer_system(desk.real),
+            system: computer_system(wilco_core::driver::Driver::real(&*desk)),
             messages: msgs,
-            tools: computer::tools(desk),
+            tools: computer::tools(desk, sw),
             ctx,
             // each action wants a look before it: the actions are the limit here
             max_turns: 2 * work::MAX_ACTIONS,
@@ -411,11 +419,35 @@ fn start_work(
     if !matches!(kind.as_str(), "documents" | "computer" | "browse") {
         return Err(format!("There is no job called \"{kind}\"."));
     }
-    let desk_up = state.desk.lock().unwrap().is_some();
-    let yours = kind == "computer" && state.yours.load(Ordering::SeqCst);
-    if let Some(why) = no_computer(&kind, desk_up, yours) {
-        return Err(why.into());
-    }
+    #[cfg(target_os = "linux")]
+    let yours = {
+        let desk_up = state.desk.lock().unwrap().is_some();
+        let yours = kind == "computer" && state.yours.load(Ordering::SeqCst);
+        if let Some(why) = no_computer(&kind, desk_up, yours) {
+            return Err(why.into());
+        }
+        yours
+    };
+    // the platform's table turned these off: the panel does not offer them
+    #[cfg(not(target_os = "linux"))]
+    let yours = {
+        let c = wilco_core::platform::can();
+        let off = match kind.as_str() {
+            "computer" => c.private_desk.and(c.your_screen),
+            "browse" => c.browse,
+            _ => None,
+        };
+        if let Some(why) = off {
+            return Err(why.into());
+        }
+        // no private desk here: Use this computer works on the person's own screen
+        let yours = kind == "computer";
+        #[cfg(target_os = "macos")]
+        if yours {
+            mac_ready(false)?;
+        }
+        yours
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, answers) = mpsc::channel();
     let started = Instant::now();
@@ -433,15 +465,34 @@ fn start_work(
             notes: None,
         },
     )?;
+    #[cfg(target_os = "linux")]
     before_job(&state, &kind);
     // any job that starts lets the kept one go; only Go on of that same job continues it
     let kept = state.kept.lock().unwrap().take();
     state.busy.fetch_add(1, Ordering::SeqCst);
     status::board().poke();
+    #[cfg(not(target_os = "linux"))]
+    let end_app = app.clone();
     let end = move |state: &Shared| {
         // the person's own screen is held only while its job runs, and Super+Esc is theirs again
+        #[cfg(target_os = "linux")]
         state.screen.lock().unwrap().take();
+        #[cfg(target_os = "linux")]
         state.stop_key.lock().unwrap().take();
+        #[cfg(not(target_os = "linux"))]
+        let _ = stop_key(&end_app, false);
+        // done, failed or stopped: the app's windows come back once (on a Mac the app is
+        // still hidden from the last step: it shows again with them)
+        #[cfg(not(target_os = "linux"))]
+        let came_back = APP_AWAY.back(|w| {
+            let _ = w.show();
+        });
+        #[cfg(target_os = "macos")]
+        if came_back {
+            let _ = end_app.show();
+        }
+        #[cfg(target_os = "windows")]
+        let _ = came_back;
         *state.working.lock().unwrap() = None;
         let_go(state, started);
         state.busy.fetch_sub(1, Ordering::SeqCst);
@@ -450,8 +501,9 @@ fn start_work(
     let (port, key) = state.link();
     // a Browse job starts the private desk when it is not up
     let desk_up = match browse {
+        #[cfg(target_os = "linux")]
         true => desk_now(&state).map(|_| ()),
-        false => Ok(()),
+        _ => Ok(()),
     };
     let picked = desk_up
         .and_then(|_| pick(&state, port, &key, eyes, &on, &stop, started))
@@ -463,16 +515,37 @@ fn start_work(
         .and_then(|(m, fit)| {
             let ctx = ctx_of(&state, &m);
             // Your screen: the person's own, for this job only, with Super+Esc to stop it
+            #[cfg(target_os = "linux")]
             let desk = match yours {
                 true => Some(your_screen(app)?),
                 false => state.desk.lock().unwrap().as_ref().map(|d| d.desk.clone()),
             };
-            *state.screen.lock().unwrap() = desk.clone().filter(|d| d.real);
+            #[cfg(target_os = "linux")]
+            {
+                *state.screen.lock().unwrap() = desk.clone().filter(|d| d.real);
+            }
+            #[cfg(not(target_os = "linux"))]
+            let desk: Option<Arc<Desk>> = match yours {
+                true => Some(own_screen(app)?),
+                false => None,
+            };
             let tools = fit.is_some();
             let (mut job, signed_out) = match browse {
-                true => browse_job(&state, &m, ctx, &messages, desk)?,
-                false => (
-                    job_now(&kind, &m, ctx, tools, &messages, &state.attached, desk)?,
+                #[cfg(target_os = "linux")]
+                true => browse_job(&state, &m, ctx, &messages, &*desk.ok_or(NO_DESK)?)?,
+                // no private desk on a Mac: the crew's browser runs headless
+                #[cfg(not(target_os = "linux"))]
+                true => browse_job(&state, &m, ctx, &messages, &())?,
+                _ => (
+                    job_now(
+                        &kind,
+                        &m,
+                        ctx,
+                        tools,
+                        &messages,
+                        &state.attached,
+                        desk.map(|d| (d, state.approvals().clone())),
+                    )?,
                     None,
                 ),
             };
@@ -598,12 +671,13 @@ fn start_work(
     Ok(model)
 }
 
+#[cfg(target_os = "linux")]
 /// The marker a Super+Esc bind leaves while it is on (see `wilco_core::screen`).
 pub(crate) fn stop_marker() -> Option<std::path::PathBuf> {
-    let rt = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
-    Some(std::path::Path::new(&rt).join("wilco/stop-key"))
+    Some(wilco_core::platform::fs::runtime_dir()?.join("wilco/stop-key"))
 }
 
+#[cfg(target_os = "linux")]
 /// The person's own screen for one job, and Super+Esc bound to stop it (held in
 /// `Shared::stop_key` until the job ends). The panel steps aside while each look and action
 /// runs, and the bind is added again first when the desktop lost it (a reload).
@@ -628,6 +702,140 @@ fn your_screen(app: &AppHandle) -> Result<Arc<Desk>, String> {
     Ok(Arc::new(desk))
 }
 
+/// macOS was asked for Screen Recording and Accessibility since Wilco started: after the
+/// explanation, the person's Continue.
+#[cfg(target_os = "macos")]
+static MAC_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a Mac lets Wilco see and act on its screen; only `ask` (the person's Continue or
+/// Try again) asks macOS for what is missing, never a job's start. The line says what to do
+/// when it does not.
+#[cfg(target_os = "macos")]
+fn mac_ready(ask: bool) -> Result<(), String> {
+    use wilco_core::platform::screen_perm::{ready, Ready, WAITING};
+    if ask {
+        MAC_ASKED.store(true, Ordering::SeqCst);
+    }
+    let probe = wilco_core::platform::screen_mac::probe();
+    match ready(&probe, ask) {
+        Ready::Yes => Ok(()),
+        // explained once already: where to turn them on
+        Ready::Explain(_) if MAC_ASKED.load(Ordering::SeqCst) => Err(WAITING.into()),
+        Ready::Explain(line) | Ready::Waiting(line) => Err(line.into()),
+    }
+}
+
+/// Your screen on a Mac: whether Wilco may see and act on it, with the line that says what to
+/// do when not; `ask` asks macOS (after the person read why). Only Linux has the private desk.
+#[tauri::command]
+pub fn screen_access(ask: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return mac_ready(ask);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ask;
+        Ok(())
+    }
+}
+
+/// Takes the stop `keys` unless this Wilco holds them already (`ours`), through `register`.
+/// Ok(true): taken now. Another app holding them: the line, and the job must not start.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn hold_stop<E>(
+    keys: &str,
+    ours: bool,
+    register: impl FnOnce() -> Result<(), E>,
+) -> Result<bool, String> {
+    if ours {
+        return Ok(false);
+    }
+    register()
+        .map(|_| true)
+        .map_err(|_| wilco_core::platform::screen_perm::stop_taken(keys))
+}
+
+/// The stop keys stop the job while it runs (`on`), set again when lost (new panel keys let
+/// all go), and let go when the job ends. Only what this set is let go: the person's stay.
+/// Held by another app: the line, and nothing may act.
+#[cfg(not(target_os = "linux"))]
+fn stop_key(app: &AppHandle, on: bool) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    static HELD: AtomicBool = AtomicBool::new(false);
+    // as the shortcut plugin reads them: "Cmd+Esc", "Ctrl+Alt+Esc"
+    let keys = wilco_core::platform::can().stop_keys;
+    let g = app.global_shortcut();
+    if !on {
+        if HELD.swap(false, Ordering::SeqCst) {
+            let _ = g.unregister(keys);
+        }
+        return Ok(());
+    }
+    let taken = hold_stop(keys, g.is_registered(keys), || {
+        g.on_shortcut(keys, |app, _, e| {
+            if e.state == ShortcutState::Pressed {
+                crate::app::stop_answer(&app.state::<Shared>());
+            }
+        })
+    })?;
+    if taken {
+        HELD.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// Wilco's app windows put away during a Your screen job, back when it ends.
+#[cfg(not(target_os = "linux"))]
+static APP_AWAY: wilco_core::platform::screen_perm::PutAway<tauri::WebviewWindow> =
+    wilco_core::platform::screen_perm::PutAway::new();
+
+/// The person's own screen for one job, with the stop keys to stop it. Wilco's panel steps
+/// aside (on a Mac Wilco also hides, so the person's app is in front again) while each look
+/// and action runs; nothing acts unless the panel is confirmed hidden.
+#[cfg(not(target_os = "linux"))]
+fn own_screen(app: &AppHandle) -> Result<Arc<Desk>, String> {
+    let a = app.clone();
+    let aside = move |away: bool| {
+        if away {
+            crate::panel::aside(&a, true, std::time::Duration::from_millis(250))?;
+            // the full app's windows: away until the job ends, never back between actions
+            let shown = a
+                .webview_windows()
+                .into_values()
+                .filter(|w| w.label() != "panel" && w.is_visible().unwrap_or(false));
+            APP_AWAY.away(shown, |w| {
+                w.hide().map_err(|_| crate::panel::NOT_ASIDE.to_string())
+            })?;
+            #[cfg(target_os = "macos")]
+            a.hide().map_err(|_| crate::panel::NOT_ASIDE.to_string())?;
+            // the hide runs on the main thread later: Wilco seen gone from the screen and from
+            // the front, or nothing acts
+            #[cfg(target_os = "macos")]
+            let shown = wilco_core::platform::screen_mac::MacScreen::wilco_shown;
+            #[cfg(target_os = "windows")]
+            let shown = wilco_core::platform::screen_win::WinScreen::wilco_shown;
+            if !wilco_core::platform::screen_perm::gone_within(
+                shown,
+                std::time::Duration::from_secs(2),
+            ) {
+                return Err(crate::panel::NOT_ASIDE.into());
+            }
+            return stop_key(&a, true);
+        }
+        #[cfg(target_os = "macos")]
+        if crate::panel::OPEN.load(Ordering::SeqCst) {
+            let _ = a.show();
+        }
+        crate::panel::aside(&a, false, std::time::Duration::ZERO)
+    };
+    #[cfg(target_os = "macos")]
+    let screen = wilco_core::platform::screen_mac::MacScreen::new(aside);
+    #[cfg(target_os = "windows")]
+    let screen = wilco_core::platform::screen_win::WinScreen::new(aside);
+    stop_key(app, true)?;
+    Ok(Arc::new(screen))
+}
+
+#[cfg(target_os = "linux")]
 /// At start: a Super+Esc that a crashed Wilco left on this desktop goes.
 pub(crate) fn clear_stop_key() {
     use wilco_core::screen;
@@ -638,6 +846,7 @@ pub(crate) fn clear_stop_key() {
     screen::clear_left(&marker, now.as_ref(), |ipc| screen::runner(ipc.clone()));
 }
 
+#[cfg(target_os = "linux")]
 /// The tray's choice: Your screen (true) or the private desk; `yours` sets it. Private desk
 /// unless the person picks Your screen, each time Wilco starts.
 #[tauri::command]
@@ -648,6 +857,7 @@ pub fn screen_choice(yours: Option<bool>, state: State<Shared>) -> bool {
     state.yours.load(Ordering::SeqCst)
 }
 
+#[cfg(target_os = "linux")]
 /// A Use this computer job closes the crew's browser first: pixel clicks never land in a
 /// signed-in browser.
 fn before_job(state: &Shared, kind: &str) {
@@ -674,15 +884,14 @@ pub(crate) fn claim(state: &Shared, started: Instant, w: Working) -> Result<(), 
 }
 
 /// The Browse job: the task alone, with where the crew's browser is when it is open, on the
-/// crew's browser (opened on the desk when none is).
+/// crew's browser (opened on `place` when none is).
 fn browse_job(
     state: &Shared,
     model: &str,
     ctx: u32,
     messages: &[(String, String)],
-    desk: Option<Arc<Desk>>,
+    place: &crate::browse::Place,
 ) -> Result<(work::Job, Option<String>), String> {
-    let desk = desk.ok_or(NO_DESK)?;
     let task = computer_messages(messages)?;
     let open_on = state
         .browse
@@ -692,7 +901,7 @@ fn browse_job(
         .as_ref()
         .and_then(|c| c.open_on());
     let words = messages.last().map_or("", |(_, t)| t.as_str());
-    let signed_out = crate::browse::crew_for_job(state, &desk, words)?;
+    let signed_out = crate::browse::crew_for_job(state, place, words)?;
     // the model hears it started signed out in the same message as the task
     let said: Vec<String> = [open_on, signed_out.clone()]
         .into_iter()
@@ -785,7 +994,11 @@ pub(crate) fn pick(
     let routes = state.shelf.routes();
     let (aliases, engine) = {
         let r = routes.read().unwrap();
-        (r.aliases.clone(), r.tts.with_file_name("llama-server"))
+        (
+            r.aliases.clone(),
+            r.tts
+                .with_file_name(wilco_core::engines::bin("llama-server")),
+        )
     };
     let local = state.shelf.local.lock().unwrap().clone();
     // checked in this job, so a result that could not be written is not checked again
@@ -958,7 +1171,22 @@ fn page_of(held: &[Held], name: &str, n: u32) -> Result<String, String> {
 /// The file chooser for documents: only the kinds Wilco reads. Empty when closed.
 #[tauri::command]
 pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
+    #[cfg(not(target_os = "linux"))]
+    let picked: Vec<std::path::PathBuf> = {
+        use tauri_plugin_dialog::DialogExt;
+        app.dialog()
+            .file()
+            .set_title("Add documents")
+            .add_filter("Text, PDF and Word files", &["txt", "md", "pdf", "docx"])
+            .blocking_pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| f.into_path().ok())
+            .collect()
+    };
+    #[cfg(target_os = "linux")]
     let (tx, rx) = mpsc::channel();
+    #[cfg(target_os = "linux")]
     app.run_on_main_thread(move || {
         use gtk::prelude::*;
         let d = gtk::FileChooserNative::new(
@@ -983,6 +1211,7 @@ pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
         let _ = tx.send(picked);
     })
     .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
     let picked = rx.recv().map_err(|e| e.to_string())?;
     Ok(picked
         .iter()
@@ -994,14 +1223,7 @@ pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
 #[tauri::command]
 pub fn open_attached(name: String, state: State<Shared>) -> Result<(), String> {
     let p = attached_path(&state.attached.lock().unwrap(), &name)?;
-    std::process::Command::new("xdg-open")
-        .arg(&p)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|mut c| drop(std::thread::spawn(move || c.wait()))) // reaped when it closes
-        .map_err(|e| format!("Could not open the file: {e}"))
+    wilco_core::platform::fs::open_path(&p).map_err(|e| format!("Could not open the file: {e}"))
 }
 
 /// A cited page of document `name`, as Wilco read it.
@@ -1039,21 +1261,25 @@ pub async fn tools_available(app: AppHandle) -> Vec<ToolState> {
             .resolve("work")
             .or_else(|_| state.shelf.resolve("talk"))
             .ok();
+        #[cfg(target_os = "linux")]
         let eyes =
             computer::desk_missing().map_or_else(|| model_for(&state, true), |w| Err((w, false)));
+        // the platform's table says what is missing here
+        #[cfg(not(target_os = "linux"))]
+        let eyes = model_for(&state, true);
+        let (sandbox, place) = (
+            crate::workshop::sandbox_why(),
+            crate::workshop::last_project(),
+        );
         let browser = crate::browse::browser().is_some();
         let mut v = tools_here(
             who,
             eyes,
             browser,
-            wilco_core::browse::fetch::get_offered(std::env::consts::ARCH),
+            wilco_core::browse::fetch::get_offered(wilco_core::platform::Target::HERE),
             &crate::browse::no_browser_line(),
         );
-        v.push(code_tool(
-            crate::workshop::sandbox_why(),
-            model_for(&state, false),
-            crate::workshop::last_project(),
-        ));
+        v.push(code_tool(sandbox, model_for(&state, false), place));
         apply_can(&mut v, &wilco_core::platform::can());
         v
     })
@@ -1115,7 +1341,11 @@ fn model_for(state: &Shared, eyes: bool) -> Result<String, (&'static str, bool)>
     let (aliases, engine) = {
         let r = state.shelf.routes();
         let r = r.read().unwrap();
-        (r.aliases.clone(), r.tts.with_file_name("llama-server"))
+        (
+            r.aliases.clone(),
+            r.tts
+                .with_file_name(wilco_core::engines::bin("llama-server")),
+        )
     };
     let local = state.shelf.local.lock().unwrap().clone();
     model_from(
@@ -1184,6 +1414,7 @@ fn tools_here(
     v
 }
 
+#[cfg(target_os = "linux")]
 /// The private desk's last look, as the model saw it, with the place the newest approval
 /// asks to act on: a `data:image/png;base64,` URL, in memory only and never kept.
 /// Off the main thread: the picture is drawn and encoded here.
@@ -1198,7 +1429,7 @@ pub async fn desk_seen(app: AppHandle) -> Option<String> {
             None => state.desk.lock().unwrap().as_ref()?.desk.clone(),
         };
         use base64::Engine as _;
-        computer::seen(&desk).map(|png| {
+        computer::seen(desk.as_ref()).map(|png| {
             format!(
                 "data:image/png;base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(png)
@@ -1227,9 +1458,12 @@ fn put_away(state: &Shared) {
         .unwrap()
         .as_ref()
         .is_some_and(|w| w.on_desk);
+    #[cfg(target_os = "linux")]
     if !on_desk {
         crate::browse::close_soon(&state.browse);
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = on_desk;
 }
 
 /// The person's answer for step `id`: only the step waiting now, and only once.
@@ -1252,6 +1486,7 @@ pub fn approve(id: String, yes: bool, state: State<Shared>) -> Result<(), String
     }
 }
 
+#[cfg(target_os = "linux")]
 /// The private desk while it runs. Its sway and bus are tied to a thread of their own, which
 /// lives until `keep` goes (at `stop_desk`); a job still holding the desk loses it then too.
 pub(crate) struct DeskHeld {
@@ -1259,17 +1494,22 @@ pub(crate) struct DeskHeld {
     _keep: mpsc::Sender<()>,
 }
 
+#[cfg(target_os = "linux")]
 /// How long `start_desk` waits for the desk: its own start gives up after 10 s, then its
 /// bus may take 2 s and its accessibility bus 3 s more.
 /// shortcut: the desk keyboard's first roundtrip has no limit of its own; a desk that
 /// answers later than this is dropped when it comes.
 const DESK_START: std::time::Duration = std::time::Duration::from_secs(20);
 
+#[cfg(target_os = "linux")]
 /// A desk is being started: a second press waits for nothing and starts nothing.
 static STARTING: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "linux")]
 const DESK_STARTING: &str = "The private desk is starting.";
+#[cfg(target_os = "linux")]
 const DESK_LATE: &str = "The private desk did not come up in time. Try again.";
 
+#[cfg(target_os = "linux")]
 /// Runs `start` on a thread of its own, one at a time (`busy`). `busy` is let go only when
 /// that start has ended, even when nobody waits for it any more: a start that comes late is
 /// dropped first, so it never overlaps a new one in the same folder. What started lives on
@@ -1313,6 +1553,7 @@ fn start_once<T: Send + Sync + 'static>(
     rx.recv_timeout(wait).map_err(|_| DESK_LATE.to_string())?
 }
 
+#[cfg(target_os = "linux")]
 /// Starts the private desk (a nested sway in a window, with a runtime folder and a session
 /// bus of its own), unless it runs already.
 #[tauri::command]
@@ -1322,15 +1563,15 @@ pub async fn start_desk(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(target_os = "linux")]
 /// The private desk, started first when it is not up.
 pub(crate) fn desk_now(state: &Shared) -> Result<Arc<Desk>, String> {
     if let Some(d) = state.desk.lock().unwrap().as_ref() {
         return Ok(d.desk.clone());
     }
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|d| !d.is_empty())
-        .ok_or("The private desk needs a Wayland desktop.")?;
-    let runtime = std::path::PathBuf::from(runtime).join("wilco/desk");
+    let runtime = wilco_core::platform::fs::runtime_dir()
+        .ok_or("The private desk needs a Wayland desktop.")?
+        .join("wilco/desk");
     // one start at a time, without holding the desk's lock while it starts
     let (desk, keep) = start_once(&STARTING, DESK_START, move || Desk::start(&runtime))?;
     *state.desk.lock().unwrap() = Some(DeskHeld {
@@ -1341,8 +1582,10 @@ pub(crate) fn desk_now(state: &Shared) -> Result<Arc<Desk>, String> {
     Ok(desk)
 }
 
+#[cfg(target_os = "linux")]
 const NO_SUCH_APP: &str = "That app is not installed any more.";
 
+#[cfg(target_os = "linux")]
 /// An installed app, as the panel lists it.
 #[derive(serde::Serialize)]
 pub struct AppShown {
@@ -1350,6 +1593,7 @@ pub struct AppShown {
     name: String,
 }
 
+#[cfg(target_os = "linux")]
 fn listed_apps(apps: &[wilco_core::apps::App]) -> Vec<AppShown> {
     apps.iter()
         .map(|a| AppShown {
@@ -1359,6 +1603,7 @@ fn listed_apps(apps: &[wilco_core::apps::App]) -> Vec<AppShown> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 /// What to run for the app `id`: only an installed app's own entry, never words from the page.
 fn argv_of<'a>(apps: &'a [wilco_core::apps::App], id: &str) -> Result<&'a [String], String> {
     apps.iter()
@@ -1367,6 +1612,7 @@ fn argv_of<'a>(apps: &'a [wilco_core::apps::App], id: &str) -> Result<&'a [Strin
         .ok_or_else(|| NO_SUCH_APP.into())
 }
 
+#[cfg(target_os = "linux")]
 /// The apps the person can open on the private desk.
 #[tauri::command]
 pub async fn desk_apps() -> Vec<AppShown> {
@@ -1375,6 +1621,7 @@ pub async fn desk_apps() -> Vec<AppShown> {
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "linux")]
 /// Opens the installed app `id` on the private desk: the person's choice from the tray.
 /// The model has no tool for this.
 #[tauri::command]
@@ -1395,12 +1642,14 @@ pub async fn open_app(id: String, app: AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(target_os = "linux")]
 /// Ends the private desk and the job working on it.
 #[tauri::command]
 pub fn stop_desk(state: State<Shared>) {
     end_desk(&state);
 }
 
+#[cfg(target_os = "linux")]
 /// Ends the private desk and the job working on it; false when there was none.
 pub(crate) fn end_desk(state: &Shared) -> bool {
     if state.desk.lock().unwrap().take().is_none() {
@@ -1415,19 +1664,22 @@ pub(crate) fn end_desk(state: &Shared) -> bool {
     true
 }
 
+#[cfg(target_os = "linux")]
 /// Whether the private desk is up: the tray asks when it opens, after a job and after Stop.
 #[tauri::command]
 pub fn desk_up(state: State<Shared>) -> bool {
     state.desk.lock().unwrap().is_some()
 }
 
+#[cfg(target_os = "linux")]
 /// The bar's wing menu offers Stop the private desk while `$XDG_RUNTIME_DIR/wilco.desk` says up.
 pub(crate) fn say_desk(up: bool) {
-    if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR") {
-        say_desk_in(std::path::Path::new(&d), up);
+    if let Some(d) = wilco_core::platform::fs::runtime_dir() {
+        say_desk_in(&d, up);
     }
 }
 
+#[cfg(target_os = "linux")]
 fn say_desk_in(dir: &std::path::Path, up: bool) {
     let p = dir.join("wilco.desk");
     if up {
@@ -1437,10 +1689,11 @@ fn say_desk_in(dir: &std::path::Path, up: bool) {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// `wilco desk stop`: whether the running app said its desk is up.
 pub(crate) fn desk_said_up() -> bool {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .and_then(|d| std::fs::read_to_string(std::path::Path::new(&d).join("wilco.desk")).ok())
+    wilco_core::platform::fs::runtime_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("wilco.desk")).ok())
         .is_some_and(|s| s.trim() == "up")
 }
 
@@ -1478,7 +1731,7 @@ fn check_now(id: &str, app: &AppHandle) -> Result<bool, String> {
         .read()
         .unwrap()
         .tts
-        .with_file_name("llama-server");
+        .with_file_name(wilco_core::engines::bin("llama-server"));
     let (port, key) = state.link();
     // Stop ends it, as it ends an answer
     let cut = Arc::new(AtomicBool::new(false));
@@ -1509,6 +1762,21 @@ fn check_and_keep(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_key_another_app_holds_refuses_the_start() {
+        let taken = hold_stop("Ctrl+Alt+Esc", false, || Err("HotKey already registered"));
+        assert_eq!(
+            taken,
+            Err("Ctrl+Alt+Esc stops a job on your screen, and another app holds it. Free it, then try again.".into())
+        );
+        assert_eq!(hold_stop("Cmd+Esc", false, || Ok::<(), ()>(())), Ok(true));
+        // held by this Wilco already: not taken again
+        let again = hold_stop("Cmd+Esc", true, || -> Result<(), ()> {
+            panic!("registered twice")
+        });
+        assert_eq!(again, Ok(false));
+    }
     use serde_json::json;
 
     #[test]
@@ -1705,6 +1973,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_desk_prompt_names_numbers_in_at_most_20_more_words() {
         // 114 words before controls by number
@@ -1859,6 +2128,7 @@ mod tests {
         assert!(without_tools(false, Err("no talk".into())).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn computer_needs_the_private_desk() {
         let q = asked("Press the Send button");
@@ -1868,6 +2138,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn no_computer_job_without_the_desk_before_any_model_is_checked() {
         // start_work asks this before it picks or checks a model
@@ -1880,6 +2151,7 @@ mod tests {
         assert_eq!(no_computer("computer", false, true), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn on_your_screen_the_model_is_told_whose_screen_it_is() {
         let yours = computer_system(true);
@@ -1890,6 +2162,7 @@ mod tests {
         assert_eq!(computer_system(false), COMPUTER_SYSTEM);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_desk_that_comes_late_is_gone_before_another_can_start() {
         use std::sync::atomic::AtomicUsize;
@@ -1940,6 +2213,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_app_is_opened_only_by_its_installed_id() {
         let apps = vec![wilco_core::apps::App {
@@ -1960,6 +2234,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_computer_job_starts_from_the_task_alone() {
         // earlier answers may come from a page or a document: none of it reaches the desk's model
@@ -2193,6 +2468,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_bar_is_told_while_the_desk_is_up() {
         let dir = tempfile::tempdir().unwrap();
@@ -2206,6 +2482,7 @@ mod tests {
         say_desk_in(dir.path(), false);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn computer_says_what_it_needs() {
         let pc = |eyes: Result<String, (&'static str, bool)>| {
@@ -2350,18 +2627,29 @@ mod tests {
         let mut v = before.clone();
         // a row already off keeps its own why
         v[2].works = false;
-        v[2].why = Some(crate::browse::NO_BROWSER.into());
+        v[2].why = Some("No browser yet.".into());
         apply_can(&mut v, &mac);
         let row = |id: &str| v.iter().find(|t| t.id == id).unwrap();
-        for (id, why) in [
-            ("computer", mac.your_screen.unwrap()),
-            ("browse", crate::browse::NO_BROWSER),
-            ("code", mac.code.unwrap()),
-        ] {
-            assert!(!row(id).works, "{id}");
-            assert_eq!(row(id).why.as_deref(), Some(why), "{id}");
-        }
+        assert!(!row("browse").works);
+        assert_eq!(row("browse").why.as_deref(), Some("No browser yet."));
         assert_eq!(row("documents"), &before[0]);
+        // Use this computer works on the person's own screen on a Mac and on Windows
+        assert_eq!(
+            Some(row("computer")),
+            before.iter().find(|t| t.id == "computer")
+        );
+        let win = can_on(Target {
+            os: Os::Windows,
+            arch: Arch::X86_64,
+        });
+        let mut w = before.clone();
+        apply_can(&mut w, &win);
+        assert_eq!(
+            w.iter().find(|t| t.id == "computer"),
+            before.iter().find(|t| t.id == "computer")
+        );
+        // the workshop runs on a Mac: its row is left as it was
+        assert_eq!(Some(row("code")), before.iter().find(|t| t.id == "code"));
         let mut fresh = before.clone();
         apply_can(&mut fresh, &mac);
         assert_eq!(fresh[2].why.as_deref(), mac.browse);
@@ -2456,6 +2744,7 @@ mod tests {
         assert_eq!(h.doc().pages, ["a\x1eb"]);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn on_arm_linux_the_browse_row_says_how_to_install_chromium_and_offers_no_get() {
         let line = "Install Chromium from your package manager: sudo apt install chromium";
@@ -2526,6 +2815,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn new_conversation_closes_it() {
         let rt = tempfile::tempdir().unwrap();
@@ -2538,6 +2828,7 @@ mod tests {
         assert!(crate::browse::tests::ends(pid));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn new_conversation_leaves_the_browser_of_a_session_on_the_desk() {
         let rt = tempfile::tempdir().unwrap();
@@ -2550,6 +2841,7 @@ mod tests {
         crate::browse::close(&state.browse);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_computer_job_closes_the_crew_browser() {
         let rt = tempfile::tempdir().unwrap();
@@ -2571,6 +2863,7 @@ mod tests {
         assert!(crate::browse::tests::ends(pid));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn stop_closes_the_browser_of_a_desk_job() {
         let rt = tempfile::tempdir().unwrap();
@@ -2592,6 +2885,7 @@ mod tests {
         assert!(state.browse.crew.lock().unwrap().is_none());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_used_login_is_kept_by_name_only() {
         let s = login_step("Linia \u{202e}· Ana\n");

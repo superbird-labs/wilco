@@ -70,9 +70,9 @@ pub struct Sheet {
 pub struct ShopRecord {
     pub project: String,
     pub name: String,
-    pub mode: crate::workshop::paths::Mode,
+    pub mode: crate::config::Approvals,
     pub job: String,
-    pub ended: Option<crate::workshop::ledger::End>,
+    pub ended: Option<crate::workshop::event::End>,
     pub files: Vec<crate::workshop::event::Changed>,
     pub commands: u32,
     pub tests: Option<String>,
@@ -622,9 +622,9 @@ mod tests {
 
     #[test]
     fn workshop_sheet_round_trips() {
+        use crate::config::Approvals as Mode;
         use crate::workshop::event::Changed;
-        use crate::workshop::ledger::End;
-        use crate::workshop::paths::Mode;
+        use crate::workshop::event::End;
         let t = tempfile::tempdir().unwrap();
         let mut s = sheet(Kind::Workshop, "Fix the invoice total", 1);
         s.steps = vec![StepRecord {

@@ -1,7 +1,6 @@
 //! What this computer has: graphics cards, memory, its class, and how much of
 //! the card other programs already use. Parsers take text so tests use fixtures.
 use std::path::Path;
-use std::process::Command;
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -11,8 +10,19 @@ pub enum Vendor {
     Nvidia,
     Amd,
     Intel,
+    Apple,
     Other,
 }
+
+impl Vendor {
+    /// A card whose memory models load into: discrete cards, and a Mac's unified memory.
+    pub fn holds_models(self) -> bool {
+        matches!(self, Vendor::Nvidia | Vendor::Amd | Vendor::Apple)
+    }
+}
+
+/// Percent of a Mac's memory counted as model memory; the rest stays for macOS and apps.
+pub const UNIFIED_SHARE: u64 = 70;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
@@ -59,10 +69,14 @@ pub struct Machine {
 }
 
 fn vendor_of(id: &str) -> Vendor {
-    match id.trim() {
-        "0x10de" => Vendor::Nvidia,
-        "0x1002" => Vendor::Amd,
-        "0x8086" => Vendor::Intel,
+    u32::from_str_radix(id.trim().trim_start_matches("0x"), 16).map_or(Vendor::Other, pci_vendor)
+}
+
+fn pci_vendor(id: u32) -> Vendor {
+    match id {
+        0x10de => Vendor::Nvidia,
+        0x1002 => Vendor::Amd,
+        0x8086 => Vendor::Intel,
         _ => Vendor::Other,
     }
 }
@@ -136,6 +150,7 @@ pub fn cards_from(
                     Vendor::Nvidia => "NVIDIA graphics",
                     Vendor::Amd => "AMD graphics",
                     Vendor::Intel => "Intel graphics",
+                    Vendor::Apple => "Apple graphics",
                     Vendor::Other => "Graphics card",
                 }
                 .into(),
@@ -145,7 +160,55 @@ pub fn cards_from(
         .collect()
 }
 
-/// Class from the board (a Pi 5), else the largest discrete card, else memory.
+/// A Mac: its chip, as one card holding [`UNIFIED_SHARE`] percent of its memory.
+pub fn apple_machine(memsize: u64, chip: &str) -> Machine {
+    let cards = vec![Card {
+        vendor: Vendor::Apple,
+        name: chip.into(),
+        vram: memsize * UNIFIED_SHARE / 100,
+    }];
+    Machine {
+        ram: memsize,
+        class: class_for(&cards, memsize, None),
+        cards,
+        nvidia_driver: None,
+        board: None,
+        soc_vulkan: false,
+    }
+}
+
+/// Cards from DXGI's adapters, each `(PCI vendor id, description, dedicated memory, software)`.
+/// Software adapters are skipped; an NVIDIA card takes nvidia-smi's name and memory.
+pub fn windows_cards(
+    adapters: &[(u32, String, u64, bool)],
+    nvidia: Option<&(String, u64, String)>,
+) -> Vec<Card> {
+    adapters
+        .iter()
+        .filter(|a| !a.3)
+        .map(|(id, desc, vram, _)| match (pci_vendor(*id), nvidia) {
+            (Vendor::Nvidia, Some((name, v, _))) => Card {
+                vendor: Vendor::Nvidia,
+                name: name.clone(),
+                vram: *v,
+            },
+            // an AMD chip with under 2 GB of its own is a processor's graphics: memory it
+            // borrows, as an Intel one does
+            (Vendor::Amd, _) if *vram < 2 * GIB => Card {
+                vendor: Vendor::Amd,
+                name: desc.clone(),
+                vram: 0,
+            },
+            (vendor, _) => Card {
+                vendor,
+                name: desc.clone(),
+                vram: *vram,
+            },
+        })
+        .collect()
+}
+
+/// Class from the board (a Pi 5), else the largest card that holds models, else memory.
 pub fn class_for(cards: &[Card], total_ram: u64, board: Option<&str>) -> MachineClass {
     if board.is_some_and(|b| {
         b.starts_with("Raspberry Pi 5") || b.starts_with("Raspberry Pi Compute Module 5")
@@ -154,7 +217,7 @@ pub fn class_for(cards: &[Card], total_ram: u64, board: Option<&str>) -> Machine
     }
     let vram = cards
         .iter()
-        .filter(|c| matches!(c.vendor, Vendor::Nvidia | Vendor::Amd))
+        .filter(|c| c.vendor.holds_models())
         .map(|c| c.vram)
         .max()
         .unwrap_or(0);
@@ -167,15 +230,19 @@ pub fn class_for(cards: &[Card], total_ram: u64, board: Option<&str>) -> Machine
     }
 }
 
-fn run(cmd: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(cmd).args(args).output().ok()?;
+pub(crate) fn run(cmd: &str, args: &[&str]) -> Option<String> {
+    let out =
+        crate::platform::process::output(crate::platform::process::command(cmd).args(args)).ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Card memory other programs hold right now (0 without an NVIDIA card).
+/// Card memory other programs hold right now (0 without an NVIDIA card, and on a Mac).
 pub fn foreign_vram(own_pids: &[u32]) -> u64 {
+    if cfg!(target_os = "macos") {
+        return 0;
+    }
     run(
         "nvidia-smi",
         &[
@@ -188,12 +255,13 @@ pub fn foreign_vram(own_pids: &[u32]) -> u64 {
 }
 
 /// Total memory from /proc/meminfo, 0 if unreadable.
-/// shortcut: Linux only, add the macOS and Windows ways when those builds start.
+#[cfg(target_os = "linux")]
 fn total_ram() -> u64 {
     let txt = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     parse_meminfo(&txt)
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_meminfo(txt: &str) -> u64 {
     txt.lines()
         .find_map(|l| l.strip_prefix("MemTotal:"))
@@ -202,10 +270,16 @@ fn parse_meminfo(txt: &str) -> u64 {
 }
 
 /// The processor's name and how many threads it runs at once, from /proc/cpuinfo.
+#[cfg(target_os = "linux")]
 pub fn cpu() -> (String, usize) {
     parse_cpu(&std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default())
 }
+#[cfg(target_os = "macos")]
+pub use crate::platform::machine_mac::cpu;
+#[cfg(windows)]
+pub use crate::platform::machine_win::cpu;
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_cpu(txt: &str) -> (String, usize) {
     let field = |l: &str, k: &str| {
         l.strip_prefix(k)
@@ -265,16 +339,28 @@ pub fn soc_vulkan(drm_root: &Path, icd_dirs: &[&Path]) -> bool {
         })
 }
 
-pub fn detect() -> Machine {
-    let ram = total_ram();
-    let nv = run(
+/// The NVIDIA card nvidia-smi reports: name, memory and driver.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn nvidia_smi() -> Option<(String, u64, String)> {
+    run(
         "nvidia-smi",
         &[
             "--query-gpu=name,memory.total,driver_version",
             "--format=csv,noheader",
         ],
     )
-    .and_then(|s| parse_nvidia_gpu(&s));
+    .and_then(|s| parse_nvidia_gpu(&s))
+}
+
+#[cfg(target_os = "macos")]
+pub use crate::platform::machine_mac::detect;
+#[cfg(windows)]
+pub use crate::platform::machine_win::detect;
+
+#[cfg(target_os = "linux")]
+pub fn detect() -> Machine {
+    let ram = total_ram();
+    let nv = nvidia_smi();
     let drm = Path::new("/sys/class/drm");
     let mut cards = cards_from(&read_drm(drm), nv.as_ref());
     let soc = soc_vulkan(
@@ -410,6 +496,77 @@ mod tests {
     }
 
     #[test]
+    fn a_16_gb_mac_counts_70_percent_as_model_memory() {
+        let m = apple_machine(16 * GIB, "Apple M2 Pro");
+        assert_eq!(
+            m.cards,
+            vec![Card {
+                vendor: Vendor::Apple,
+                name: "Apple M2 Pro".into(),
+                vram: 16 * GIB * 70 / 100
+            }]
+        );
+        assert_eq!((m.ram, m.nvidia_driver), (16 * GIB, None));
+        assert_eq!(m.class, MachineClass::Gpu12Plus);
+        assert_eq!(apple_machine(8 * GIB, "Apple M1").class, MachineClass::Gpu4);
+    }
+
+    #[test]
+    fn windows_cards_from_dxgi_skip_the_software_adapter_and_take_nvidia_smi_names() {
+        let a = [
+            (
+                0x10de,
+                "NVIDIA GeForce RTX 3050 Laptop GPU".into(),
+                4 * GIB,
+                false,
+            ),
+            (0x1414, "Microsoft Basic Render Driver".into(), 0, true),
+            (0x8086, "Intel(R) UHD Graphics".into(), 128 * MIB, false),
+        ];
+        let nv = (
+            "NVIDIA GeForce RTX 3050 Laptop GPU".to_string(),
+            4096 * MIB,
+            "581.57".to_string(),
+        );
+        let c = windows_cards(&a, Some(&nv));
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].vendor, c[0].vram), (Vendor::Nvidia, 4096 * MIB));
+        assert_eq!(
+            (c[1].vendor, c[1].name.as_str()),
+            (Vendor::Intel, "Intel(R) UHD Graphics")
+        );
+        // Intel's memory never counts
+        assert_eq!(class_for(&c, 16 * GIB, None), MachineClass::Gpu4);
+        let amd = windows_cards(
+            &[(0x1002, "AMD Radeon RX 7600".into(), 8 * GIB, false)],
+            None,
+        );
+        assert_eq!((amd[0].vendor, amd[0].vram), (Vendor::Amd, 8 * GIB));
+    }
+
+    #[test]
+    fn an_amd_apu_carve_out_on_windows_is_no_card_memory() {
+        let apu = windows_cards(
+            &[(0x1002, "AMD Radeon(TM) Graphics".into(), 512 * MIB, false)],
+            None,
+        );
+        assert_eq!((apu[0].vendor, apu[0].vram), (Vendor::Amd, 0));
+        assert_eq!(class_for(&apu, 16 * GIB, None), MachineClass::Cpu16Plus);
+        let card = windows_cards(
+            &[(0x1002, "AMD Radeon RX 6500".into(), 2 * GIB, false)],
+            None,
+        );
+        assert_eq!(card[0].vram, 2 * GIB);
+    }
+
+    #[test]
+    fn only_nvidia_amd_and_apple_hold_models() {
+        assert!(Vendor::Apple.holds_models() && Vendor::Nvidia.holds_models());
+        assert!(Vendor::Amd.holds_models());
+        assert!(!Vendor::Intel.holds_models() && !Vendor::Other.holds_models());
+    }
+
+    #[test]
     fn this_laptop_is_gpu4() {
         assert_eq!(class_for(&cards_4gb(), 31 * GIB, None), MachineClass::Gpu4);
         assert_eq!(MachineClass::Gpu4.as_str(), "gpu4");
@@ -498,6 +655,7 @@ mod tests {
         assert_eq!(MachineClass::Pi5.as_str(), "pi5");
     }
 
+    #[cfg(unix)]
     #[test]
     fn asahi_vulkan_needs_the_asahi_driver_and_its_icd() {
         let d = tempfile::tempdir().unwrap();

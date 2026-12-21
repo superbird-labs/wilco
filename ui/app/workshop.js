@@ -1,8 +1,8 @@
-// The Workshop page (s16 E): the projects, the task box with the mode and the internet
-// switch, and Start. With a project open it shows the work view instead (s16 A): its
+// The Workshop page (s16 E): the projects, the task box with the internet switch, and
+// Start. With a project open it shows the work view instead (s16 A): its
 // files and code panes live in shop-code.js, its terminal in shop-term.js, the crew's column
-// in shop-talk.js, all fed by the open project's watch channel; the header holds the mode,
-// the internet, Stop and Extend.
+// in shop-talk.js, all fed by the open project's watch channel; the header holds the
+// internet, Stop and Extend, and the crew's column the one approval switch.
 // Names, paths, last jobs and errors come from disk or the backend: text only.
 import { icl } from './icons.js';
 import { nameOf } from './crew.js';
@@ -11,14 +11,9 @@ import { wing } from '../look/wing.js';
 import { setupCode } from './shop-code.js';
 import { setupTerm } from './shop-term.js';
 import { setupTalk } from './shop-talk.js';
+import { flipped } from './approvals.js';
 
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-// the mode's words, as wilco-core's Mode::label and Mode::line say them (a Rust test keeps them the same)
-export const MODES = {
-  everything: ['hand', 'Ask for everything', 'Asks before every edit and every command.'],
-  risky: ['shield', 'Ask for risky', 'Edits and tests run on their own. Asks before deleting many files, installing, rewriting history, or touching .env and git hooks.'],
-  free: ['box', 'Free in the sandbox', 'Runs everything in the sandbox on its own. Asks only for the internet.'],
-};
 const NET_OFF = "Off. Your own machine's services stay out of reach either way.";
 const NET_ON = "On for this job. Your own machine's services stay out of reach.";
 const NO_GIT = 'Not a git folder yet. Starting a job sets one up, so it can be undone.';
@@ -59,7 +54,7 @@ export function setupWorkshop({ root, invoke, Channel }) {
   const code = setupCode({ tree: files, view: codep, invoke });
   // the commands that change the project say which one the page shows: never another opened meanwhile
   const term = setupTerm({ box: termp, invoke, project: () => shown?.id });
-  const talk = setupTalk({ col: talkp, invoke, Channel, see: path => code.diff(path), project: () => shown?.id });
+  const talk = setupTalk({ col: talkp, invoke, Channel, project: () => shown?.id, flip: () => setMode(flipped(mode)) });
   // the header: in the work view the project (and the way back to the projects), in the start view the way back to the work
   const projName = el('b'), projBranch = el('span', { className: 'br' });
   const proj = el('button', { type: 'button', className: 'proj b-btn b-quiet' }, icl('folder'), projName, projBranch, icl('chev'));
@@ -67,21 +62,16 @@ export function setupWorkshop({ root, invoke, Channel }) {
   proj.title = 'Switch project';
   const back = el('button', { type: 'button', className: 'back b-btn b-quiet' });
   // the work view's header (s16 A): the mode, the internet, Stop or New job, and Extend near a command's limit
-  const hsegs = Object.entries(MODES).map(([k, [i, label]]) => {
-    const b = el('button', { type: 'button' }, icl(i), label);
-    b.dataset.mode = k;
-    b.addEventListener('click', () => setMode(k));
-    return b;
-  });
-  const hseg = el('div', { className: 'seg hseg', role: 'group' }, ...hsegs);
-  hseg.setAttribute('aria-label', 'What the crew asks you first');
   const hsw = el('button', { type: 'button', className: 'sw', role: 'switch' });
   hsw.setAttribute('aria-label', 'Internet');
   const hnet = el('span', { className: 'hnet' }, icl('globe'), 'Internet');
   const stopB = el('button', { type: 'button', className: 'stop b-btn b-stop' }, el('span', { className: 'sq' }), 'Stop');
   const extB = el('button', { type: 'button', className: 'extend b-btn b-secondary' }, icl('plus'), 'Give it 10 more minutes');
   const newB = el('button', { type: 'button', className: 'newjob b-btn b-secondary' }, icl('plus'), 'New job');
-  muted.after(proj, back, el('span', { className: 'grow' }), hseg, el('span', { className: 'vsep' }), hnet, extB, stopB, newB);
+  muted.after(proj, back, el('span', { className: 'grow' }), hnet, extB, stopB, newB);
+  // where nothing keeps commands in (Windows), one line under the header says every command asks
+  const nosb = el('p', { className: 'nosandbox', role: 'note', hidden: true });
+  muted.closest('header').after(nosb);
   back.hidden = true;
   // the open project's internet, whether its job runs, and when its model command is stopped
   let netOn = false, running = false, until = null, ticker = 0;
@@ -90,15 +80,6 @@ export function setupWorkshop({ root, invoke, Channel }) {
   const task = el('textarea', { placeholder: 'Say what to do', rows: 4, spellcheck: true });
   task.setAttribute('aria-label', 'What to do');
   const chip = el('div', { className: 'r3' });
-  const segs = Object.entries(MODES).map(([k, [i, label]]) => {
-    const b = el('button', { type: 'button' }, icl(i), label);
-    b.dataset.mode = k;
-    b.addEventListener('click', () => setMode(k));
-    return b;
-  });
-  const seg = el('div', { className: 'seg', role: 'group' }, ...segs);
-  seg.setAttribute('aria-label', 'What the crew asks you first');
-  const modeLine = el('p');
   const sw = el('button', { type: 'button', className: 'sw', role: 'switch' });
   sw.setAttribute('aria-labelledby', 'net-l');
   sw.addEventListener('click', () => { internet = !internet; drawNet(); });
@@ -108,7 +89,7 @@ export function setupWorkshop({ root, invoke, Channel }) {
   const who = el('div', { className: 'who2' });
   const go = el('button', { type: 'button', className: 'b-btn b-primary' }, icl('play'), 'Start');
   go.addEventListener('click', start);
-  jobc.append(el('div', { className: 'field3' }, task, chip), el('div', { className: 'mode' }, seg, modeLine), netrow, who);
+  jobc.append(el('div', { className: 'field3' }, task, chip), netrow, who);
 
   // the work view's line is the terminal's
   const tell = e => { if (root.dataset.view === 'work') term.say(e); else said.textContent = e ? String(e) : ''; };
@@ -120,7 +101,7 @@ export function setupWorkshop({ root, invoke, Channel }) {
       const b = el('button', { type: 'button', className: 'pr' },
         el('span', { className: 'tile' }, icl('folder')),
         el('span', { className: 'nm' }, el('b', { textContent: r.name }), el('small', { textContent: line })),
-        el('span', { className: 'rt' }, el('time', { textContent: when(r.last_used) }), el('span', { className: 'pg', textContent: MODES[r.mode]?.[1] ?? '' })));
+        el('span', { className: 'rt' }, el('time', { textContent: when(r.last_used) })));
       b.setAttribute('aria-pressed', String(r.id === chosen?.id));
       b.addEventListener('click', () => pick(invoke('workshop_open', { path: r.path })));
       return b;
@@ -128,8 +109,6 @@ export function setupWorkshop({ root, invoke, Channel }) {
   }
 
   function drawMode() {
-    for (const b of [...segs, ...hsegs]) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
-    modeLine.textContent = MODES[mode][2];
     talk.mode(mode);
   }
   function drawNet() {
@@ -155,13 +134,11 @@ export function setupWorkshop({ root, invoke, Channel }) {
     drawRows();
   }
 
+  // the one switch for all of Wilco: a running job asks by it from its next call
   async function setMode(k) {
+    try { await invoke('set_approvals', { approvals: k }); } catch (e) { return tell(e); }
     mode = k;
     drawMode();
-    // the mode is kept with the open project, and a running job asks by it from its next call
-    if (!chosen && root.dataset.view !== 'work') return;
-    try { await invoke('workshop_mode', { mode: k }); } catch (e) { return tell(e); }
-    refresh();
   }
 
   async function refresh() {
@@ -205,7 +182,7 @@ export function setupWorkshop({ root, invoke, Channel }) {
       code.load(open);
       adopt(open);
       await watch();
-      await invoke('workshop_start', { task: task.value.trim(), mode, internet, on: new Channel() });
+      await invoke('workshop_start', { task: task.value.trim(), internet, on: new Channel() });
       netOn = internet;
       running = true;
       drawHnet();
@@ -267,6 +244,8 @@ export function setupWorkshop({ root, invoke, Channel }) {
     term.load(v.terminal, { who: v.job?.model || v.who, waiting: v.job?.running && v.job?.waiting });
     talk.load(v.job);
     netOn = !!v.internet;
+    nosb.textContent = v.sandbox_line || '';
+    nosb.hidden = !v.sandbox_line;
     if (v.internet_why) { hsw.remove(); hnet.title = v.internet_why; } else { hnet.append(hsw); hnet.removeAttribute('title'); }
     drawHnet();
     running = !!v.job?.running;

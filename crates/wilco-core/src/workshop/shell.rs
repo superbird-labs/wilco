@@ -10,8 +10,15 @@
 //!
 //! Code running in the shell can read its token and fake an end marker; that
 //! is accepted: it is the person's own shell and an end decides no approval.
+use crate::platform::process::HeldStart;
 use std::io::{Read, Write};
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+/// The shell's pidfd on Linux; elsewhere its scope (group or job) is what is killed.
+#[cfg(target_os = "linux")]
+type Pidfd = OwnedFd;
+#[cfg(not(target_os = "linux"))]
+type Pidfd = ();
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -37,8 +44,9 @@ const TOO_BIG: &str = "That command is over 32 KB. Put it in a script file and r
 pub struct Shell {
     /// To the thread that owns bash's stdin: bash reads only between commands.
     stdin: Option<mpsc::Sender<Vec<u8>>>,
-    /// The child as a pidfd: a kill can never reach a reused pid.
-    pidfd: Option<OwnedFd>,
+    /// The child as a pidfd: a kill can never reach a reused pid (Linux only).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pidfd: Option<Pidfd>,
     unit: String,
     token: String,
     closing: Arc<AtomicBool>,
@@ -52,9 +60,12 @@ impl Shell {
         mut out: Box<dyn FnMut(ShellOut) + Send>,
     ) -> Result<Shell, String> {
         sandbox::prepare(s)?;
-        let argv = sandbox::line(s, unit, &s.root, &[]);
         let mut r = [0u8; 8];
         getrandom::fill(&mut r).map_err(|e| e.to_string())?;
+        sandbox::claim(unit)?;
+        let argv = sandbox::line(s, unit, &s.root, &[]);
+        let env = sandbox::command_env(s, unit);
+        let (root, named) = (s.root.clone(), unit.to_string());
         let token: String = r.iter().map(|b| format!("{b:02x}")).collect();
         let marker = format!("\x1e{token} ").into_bytes();
         let net = s.net;
@@ -68,14 +79,28 @@ impl Shell {
                 let (read, write) = std::io::pipe().map_err(|e| e.to_string())?;
                 let mut cmd = Command::new(&argv[0]);
                 cmd.args(&argv[1..])
+                    .current_dir(&root)
                     .stdin(Stdio::piped())
                     .stderr(write.try_clone().map_err(|e| e.to_string())?)
                     .stdout(write);
+                if let Some(env) = env {
+                    cmd.env_clear().envs(env);
+                }
                 sandbox::harden(&mut cmd);
                 // cmd drops here with its copies of the pipe's write end
-                let child = cmd
-                    .spawn()
-                    .map_err(|e| format!("Could not start the sandbox: {e}."))?;
+                let mut child = match cmd.spawn_held() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        sandbox::ended(&named);
+                        return Err(format!("Could not start the sandbox: {e}."));
+                    }
+                };
+                if let Err(e) = sandbox::started(&named, &child) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    sandbox::ended(&named);
+                    return Err(e);
+                }
                 Ok::<_, String>((child, read))
             })();
             let (mut child, mut read) = match started {
@@ -90,7 +115,7 @@ impl Shell {
             let mut buf = vec![];
             let mut chunk = vec![0; 64 * 1024];
             // pasta's start-up line comes first, before bash says anything
-            let mut noise = crate::workshop::net::NoiseFilter::new(net);
+            let mut noise = crate::workshop::NoiseFilter::new(net);
             while let Ok(n @ 1..) = read.read(&mut chunk) {
                 buf.extend(noise.feed(&chunk[..n]));
                 cut(&mut buf, &marker, &mut said, &mut out);
@@ -99,6 +124,7 @@ impl Shell {
             said.text(&buf, &mut out);
             said.flush(&mut out);
             let exit = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+            sandbox::ended(&named);
             if !closed.load(Ordering::SeqCst) {
                 out(ShellOut::Text(STOPPED.into()));
             }
@@ -163,6 +189,7 @@ impl Drop for Shell {
         }
         if let Some(t) = self.thread.take() {
             // in case systemctl failed; the reader reaps the child only once it ends
+            #[cfg(target_os = "linux")]
             if let Some(fd) = self.pidfd.as_ref().filter(|_| !t.is_finished()) {
                 kill(fd);
             }
@@ -177,12 +204,21 @@ impl Drop for Shell {
     }
 }
 
+/// Only Linux has a pidfd: the shell's process group (macOS) or job (Windows) is what
+/// `sandbox::scope` kills elsewhere.
+#[cfg(not(target_os = "linux"))]
+fn pidfd(_pid: u32) -> Option<Pidfd> {
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn pidfd(pid: u32) -> Option<OwnedFd> {
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
     (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
 /// SIGKILL through a pidfd; false once the process is gone (reaped or never there).
+#[cfg(target_os = "linux")]
 fn kill(fd: &OwnedFd) -> bool {
     let r = unsafe {
         libc::syscall(
@@ -334,9 +370,10 @@ pub fn did_note(d: &Did) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn pidfd_kills_the_child_and_never_a_reused_pid() {
-        let mut child = Command::new("sleep").arg("300").spawn().unwrap();
+        let mut child = Command::new("sleep").arg("300").spawn_held().unwrap();
         let fd = pidfd(child.id()).unwrap();
         assert!(kill(&fd));
         use std::os::unix::process::ExitStatusExt;

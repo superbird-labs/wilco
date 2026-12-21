@@ -9,6 +9,7 @@ use super::receipt::{Download, Saw};
 use super::risk::{self, Act, Decision, Mode, Verdict};
 use super::sites::{self, host_of};
 use super::{session, snapshot, walls, Slot, GESTURE, NAVIGATION, SNAPSHOT};
+use crate::config::Approvals;
 use crate::work::{Answer, Approval, Asked, Tool};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -371,7 +372,7 @@ fn card(
 ) -> Approval {
     let (rule, yes, group) = match decision {
         Decision::Always { rule, yes } => (rule.clone(), Some(yes.to_string()), "always"),
-        Decision::Ask { rule } if mode == Mode::Everything => (rule.clone(), None, "everything"),
+        Decision::Ask { rule } if mode == Mode::Outside => (rule.clone(), None, "outside"),
         Decision::Ask { rule } => (rule.clone(), None, "risky"),
         Decision::Go | Decision::Refuse(_) => (String::new(), None, ""),
     };
@@ -454,7 +455,7 @@ fn held_card(kind: &HeldKind, at: &At, caller: &Caller) -> Approval {
             Some(format!("The page sends a form to {}.", at.place)),
         ),
     };
-    let decision = risk::decide(Mode::Everything, &verdict);
+    let decision = risk::decide(Mode::Outside, &verdict);
     let (rule, yes) = match decision {
         Decision::Always { rule, yes } => (rule, yes),
         _ => unreachable!("held requests always ask"),
@@ -480,7 +481,7 @@ fn held_card(kind: &HeldKind, at: &At, caller: &Caller) -> Approval {
 
 /// The card for a download the step started: always asks.
 fn download_card(name: &str, bytes: Option<u64>, host: &str, caller: &Caller) -> Approval {
-    let (rule, yes) = match risk::decide(Mode::Everything, &Verdict::Download) {
+    let (rule, yes) = match risk::decide(Mode::Outside, &Verdict::Download) {
         Decision::Always { rule, yes } => (rule, yes),
         _ => unreachable!("downloads always ask"),
     };
@@ -622,11 +623,11 @@ pub fn held_now(slot: &Slot) -> Option<(String, Approval)> {
     Some((format!("{LOOSE}{}", d.guid), card))
 }
 
-/// The mode the person's switch gives this caller: outside apps always get Ask for everything.
-fn mode_for(caller: &Caller, set: Mode) -> Mode {
+/// The mode the person's switch gives this caller: outside apps are asked about every action.
+fn mode_for(caller: &Caller, set: Approvals) -> Mode {
     match caller {
-        Caller::Crew => set,
-        Caller::Outside(_) => Mode::Everything,
+        Caller::Crew => Mode::of(set),
+        Caller::Outside(_) => Mode::Outside,
     }
 }
 
@@ -653,8 +654,8 @@ fn download_words(name: &str, bytes: Option<u64>, host: &str) -> String {
 fn ringed(page: &Page, backend: i64) -> Option<Vec<u8>> {
     let (png, place) = page.clip(backend).ok()?;
     let mut img = image::load_from_memory(&png).ok()?.to_rgba8();
-    crate::computer::outline(&mut img, place);
-    Some(crate::computer::png(&img))
+    crate::marks::outline(&mut img, place);
+    Some(crate::marks::png(&img))
 }
 
 fn same(a: &Control, b: &Control) -> bool {
@@ -1659,7 +1660,7 @@ impl Tool for Browse {
 mod tests {
     use super::*;
 
-    const EVERYTHING: &str = "Asked because Ask for everything is on.";
+    const EVERYTHING: &str = risk::OUTSIDE;
     const SENDS: &str = "Asked because clicks that send are on the risky list.";
 
     fn at(url: &str) -> At {
@@ -1698,7 +1699,7 @@ mod tests {
     fn card_words_are_exact() {
         let inv = at("http://linia.test/invoices?page=2");
         assert_eq!(inv.place, "linia.test/invoices");
-        let e = Mode::Everything;
+        let e = Mode::Outside;
         let a = crew_card(
             Step::Go {
                 place: inv.place.clone(),
@@ -1713,7 +1714,7 @@ mod tests {
                 "Open linia.test/invoices",
                 None,
                 Some(EVERYTHING),
-                Some("everything"),
+                Some("outside"),
                 None
             )
         );
@@ -1792,7 +1793,7 @@ mod tests {
                 false,
             ),
         ];
-        for mode in [Mode::Everything, Mode::Risky] {
+        for mode in [Mode::Outside, Mode::Risky, Mode::All] {
             let a = card(
                 &Step::Click {
                     name: "Send".into(),
@@ -1934,7 +1935,7 @@ mod tests {
                 &Step::Click { name: name.clone() },
                 &Verdict::Plain,
                 &ask(),
-                Mode::Everything,
+                Mode::Outside,
                 &at("http://linia.test/"),
                 &[],
                 &Caller::Crew,
@@ -1986,12 +1987,15 @@ mod tests {
     }
 
     #[test]
-    fn outside_callers_always_get_everything_and_their_name() {
+    fn outside_callers_are_always_asked_and_named() {
         let claude = Caller::Outside("Claude Code".into());
-        assert_eq!(mode_for(&claude, Mode::Risky), Mode::Everything);
-        assert_eq!(mode_for(&Caller::Crew, Mode::Risky), Mode::Risky);
+        for set in [Approvals::Risky, Approvals::All] {
+            assert_eq!(mode_for(&claude, set), Mode::Outside);
+        }
+        assert_eq!(mode_for(&Caller::Crew, Approvals::Risky), Mode::Risky);
+        assert_eq!(mode_for(&Caller::Crew, Approvals::All), Mode::All);
         let inv = at("http://linia.test/pay");
-        let m = mode_for(&claude, Mode::Risky);
+        let m = mode_for(&claude, Approvals::All);
         let a = card(
             &Step::Click { name: "Pay".into() },
             &Verdict::Plain,
@@ -2002,7 +2006,7 @@ mod tests {
             &claude,
         );
         assert_eq!(a.what, "Claude Code wants to click \"Pay\" on linia.test");
-        assert_eq!(a.group.as_deref(), Some("everything"));
+        assert_eq!(a.group.as_deref(), Some("outside"));
         let a = card(
             &Step::Click { name: "Pay".into() },
             &Verdict::Sends,
@@ -2069,7 +2073,7 @@ mod tests {
 
     #[test]
     fn reads_never_ask_in_either_mode() {
-        for mode in [Mode::Everything, Mode::Risky] {
+        for mode in [Approvals::Risky, Approvals::All] {
             let slot = Arc::new(Slot::default());
             *slot.mode.lock().unwrap() = mode;
             let all = tools(slot, Caller::Crew);

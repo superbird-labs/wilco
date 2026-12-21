@@ -73,7 +73,7 @@ fn decode(file: &Path, stop: &AtomicBool) -> Result<Vec<i16>, Failed> {
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|_| Failed::Unreadable)?;
-    let (mut out, mut resampler) = (Vec::new(), None::<Resampler>);
+    let (mut out, mut resampler) = (Vec::new(), None::<crate::sound::Resampler>);
     let mut mono = Vec::new();
     while let Ok(packet) = format.next_packet() {
         if stop.load(Ordering::SeqCst) {
@@ -95,79 +95,17 @@ fn decode(file: &Path, stop: &AtomicBool) -> Result<Vec<i16>, Failed> {
             samples
                 .samples()
                 .chunks(channels)
-                .map(|c| c.iter().sum::<f32>() / channels as f32),
+                .map(|c| c.iter().sum::<f32>() / channels as f32)
+                .map(|v| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16),
         );
         resampler
-            .get_or_insert_with(|| Resampler::new(spec.rate))
+            .get_or_insert_with(|| crate::sound::Resampler::new(spec.rate, RATE))
             .push(&mono, &mut out);
     }
     if let Some(r) = resampler.as_mut() {
         r.finish(&mut out);
     }
     Ok(out)
-}
-
-/// Linear interpolation to 16 kHz, clamped to 16 bits, fed a piece at a time: the position
-/// carries over from one piece to the next, so the pieces' size does not change the answer.
-pub struct Resampler {
-    rate: u32,
-    step: f64,
-    /// Input samples kept from the first one still needed; `base` is the index of the first.
-    held: Vec<f32>,
-    base: usize,
-    seen: usize,
-    /// How many output samples are made.
-    next: usize,
-}
-
-impl Resampler {
-    pub fn new(rate: u32) -> Resampler {
-        Resampler {
-            rate: rate.max(1),
-            step: rate.max(1) as f64 / RATE as f64,
-            held: Vec::new(),
-            base: 0,
-            seen: 0,
-            next: 0,
-        }
-    }
-
-    fn make(&mut self, x: f32, y: f32, frac: f64, out: &mut Vec<i16>) {
-        let v = x + (y - x) * frac as f32;
-        out.push((v * 32768.0).round().clamp(-32768.0, 32767.0) as i16);
-        self.next += 1;
-    }
-
-    /// Adds mono samples at the source rate; the output samples they complete go to `out`.
-    pub fn push(&mut self, mono: &[f32], out: &mut Vec<i16>) {
-        self.held.extend_from_slice(mono);
-        self.seen += mono.len();
-        loop {
-            let at = self.next as f64 * self.step;
-            let a = at as usize;
-            // both neighbours must be here
-            if a + 1 >= self.base + self.held.len() {
-                break;
-            }
-            let (x, y) = (self.held[a - self.base], self.held[a + 1 - self.base]);
-            self.make(x, y, at - a as f64, out);
-        }
-        let keep = ((self.next as f64 * self.step) as usize).min(self.base + self.held.len());
-        self.held.drain(..keep.saturating_sub(self.base));
-        self.base = keep.max(self.base);
-    }
-
-    /// The end of the sound: the last samples lean on the final input sample.
-    pub fn finish(&mut self, out: &mut Vec<i16>) {
-        let n = (self.seen as u64 * RATE as u64 / self.rate as u64) as usize;
-        while self.next < n {
-            let at = self.next as f64 * self.step;
-            let a = at as usize;
-            let x = self.held[a - self.base];
-            let y = self.held.get(a + 1 - self.base).copied().unwrap_or(x);
-            self.make(x, y, at - a as f64, out);
-        }
-    }
 }
 
 /// Quiet stretches of at least 0.4 s as (start, end) seconds, to the millisecond, the way
@@ -220,31 +158,6 @@ mod tests {
                 (q[0].0 - 1.0).abs() < 0.1 && (q[0].1 - 2.0).abs() < 0.1,
                 "{ext}: {q:?}"
             );
-        }
-    }
-
-    #[test]
-    fn resampling_in_pieces_is_resampling_in_one_go() {
-        for rate in [8000u32, 11025, 16000, 22050, 44100, 48000] {
-            let x: Vec<f32> = (0..rate as usize * 2)
-                .map(|i| ((i as f32) * 0.05).sin() * 0.5)
-                .collect();
-            let mut whole = Vec::new();
-            let mut r = Resampler::new(rate);
-            r.push(&x, &mut whole);
-            r.finish(&mut whole);
-            assert_eq!(whole.len(), x.len() * 16000 / rate as usize, "{rate}");
-            for sizes in [[1usize, 2, 3], [1000, 7, 4096], [517, 1, 90_000]] {
-                let (mut part, mut r, mut at, mut k) = (Vec::new(), Resampler::new(rate), 0, 0);
-                while at < x.len() {
-                    let n = sizes[k % 3].min(x.len() - at);
-                    r.push(&x[at..at + n], &mut part);
-                    at += n;
-                    k += 1;
-                }
-                r.finish(&mut part);
-                assert_eq!(part, whole, "{rate} {sizes:?}");
-            }
         }
     }
 

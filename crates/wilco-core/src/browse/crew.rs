@@ -136,7 +136,14 @@ pub struct Crew {
     /// The job's title, for its downloads folder.
     pub job: String,
     _listens: Vec<Listen>,
+    /// Off Linux, the headless browser's command again: a take over reopens the profile shown.
+    restart: Option<Restart>,
+    /// The browser is a window the person sees, for a take over.
+    shown: bool,
 }
+
+/// Makes the browser's command afresh.
+pub type Restart = Box<dyn Fn() -> Command + Send + Sync>;
 
 /// Starts the fence, launches the browser behind it, takes its first tab as `p1` with the guard
 /// on, and keeps downloads in a private part folder on disk.
@@ -209,108 +216,121 @@ fn open_with(
         current: String::new(),
         marker: launch::random_name()[..12].to_string(),
         parts,
-        budget: budget.clone(),
+        budget,
         last: Instant::now(),
         opened: AtomicBool::new(false),
         login_seen: false,
         login_outside: false,
         job: String::new(),
         _listens: Vec::new(),
+        restart: None,
+        shown: false,
     };
-    // listening before any tab exists, so a dialog already open when a tab is taken is known
-    let s = Arc::downgrade(&shared);
-    crew._listens
-        .push(cdp.when("Page.javascriptDialogOpening", None, move |p| {
-            if let Some(s) = s.upgrade() {
-                *s.dialog.lock().unwrap() = Some(Dialog {
-                    kind: text(&p["type"]),
-                    message: text(&p["message"]),
-                    url: text(&p["url"]),
-                });
-            }
-        }));
-    let s = Arc::downgrade(&shared);
-    crew._listens
-        .push(cdp.when("Page.javascriptDialogClosed", None, move |_| {
-            if let Some(s) = s.upgrade() {
-                *s.dialog.lock().unwrap() = None;
-            }
-        }));
-    crew._listens.push(popups(&cdp, &shared, &crew.sites));
-    crew._listens.push(closed_tabs(&cdp, &shared));
-    let s = Arc::downgrade(&shared);
-    crew._listens
-        .push(files::watch(&cdp, budget, move |guid, why| {
-            if let Some(s) = s.upgrade() {
-                s.cancelled.lock().unwrap().push(why);
-                s.refused.lock().unwrap().insert(guid.to_string(), why);
-            }
-        }));
-    let (s, c, parts) = (
-        Arc::downgrade(&shared),
-        Arc::downgrade(&cdp),
-        crew.parts.clone(),
-    );
-    crew._listens
-        .push(cdp.when("Browser.downloadWillBegin", None, move |p| {
-            let (Some(s), Some(c)) = (s.upgrade(), c.upgrade()) else {
-                return;
-            };
-            let d = Download {
-                guid: text(&p["guid"]),
-                name: text(&p["suggestedFilename"]),
-                url: text(&p["url"]),
-            };
-            let mut loose = s.loose.lock().unwrap();
-            // a page that starts download after download gets no more cards
-            if loose.len() >= files::MOST_DOWNLOADS {
-                files::cancel(&c, &parts, &d.guid);
-            } else {
-                loose.push_back(d);
-            }
-        }));
-    let s = Arc::downgrade(&shared);
-    crew._listens
-        .push(cdp.when("Browser.downloadProgress", None, move |p| {
-            if let (Some(s), Some(guid)) = (s.upgrade(), p["guid"].as_str()) {
-                let total = p["totalBytes"].as_f64().unwrap_or(0.0) as u64;
-                let state = text(&p["state"]);
-                s.downloads
-                    .lock()
-                    .unwrap()
-                    .insert(guid.to_string(), (total, state));
-            }
-        }));
-    let set = cdp.send(
-        "Browser.setDownloadBehavior",
-        json!({"behavior": "allowAndName", "downloadPath": crew.parts, "eventsEnabled": true}),
-        None,
-        CALL,
-    );
-    // the window the browser opened with becomes p1, so the desk shows no stray blank tab
-    let first = set
-        .map_err(|e| e.to_string())
-        .and_then(|_| first_tab(&cdp).map_err(|e| e.to_string()))?;
-    // a tab the page opens is not attached to on its own: the browser holds every new tab at its
-    // start for Wilco, before its first page loads
-    let held = cdp.send(
-        "Target.setAutoAttach",
-        json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
-            "filter": [{"type": "page"}]}),
-        None,
-        CALL,
-    );
-    held.map_err(|e| e.to_string())?;
-    let guard = guard_tab(&first, &crew.sites, &shared, false)?;
-    let label = crew.next_label();
-    crew.current = label.clone();
-    shared.tabs.lock().unwrap().push(Tab {
-        label,
-        page: Arc::new(first),
-        _guard: guard,
-        _fresh: Vec::new(),
-    });
+    crew.attach()?;
     Ok(crew)
+}
+
+impl Crew {
+    /// What the crew needs of a browser just launched: its listeners, downloads into the part
+    /// folder, new tabs held at their start, and its first tab as the crew's, guarded.
+    fn attach(&mut self) -> Result<(), String> {
+        let (cdp, shared) = (self.cdp.clone(), self.shared.clone());
+        let crew = self;
+        // listening before any tab exists, so a dialog already open when a tab is taken is known
+        let s = Arc::downgrade(&shared);
+        crew._listens
+            .push(cdp.when("Page.javascriptDialogOpening", None, move |p| {
+                if let Some(s) = s.upgrade() {
+                    *s.dialog.lock().unwrap() = Some(Dialog {
+                        kind: text(&p["type"]),
+                        message: text(&p["message"]),
+                        url: text(&p["url"]),
+                    });
+                }
+            }));
+        let s = Arc::downgrade(&shared);
+        crew._listens
+            .push(cdp.when("Page.javascriptDialogClosed", None, move |_| {
+                if let Some(s) = s.upgrade() {
+                    *s.dialog.lock().unwrap() = None;
+                }
+            }));
+        crew._listens.push(popups(&cdp, &shared, &crew.sites));
+        crew._listens.push(closed_tabs(&cdp, &shared));
+        let s = Arc::downgrade(&shared);
+        crew._listens
+            .push(files::watch(&cdp, crew.budget.clone(), move |guid, why| {
+                if let Some(s) = s.upgrade() {
+                    s.cancelled.lock().unwrap().push(why);
+                    s.refused.lock().unwrap().insert(guid.to_string(), why);
+                }
+            }));
+        let (s, c, parts) = (
+            Arc::downgrade(&shared),
+            Arc::downgrade(&cdp),
+            crew.parts.clone(),
+        );
+        crew._listens
+            .push(cdp.when("Browser.downloadWillBegin", None, move |p| {
+                let (Some(s), Some(c)) = (s.upgrade(), c.upgrade()) else {
+                    return;
+                };
+                let d = Download {
+                    guid: text(&p["guid"]),
+                    name: text(&p["suggestedFilename"]),
+                    url: text(&p["url"]),
+                };
+                let mut loose = s.loose.lock().unwrap();
+                // a page that starts download after download gets no more cards
+                if loose.len() >= files::MOST_DOWNLOADS {
+                    files::cancel(&c, &parts, &d.guid);
+                } else {
+                    loose.push_back(d);
+                }
+            }));
+        let s = Arc::downgrade(&shared);
+        crew._listens
+            .push(cdp.when("Browser.downloadProgress", None, move |p| {
+                if let (Some(s), Some(guid)) = (s.upgrade(), p["guid"].as_str()) {
+                    let total = p["totalBytes"].as_f64().unwrap_or(0.0) as u64;
+                    let state = text(&p["state"]);
+                    s.downloads
+                        .lock()
+                        .unwrap()
+                        .insert(guid.to_string(), (total, state));
+                }
+            }));
+        let set = cdp.send(
+            "Browser.setDownloadBehavior",
+            json!({"behavior": "allowAndName", "downloadPath": crew.parts, "eventsEnabled": true}),
+            None,
+            CALL,
+        );
+        // the window the browser opened with becomes p1, so the desk shows no stray blank tab
+        let first = set
+            .map_err(|e| e.to_string())
+            .and_then(|_| first_tab(&cdp).map_err(|e| e.to_string()))?;
+        // a tab the page opens is not attached to on its own: the browser holds every new tab at its
+        // start for Wilco, before its first page loads
+        let held = cdp.send(
+            "Target.setAutoAttach",
+            json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+            "filter": [{"type": "page"}]}),
+            None,
+            CALL,
+        );
+        held.map_err(|e| e.to_string())?;
+        let guard = guard_tab(&first, &crew.sites, &shared, false)?;
+        let label = crew.next_label();
+        crew.current = label.clone();
+        shared.tabs.lock().unwrap().push(Tab {
+            label,
+            page: Arc::new(first),
+            _guard: guard,
+            _fresh: Vec::new(),
+        });
+        Ok(())
+    }
 }
 
 fn text(v: &Value) -> String {
@@ -687,8 +707,64 @@ impl Crew {
         Ok(())
     }
 
-    /// The person takes the browser: every call says so until `give_back`.
-    pub fn take_over(&self) {
+    /// Off Linux the crew's browser is headless: `restart` makes its command again, so a take
+    /// over can show it to the person.
+    pub fn reopens_with(&mut self, restart: Restart) {
+        self.restart = Some(restart);
+    }
+
+    /// The browser is a window the person sees, after a take over off Linux.
+    pub fn shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Closes the browser, keeping its profile, and opens it again `shown` or headless at the
+    /// page the crew was on. Its tabs start again from that one page.
+    /// Whether showing (`shown`) or hiding the browser opens it again: off Linux, where the crew
+    /// browses headless. The caller does it without its lock held, as it takes seconds.
+    pub fn reopens(&self, shown: bool) -> bool {
+        self.restart.is_some() && self.shown != shown
+    }
+
+    /// Ok(Some(line)) when the browser opened again but not at the page it was on.
+    fn reopen(&mut self, shown: bool) -> Result<Option<String>, String> {
+        let Some(restart) = &self.restart else {
+            return Ok(None);
+        };
+        let at = self.page().ok().and_then(|p| p.url().ok());
+        // tabs first: their guards fail what they hold while the pipe is still there
+        self.shared.held.lock().unwrap().clear();
+        drop(std::mem::take(&mut *self.shared.tabs.lock().unwrap()));
+        self._listens.clear();
+        // what the old browser had open goes with it
+        *self.shared.dialog.lock().unwrap() = None;
+        self.shared.loose.lock().unwrap().clear();
+        self.shared.downloads.lock().unwrap().clear();
+        let old = self.launched.lock().unwrap().take().ok_or(CLOSED)?;
+        let profile = old.hand_off();
+        let new = launch::relaunch(restart(), profile, self.fence.addr, shown)?;
+        self.cdp = new.cdp.clone();
+        *self.launched.lock().unwrap() = Some(new);
+        self.shown = shown;
+        self.attach()?;
+        // a page that is not a web address (about:blank) has nowhere to go back to
+        if let Some(url) = at.filter(|u| u.starts_with("http")) {
+            if let Err(e) = self.page()?.goto(&url, &AtomicBool::new(false)) {
+                return Ok(Some(format!(
+                    "The browser opened again, but not at {url}: {e}"
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The person takes the browser: every call says so until `give_back`. Off Linux the
+    /// headless browser is shown to them first.
+    pub fn take_over(&mut self) -> Result<Option<String>, String> {
+        let line = match self.shown {
+            false => self.reopen(true)?,
+            true => None,
+        };
         // shortcut: a tab the person switches to by hand in the desk window stays held; track
         // the browser's focused tab if people drive across tabs
         *self.shared.active.lock().unwrap() = self
@@ -696,11 +772,17 @@ impl Crew {
             .map(|p| p.target.clone())
             .unwrap_or_default();
         self.shared.taken.store(true, Ordering::SeqCst);
+        Ok(line)
     }
 
-    pub fn give_back(&self) {
+    /// The crew has the browser again; off Linux it goes back out of sight.
+    pub fn give_back(&mut self) -> Result<Option<String>, String> {
         if self.shared.taken.swap(false, Ordering::SeqCst) {
             self.shared.given_back.store(true, Ordering::SeqCst);
+        }
+        match self.shown {
+            true => self.reopen(false),
+            false => Ok(None),
         }
     }
 
@@ -966,8 +1048,7 @@ impl Crew {
     pub fn touch(&mut self) {
         self.last = Instant::now();
         // kept young, so another start's sweep of day-old part folders never takes this one
-        let _ = std::fs::File::open(&self.parts)
-            .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        let _ = crate::platform::fs::set_modified(&self.parts, std::time::SystemTime::now());
     }
 
     /// Closes the browser, ends its process group and deletes its profile and part folder.
@@ -993,6 +1074,146 @@ impl Drop for Crew {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The stand-in browser of tests/fixtures, answering enough to open the crew on it.
+    fn fake() -> Command {
+        let mut c = Command::new(launch::real_python());
+        c.args([
+            "-I",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/browse/fake-browser.py"
+            ),
+            "--fake-profile",
+            "--fake-answers",
+        ]);
+        c
+    }
+
+    #[test]
+    fn take_over_reopens_the_same_profile_shown_and_give_back_hides_it_again() {
+        let t = tempfile::tempdir().unwrap();
+        let mut c = open(fake(), t.path(), Sites::default(), vec![]).unwrap();
+        // what a headless crew does off Linux: it can reopen itself
+        c.reopens_with(Box::new(fake));
+        let (profile, headless) = (c.profile().unwrap(), c.pid().unwrap());
+        std::fs::write(profile.join("Default/kept"), "cookies").unwrap();
+        assert!(!c.shown());
+        c.take_over().unwrap();
+        assert!(c.taken() && c.shown(), "the person sees the page");
+        let window = c.pid().unwrap();
+        assert_ne!(window, headless, "a browser of its own, shown");
+        assert_eq!(c.profile().unwrap(), profile, "the same profile");
+        assert_eq!(
+            std::fs::read(profile.join("Default/kept")).unwrap(),
+            b"cookies"
+        );
+        assert!(
+            !crate::platform::process::alive(headless) || {
+                std::thread::sleep(Duration::from_millis(500));
+                !crate::platform::process::alive(headless)
+            },
+            "the headless browser is gone"
+        );
+        c.give_back().unwrap();
+        assert!(!c.taken() && !c.shown(), "headless again");
+        assert_eq!(c.note(), Some(GIVEN_BACK));
+        assert_ne!(c.pid().unwrap(), window);
+        assert_eq!(c.profile().unwrap(), profile);
+        assert!(c.page().is_ok(), "the crew goes on in it");
+        c.close();
+        assert!(!profile.exists(), "the profile goes when the crew closes");
+    }
+
+    /// A slot holding a crew that reopens itself with `restart`.
+    fn slot_with(t: &Path, restart: fn() -> Command) -> Arc<crate::browse::Slot> {
+        let mut c = open(fake(), t, Sites::default(), vec![]).unwrap();
+        c.reopens_with(Box::new(restart));
+        let slot = Arc::new(crate::browse::Slot::default());
+        *slot.crew.lock().unwrap() = Some(c);
+        slot
+    }
+
+    #[test]
+    fn a_browser_that_cannot_open_again_is_closed_and_said_plainly() {
+        let t = tempfile::tempdir().unwrap();
+        let slot = slot_with(t.path(), || Command::new("/nowhere/no-browser"));
+        let e = slot.take_over().unwrap_err();
+        assert!(e.starts_with(crate::browse::REOPEN_FAILED), "{e}");
+        assert!(
+            slot.crew.lock().unwrap().is_none(),
+            "no half-open crew is kept"
+        );
+        assert!(
+            !slot.taken.load(Ordering::SeqCst),
+            "nobody has a browser that is gone"
+        );
+    }
+
+    #[test]
+    fn stop_never_waits_for_a_browser_opening_again_and_wins() {
+        let t = tempfile::tempdir().unwrap();
+        let slot = slot_with(t.path(), || {
+            let mut c = fake();
+            c.arg("--fake-start-takes=1.5");
+            c
+        });
+        let s = slot.clone();
+        let showing = std::thread::spawn(move || s.take_over());
+        std::thread::sleep(Duration::from_millis(300));
+        // what Stop does: count the close with the crew held, and take it
+        let t0 = Instant::now();
+        let mut held = slot.crew.lock().unwrap();
+        slot.closes.fetch_add(1, Ordering::SeqCst);
+        let gone = held.take();
+        drop(held);
+        assert!(
+            t0.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            t0.elapsed()
+        );
+        assert!(
+            gone.is_none(),
+            "the crew is out of the slot while it opens again"
+        );
+        assert!(showing.join().unwrap().is_ok());
+        assert!(
+            slot.crew.lock().unwrap().is_none(),
+            "the Stop counts: it is not put back"
+        );
+    }
+
+    #[test]
+    fn a_browser_shown_again_is_put_back_and_starts_clean() {
+        let t = tempfile::tempdir().unwrap();
+        let slot = slot_with(t.path(), fake);
+        if let Some(c) = slot.crew.lock().unwrap().as_ref() {
+            *c.shared.dialog.lock().unwrap() = Some(Dialog {
+                kind: "alert".into(),
+                message: "old".into(),
+                url: String::new(),
+            });
+        }
+        slot.take_over().unwrap();
+        let held = slot.crew.lock().unwrap();
+        let c = held.as_ref().expect("put back");
+        assert!(c.shown() && c.shared.dialog.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_crew_that_cannot_reopen_keeps_its_browser_for_a_take_over() {
+        let t = tempfile::tempdir().unwrap();
+        let mut c = open(fake(), t.path(), Sites::default(), vec![]).unwrap();
+        let pid = c.pid();
+        c.take_over().unwrap();
+        assert!(
+            c.taken() && !c.shown(),
+            "on the private desk it is already in sight"
+        );
+        assert_eq!(c.pid(), pid);
+        c.give_back().unwrap();
+        assert_eq!(c.pid(), pid);
+    }
 
     #[test]
     fn the_frame_strips_its_marker() {

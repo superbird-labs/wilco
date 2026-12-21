@@ -12,8 +12,8 @@ const used = s => typeof s === 'number'
   ? `Last used ${new Date(s * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}` : 'Never used';
 const size = b => b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : b >= 2 ** 20 ? `${(b / 2 ** 20).toFixed(1)} MB` : `${Math.ceil(b / 1024)} KB`;
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
-// "SUPER + SHIFT + A" as keys: Super, Shift, A
-const keyWords = k => k.split(' + ').map(w => w.length > 1 ? w[0] + w.slice(1).toLowerCase() : w);
+// "SUPER + SHIFT + A" or "Cmd+Shift+Space" as keys: Super, Shift, A
+const keyWords = k => k.split(/\s*\+\s*/).map(w => w.length > 1 ? w[0] + w.slice(1).toLowerCase() : w);
 
 const SLEEP = { 5: 'after five quiet minutes', 10: 'after ten quiet minutes', 30: 'after thirty quiet minutes', 60: 'after a quiet hour' };
 /** The dossier's note on a tested model, from how soon models sleep (0 never). */
@@ -33,6 +33,10 @@ export function setupSettings({ invoke, onVoice }) {
   function draw() {
     const auto = $('#autostart');
     auto.setAttribute('aria-checked', String(!!s.autostart));
+    // where it cannot be set yet, one line says so in the switch's place
+    auto.hidden = !!s.start_line;
+    $('#start-line').hidden = !s.start_line;
+    $('#start-line').textContent = s.start_line || '';
     for (const b of $$('.settings-page .keys')) drawKeys(b, s[b.dataset.which]);
     // where Wilco cannot set shortcuts, the desktop's own settings are the place
     for (const r of $$('.settings-page .shortcut')) r.hidden = !s.shortcuts;
@@ -40,6 +44,7 @@ export function setupSettings({ invoke, onVoice }) {
     $('.no-keys').textContent = s.shortcuts ? '' : "Set a shortcut to run wilco toggle in your desktop's keyboard settings.";
     $('#sleep').value = String(s.sleep_minutes);
     $('#at-once').value = String(s.models_at_once);
+    for (const b of $$('.approvals button')) b.setAttribute('aria-pressed', String(b.dataset.approvals === s.approvals));
     $('.pics-dir').textContent = s.pictures_dir;
     $('.old-pics').hidden = !s.old_pictures;
     $('.old-dir').textContent = s.old_pictures ? `From ${s.old_pictures}, where Wilco saved them under its old name. A picture with a name already here stays where it is.` : '';
@@ -155,17 +160,18 @@ export function setupSettings({ invoke, onVoice }) {
 
   for (const b of $$('.settings-page [data-link]')) b.addEventListener('click', () => invoke('open_link', { which: b.dataset.link }).catch(tell));
 
-  /* Browse: the browser the crew uses, and the person's switch */
+  /* the one approval switch: the running job asks by it from its next step */
+  for (const b of $$('.approvals button')) b.addEventListener('click', async () => {
+    try { await invoke('set_approvals', { approvals: b.dataset.approvals }); } catch (err) { tell(err); }
+    await load();
+  });
+
+  /* Browse: the browser the crew uses */
   async function loadBrowse() {
     const a = await invoke('browse_about').catch(e => { tell(e); return null; });
     if (!a) return;
     $('.uses').textContent = !a.found ? NEEDS : typeof a.browser === 'string' ? `Uses ${a.browser}` : 'Uses the browser installed here';
-    for (const b of $$('.browse-mode button')) b.setAttribute('aria-pressed', String(b.dataset.mode === a.mode));
   }
-  for (const b of $$('.browse-mode button')) b.addEventListener('click', async () => {
-    try { await invoke('browse_mode', { mode: b.dataset.mode }); } catch (err) { tell(err); }
-    await loadBrowse();
-  });
 
   /* Logins: one row per saved login, its switches, Sign in again, Remove (asked first), Add a login */
   let logins = [], keyless = '', removing = null;

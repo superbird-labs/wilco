@@ -16,7 +16,6 @@ sha2 = "0.10"
 flate2 = "1"
 tar = "0.4"
 dirs = "5"
-libc = "0.2"
 pdf-extract = "0.12"
 lopdf = { version = "0.42", default-features = false }
 symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "mp3", "flac", "ogg", "vorbis", "aac", "isomp4"] }
@@ -25,22 +24,48 @@ getrandom = "0.3"
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 # ONNX Runtime linked in at build time, for the two small models that hear when a turn is over
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31"] }
-tempfile = "3"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
 url = "2"
-wayland-client = "0.31"
-atspi = { version = "0.30", features = ["zbus"] }
+unicode-normalization = "0.1"
+zeroize = "1"
+# saved logins: sealed with a key kept in the OS keyring
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# the private folders Browse writes into
+tempfile = "3"
+# real paths git can read on Windows too (no \\?\ prefix)
+dunce = "1"
+# the desk's and Browse's pictures
+image = { version = "0.25", default-features = false, features = ["png"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# the private desk: its virtual pointer and keyboard, and what its apps show (AT-SPI)
+wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
-unicode-normalization = "0.1"
-# saved logins: sealed with a key kept in the desktop keyring (Secret Service over D-Bus)
-chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+atspi = { version = "0.30", features = ["zbus"] }
+# saved logins: the key kept in the desktop keyring (Secret Service over D-Bus)
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
-zeroize = "1"
 # a deadline on the keyring's unlock dialog (both already under zbus)
 async-io = "2"
 futures-lite = "2"
-image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# saved logins: their key in the login Keychain
+keyring = { version = "3", features = ["apple-native"] }
+# Your screen: ScreenCaptureKit's classes, found by name, and its completion handlers
+objc2 = "0.6"
+block2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+# job objects tie Wilco's helpers to it; the local clock and free disk space; Your screen
+windows = { version = "0.62", features = ["Win32_System_JobObjects", "Win32_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_Graphics_Dxgi", "Win32_System_Registry", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_System_Com", "Win32_UI_HiDpi"] }
+# saved logins: their key in Credential Manager
+keyring = { version = "3", features = ["windows-native"] }
+
+[dev-dependencies]
+tempfile = "3"

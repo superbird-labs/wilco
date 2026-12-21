@@ -1,25 +1,24 @@
-//! The fixed risk judge and the two-way switch. Shaped like `workshop/risk.rs`: a verdict from
+//! The fixed risk judge and the person's approval switch. Shaped like `workshop/risk.rs`: a verdict from
 //! structured facts about the control (tag, role, type, form, link target, frame origin), then a
 //! decision from the person's mode. Words on the page only ever raise risk, never lower it, and
 //! the model is never asked.
 use super::page::Control;
 use super::sites::{host_of, Sites};
-use serde::{Deserialize, Serialize};
 
-/// The person's switch. Only the person sets it; nothing the model or a page says reaches it.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
+/// Who decides what asks: the crew follows the person's switch; an app from outside Wilco
+/// is asked about every action, whatever the switch says.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
-    #[default]
-    Everything,
+    Outside,
     Risky,
+    All,
 }
 
 impl Mode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Everything => "Ask for everything",
-            Mode::Risky => "Ask for risky",
+    pub fn of(a: crate::config::Approvals) -> Mode {
+        match a {
+            crate::config::Approvals::Risky => Mode::Risky,
+            crate::config::Approvals::All => Mode::All,
         }
     }
 }
@@ -494,6 +493,9 @@ pub enum Decision {
     Refuse(String),
 }
 
+/// The rule line of a card for an app from outside Wilco.
+pub const OUTSIDE: &str = "Asked because an app outside Wilco is driving the browser.";
+
 /// What the person's mode makes of a verdict. It takes no earlier yes: an always card is never
 /// covered by one.
 pub fn decide(mode: Mode, v: &Verdict) -> Decision {
@@ -508,8 +510,8 @@ pub fn decide(mode: Mode, v: &Verdict) -> Decision {
         (Verdict::Download, _) => always("Asked because downloads always ask.", "Save it"),
         (Verdict::Upload, _) => always("Asked because uploads always ask.", "Pick a file"),
         (Verdict::Login, _) => always("Asked because loading a saved login always asks.", "Use it"),
-        (_, Mode::Everything) => ask("Asked because Ask for everything is on.".into()),
-        (Verdict::Plain, Mode::Risky) => Decision::Go,
+        (_, Mode::Outside) => ask(OUTSIDE.into()),
+        (_, Mode::All) | (Verdict::Plain, Mode::Risky) => Decision::Go,
         (Verdict::Risky(what), Mode::Risky) => ask(format!("Asked because {what} are on the risky list.")),
         (Verdict::Unclear, Mode::Risky) => ask(
             "Asked because Wilco could not read this step clearly, and unclear steps are on the risky list."
@@ -522,7 +524,7 @@ pub fn decide(mode: Mode, v: &Verdict) -> Decision {
 mod tests {
     use super::*;
 
-    const EVERYTHING: &str = "Asked because Ask for everything is on.";
+    const EVERYTHING: &str = OUTSIDE;
     const UNCLEAR: &str =
         "Asked because Wilco could not read this step clearly, and unclear steps are on the risky list.";
     const BUTTONS: &str = "clicks on buttons like Save or Follow";
@@ -627,7 +629,7 @@ mod tests {
             const { std::cell::RefCell::new(None) };
     }
 
-    /// The verdict, and the decision in Ask for everything and in Ask for risky.
+    /// The verdict, and the decision for an app outside Wilco and in Ask for risky.
     fn check(act: Act, want: Verdict, everything: Decision, in_risky: Decision, why: &str) {
         let row = match &act {
             Act::Click(c) => Some((Which::Click, *c)),
@@ -646,8 +648,14 @@ mod tests {
         }
         let v = judge(&act, &sites(), false);
         assert_eq!(v, want, "{why}");
-        assert_eq!(decide(Mode::Everything, &v), everything, "{why}");
+        assert_eq!(decide(Mode::Outside, &v), everything, "{why}");
         assert_eq!(decide(Mode::Risky, &v), in_risky, "{why}");
+        // Approve all: only the always cards still ask
+        let in_all = match &everything {
+            Decision::Always { .. } => everything.clone(),
+            _ => Decision::Go,
+        };
+        assert_eq!(decide(Mode::All, &v), in_all, "{why}");
     }
 
     #[test]
@@ -1178,12 +1186,12 @@ mod tests {
         }
         // a failed read reaches decide as Unclear
         assert_eq!(decide(Mode::Risky, &Verdict::Unclear), ask(UNCLEAR));
-        assert_eq!(decide(Mode::Everything, &Verdict::Unclear), ask(EVERYTHING));
+        assert_eq!(decide(Mode::Outside, &Verdict::Unclear), ask(EVERYTHING));
     }
 
     #[test]
     fn sends_and_new_sites_ask_in_both_modes() {
-        for mode in [Mode::Everything, Mode::Risky] {
+        for mode in [Mode::Outside, Mode::Risky, Mode::All] {
             assert_eq!(decide(mode, &Verdict::Sends), sends_card());
             assert_eq!(
                 decide(mode, &Verdict::NewSite("other.test".into())),
@@ -1485,21 +1493,15 @@ mod tests {
         assert_eq!(asked, Verdict::Login);
         let card = always("Asked because loading a saved login always asks.", "Use it");
         assert_eq!(decide(Mode::Risky, &asked), card);
-        assert_eq!(decide(Mode::Everything, &asked), card);
+        assert_eq!(decide(Mode::Outside, &asked), card);
     }
 
     #[test]
-    fn mode_defaults_to_everything_and_round_trips() {
-        assert_eq!(Mode::default(), Mode::Everything);
-        assert_eq!(Mode::Everything.label(), "Ask for everything");
-        assert_eq!(Mode::Risky.label(), "Ask for risky");
-        for (m, s) in [
-            (Mode::Everything, "\"everything\""),
-            (Mode::Risky, "\"risky\""),
-        ] {
-            assert_eq!(serde_json::to_string(&m).unwrap(), s);
-            assert_eq!(serde_json::from_str::<Mode>(s).unwrap(), m);
-        }
-        assert!(serde_json::from_str::<Mode>("\"never\"").is_err());
+    fn the_crew_follows_the_switch_and_outside_apps_are_always_asked() {
+        use crate::config::Approvals;
+        assert_eq!(Mode::of(Approvals::Risky), Mode::Risky);
+        assert_eq!(Mode::of(Approvals::All), Mode::All);
+        assert_eq!(decide(Mode::All, &Verdict::Unclear), Decision::Go);
+        assert_eq!(decide(Mode::All, &Verdict::Sends), sends_card());
     }
 }

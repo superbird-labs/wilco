@@ -3335,7 +3335,7 @@ test('approval_do_it_and_enter_say_yes', async () => {
   assert.equal(await ask.locator('.what').innerText(), 'Click Send in Firefox');
   assert.equal(await ask.locator('.note').innerText(), 'Wilco cannot tell whether this is a password field');
   assert.equal(await ask.locator('img').getAttribute('src'), PIC);
-  assert.deepEqual(await ask.locator('button').allInnerTexts(), ['Do it\nEnter', 'Not this\nEsc']);
+  assert.deepEqual(await ask.locator('button').allInnerTexts(), ['Do it\nEnter', 'Not this\nEsc', 'Ask for risky']);
   assert.equal(await ask.locator('button svg.ic').count(), 2, 'icons with labels');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'q', 'the keys stay in the field');
   assert.equal(await page.locator('#asking').textContent(), 'Qwen3.6 asks: Click Send in Firefox. Do it or Not this is in the panel.');
@@ -3360,7 +3360,7 @@ test('approval_do_it_and_enter_say_yes', async () => {
   await piece(page, { kind: 'StepDone', id: 'step2' }, { kind: 'Step', id: 'step3', tool: 'monitor', text: 'Clicking A', done_text: 'Clicked A' },
     { kind: 'Approve', id: 'step3', what: 'Click A' }, { kind: 'Approve', id: 'step4', what: 'Click B' });
   await page.waitForFunction(() => document.querySelectorAll('.turn:not(.was) .trail .approve').length === 4);
-  assert.equal(await jobTrail(page).locator('.approve button').count(), 2, 'only the newest asks');
+  assert.equal(await jobTrail(page).locator('.approve button').count(), 3, 'only the newest asks (its yes, its no, the switch)');
   await page.evaluate(() => {
     const box = document.querySelector('.turn:not(.was) .trail .approve:has(button)');
     box.focus();
@@ -3486,7 +3486,7 @@ test('an_answered_card_stays_when_a_mid_step_card_comes', async () => {
   const page = await open(WORK);
   await startJob(page, 'computer', 'Open the invoices');
   await piece(page, { kind: 'Step', id: 'step1', tool: 'monitor', text: 'Clicking Invoices', done_text: 'Clicked Invoices' },
-    { kind: 'Approve', id: 'step1', what: 'Click "Invoices" on linia.test', group: 'everything' },
+    { kind: 'Approve', id: 'step1', what: 'Click "Invoices" on linia.test' },
     { kind: 'Answered', id: 'step1' },
     { kind: 'Approve', id: 'step1.1', what: "The page wants to go to other.test, which is not on this job's list.", group: 'always', yes: 'Go there' });
   const asks = jobTrail(page).locator('.st.now .approve');
@@ -3530,7 +3530,7 @@ test('other_cards_still_take_enter', async () => {
   await ask.locator('button').first().waitFor();
   assert.equal(await ask.evaluate(e => e.classList.contains('always')), false);
   assert.notEqual(await ask.evaluate(e => getComputedStyle(e).outlineColor), 'rgb(224, 72, 61)');
-  assert.deepEqual(await ask.locator('button').allInnerTexts(), ['Delete it\nEnter', 'Not this\nEsc']);
+  assert.deepEqual(await ask.locator('button').allInnerTexts(), ['Delete it\nEnter', 'Not this\nEsc', 'Ask for risky']);
   await ask.locator('.what').click();
   await page.waitForTimeout(700);
   await page.keyboard.press('Enter');
@@ -4956,6 +4956,48 @@ test('the tray offers Your screen or the private desk, the private desk first', 
   assert.ok(await pcTray(page).locator('img.seen').isHidden(), 'the private desk is not up: no picture');
 });
 
+const MAC_EXPLAIN = 'To use your screen, Wilco needs Screen Recording (to see it) and Accessibility (to click and type). macOS will ask for both. Every action still asks you first.';
+const MAC_WAITING = 'Turn on Wilco in System Settings, Privacy and Security, Screen Recording and Accessibility, then try again.';
+
+test('on a Mac the tray is your screen only: it explains before macOS asks, and Cmd+Esc stops', async () => {
+  const can = { private_desk: 'There is no private desk on macOS: Use this computer works on your screen.', stop_keys: 'Cmd+Esc' };
+  const page = await open({ ...WORK, replies: { ...WORK.replies, can, screen_access: { error: MAC_EXPLAIN } } });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
+  await page.waitForSelector('#pc:not([hidden])');
+  await page.click('#pc');
+  await page.waitForFunction(() => document.querySelector('.tray .th .name')?.textContent === 'Your screen');
+  assert.ok(await pcTray(page).locator('.mode').isHidden(), 'no private desk to pick');
+  assert.ok(await pcTray(page).locator('button.desk').isHidden());
+  assert.match(await pcTray(page).locator('.help').innerText(), /Cmd\+Esc stops it\.$/);
+  // the first time: why, and macOS asks only after Continue
+  const perm = pcTray(page).locator('.perm');
+  await perm.waitFor();
+  assert.equal(await perm.locator('p').innerText(), MAC_EXPLAIN);
+  assert.ok((await calls(page, 'screen_access')).every(c => c[1].ask === false), 'nothing asked of macOS yet');
+  await page.screenshot({ path: `${SHOTS}/dropdown-pc-mac-explain.png` });
+  await page.evaluate(w => { window.__replies = { ...window.__replies, screen_access: { error: w } }; }, MAC_WAITING);
+  await perm.locator('button', { hasText: 'Continue' }).click();
+  await page.waitForFunction(w => document.querySelector('.tray .perm p')?.textContent === w, MAC_WAITING);
+  assert.deepEqual((await calls(page, 'screen_access')).at(-1)[1], { ask: true });
+  // turned on in System Settings: Try again finds it
+  await page.evaluate(() => { window.__replies = { ...window.__replies, screen_access: null }; });
+  await perm.locator('button', { hasText: 'Try again' }).click();
+  await perm.waitFor({ state: 'hidden' });
+  await page.fill('#q', 'Press Send');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'work'));
+  assert.equal((await calls(page, 'work'))[0][1].kind, 'computer');
+  const stop = pcTray(page).locator('button.stop');
+  await stop.waitFor();
+  assert.equal(await stop.innerText(), 'Stop\nCmd+Esc');
+  // a permission taken away mid-job: the job's own line says it; the tray asks again after
+  await page.evaluate(w => { window.__replies = { ...window.__replies, screen_access: { error: w } }; }, MAC_WAITING);
+  await piece(page, { kind: 'Failed', text: MAC_WAITING });
+  await stop.waitFor({ state: 'hidden' });
+  await perm.waitFor();
+  assert.equal(await perm.locator('button').innerText(), 'Try again');
+});
+
 test('the tray opens on Your screen when the person chose it before', async () => {
   const page = await open({ ...WORK, replies: { ...WORK.replies, screen_choice: true } });
   await page.waitForSelector('#pc:not([hidden])');
@@ -5265,7 +5307,7 @@ test('/code after a failed tool read says so and the next /code reads again; wit
 
 /* Browse Task 17: the "/" row, the Browse tray, Open in Browse */
 const BROWSE = { id: 'browse', works: true, who: 'qwen3.6-35b-a3b', why: null, fix: null };
-const VIEW = { address: 'linia.test/hours', login: 'Linia (Ana)', mode: 'everything', taken: false, paused: false, picture: PIC, running: true, browser: 'Fake/1', dialog: null, held: null };
+const VIEW = { address: 'linia.test/hours', login: 'Linia (Ana)', mode: 'risky', taken: false, paused: false, picture: PIC, running: true, browser: 'Fake/1', dialog: null, held: null };
 const BWORK = { ...READY, replies: { work: 'qwen3.6-35b-a3b', ...DOCS, tools_available: [...DOCS.tools_available, PC, BROWSE], browse_view: VIEW } };
 const bTray = page => page.locator('.tray .browse');
 const setView = (page, v) => page.evaluate(v => { window.__replies = { ...window.__replies, browse_view: v }; }, v);
@@ -5340,6 +5382,16 @@ test('browse_row_only_when_it_works_and_says_why', async () => {
   await page.screenshot({ path: `${SHOTS}/dropdown-browse-off.png` });
 });
 
+test('with no private desk, the Browse line says the crew browses in the background', async () => {
+  const line = 'There is no private desk on macOS: Use this computer works on your screen.';
+  const page = await open({ ...BWORK, replies: { ...BWORK.replies, can: { private_desk: line } } });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
+  await page.fill('#q', '/browse');
+  await page.press('#q', 'Enter');
+  await bTray(page).waitFor();
+  assert.equal(await page.locator('.foot .ready .line').innerText(), 'Qwen3.6 browses in the background');
+});
+
 test('slash_browse_runs_the_browse_job_with_the_task', async () => {
   const page = await open(BWORK);
   await startBrowse(page);
@@ -5384,8 +5436,7 @@ test('browse_tray_shows_address_login_switch_takeover_stop', async () => {
   assert.ok(shot.x + shot.width <= box.x + box.width);
   // Stop is the filled square, as on the red stop button
   assert.equal(await tray.locator('button.stop svg').getAttribute('class'), 'ic act-stop');
-  assert.deepEqual(await tray.locator('.mode button').allInnerTexts(), ['Ask for everything', 'Ask for risky']);
-  assert.equal(await tray.locator('.mode button[aria-pressed="true"]').innerText(), 'Ask for everything');
+  assert.equal(await tray.locator('.mode').count(), 0, 'the switch is one for all of Wilco');
   assert.equal(await tray.locator('button.take').innerText(), 'Take over');
   assert.equal(await tray.locator('button.stop').innerText(), 'Stop');
   await page.screenshot({ path: `${SHOTS}/dropdown-browse-tray.png` });
@@ -5538,20 +5589,39 @@ test('a_held_request_is_answered_in_the_tray', async () => {
   assert.deepEqual((await calls(page, 'browse_held')).map(c => c[1]), [{ id: 'held-3', go: true }, { id: 'held-4', go: false }]);
 });
 
-test('switch_change_calls_browse_mode', async () => {
-  const page = await open(BWORK);
-  await startBrowse(page);
-  const risky = bTray(page).locator('.mode button', { hasText: 'Ask for risky' });
-  await risky.waitFor();
-  await setView(page, { ...VIEW, mode: 'risky' });
-  await risky.click();
-  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'browse_mode'));
-  assert.deepEqual((await calls(page, 'browse_mode')).map(c => c[1]), [{ mode: 'risky' }]);
-  await page.waitForFunction(() => document.querySelector('.tray .browse .mode button[aria-pressed="true"]')?.textContent === 'Ask for risky');
-  // pressing the one already on asks nothing
-  await risky.click();
-  await page.waitForTimeout(150);
-  assert.equal((await calls(page, 'browse_mode')).length, 1);
+test('no_switch_chip_where_it_cannot_take_effect', async () => {
+  const page = await open(WORK);
+  await page.evaluate(() => { window.__replies = { ...(window.__replies || {}), approvals: 'risky' }; });
+  await startJob(page, 'computer', 'Open the invoices');
+  await piece(page, { kind: 'Step', id: 'step1', tool: 'monitor', text: 'Clicking Invoices', done_text: 'Clicked Invoices' },
+    { kind: 'Approve', id: 'step1', what: 'Click "Invoices" in Firefox', group: 'screen' });
+  await jobTrail(page).locator('.approve button').first().waitFor();
+  assert.deepEqual(await jobTrail(page).locator('.approve button').allInnerTexts(), ['Do it\nEnter', 'Not this\nEsc'], 'on your own screen every action asks');
+  await piece(page, { kind: 'Answered', id: 'step1' }, { kind: 'StepDone', id: 'step1' },
+    { kind: 'Step', id: 'step2', tool: 'monitor', text: 'Sending', done_text: 'Sent' },
+    { kind: 'Approve', id: 'step2', what: 'This sends something from your linia.test account.', group: 'always', yes: 'Send it' });
+  await page.waitForFunction(() => document.querySelectorAll('.turn:not(.was) .trail .approve').length === 2);
+  assert.equal(await jobTrail(page).locator('.approve .chip-sw').count(), 0, 'nor on an always card');
+  await piece(page, { kind: 'Answered', id: 'step2' }, { kind: 'StepDone', id: 'step2' },
+    { kind: 'Step', id: 'step3', tool: 'term', text: 'Running cargo add chrono', done_text: 'Ran cargo add chrono' },
+    { kind: 'Approve', id: 'step3', what: 'cargo add chrono', group: 'network' });
+  await page.waitForFunction(() => document.querySelectorAll('.turn:not(.was) .trail .approve').length === 3);
+  assert.equal(await jobTrail(page).locator('.approve .chip-sw').count(), 0, 'nor on an internet card: Approve all asks for it too');
+});
+
+test('a_card_flips_the_one_approval_switch', async () => {
+  const page = await open(WORK);
+  await page.evaluate(() => { window.__replies = { ...(window.__replies || {}), approvals: 'risky', set_approvals: null }; });
+  await startJob(page, 'computer', 'Open the invoices');
+  await piece(page, { kind: 'Step', id: 'step1', tool: 'monitor', text: 'Clicking Invoices', done_text: 'Clicked Invoices' },
+    { kind: 'Approve', id: 'step1', what: 'Click "Invoices" in Firefox' });
+  const chip = jobTrail(page).locator('.approve .chip-sw');
+  await page.waitForFunction(() => document.querySelector('.approve .chip-sw')?.textContent === 'Ask for risky');
+  await chip.click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'set_approvals'));
+  assert.deepEqual((await calls(page, 'set_approvals')).map(c => c[1]), [{ approvals: 'all' }]);
+  await page.waitForFunction(() => document.querySelector('.approve .chip-sw')?.textContent === 'Approve all');
+  assert.equal(await page.locator('.approve button', { hasText: 'Do it' }).count(), 1, 'the card still waits for its answer');
 });
 
 test('trail_tiles_carry_the_compass', async () => {
@@ -5755,7 +5825,7 @@ test('outside_steps_and_cards_show_in_the_panel', async () => {
   await page.waitForFunction(() => window.__events?.outside);
   await outside(page, { kind: 'Begin', caller: 'Claude <b>Code</b>' },
     { kind: 'Step', id: 'outside1', tool: 'compass', text: 'Clicking @3', done_text: 'Clicked @3' },
-    { kind: 'Approve', id: 'outside1', what: 'Claude <b>Code</b> wants to click "Pay" on linia.test', rule: 'Asked because Ask for everything is on.', group: 'everything', tool: 'click' });
+    { kind: 'Approve', id: 'outside1', what: 'Claude <b>Code</b> wants to click "Pay" on linia.test', rule: 'Asked because an app outside Wilco is driving the browser.', group: 'outside', tool: 'click' });
   // a turn of its own beside the panel's view, which is left as it was
   assert.equal(await page.locator('.turn.outside > .q').innerText(), 'Claude <b>Code</b> uses Browse');
   assert.equal(await page.getAttribute('.card', 'data-state'), 'rest');
@@ -5922,6 +5992,21 @@ test('where Draw is off the slash menu keeps its row, off, with the line, and Ta
   await page.keyboard.press('Tab');
   assert.equal(await page.getAttribute('.card', 'data-mode'), 'ask');
   assert.ok((await page.locator('.foot').innerText()).includes('Draw is not on Linux ARM yet.'));
+});
+
+test('where only headphones let you cut in, Talk says so once', async () => {
+  const line = 'Talking over an answer needs headphones on Windows.';
+  const page = await open({ ...READY, replies: { can: { talk_over: line } } });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'can'));
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('.job[data-job="talk"]');
+  await page.waitForTimeout(100);
+  assert.ok((await page.locator('.foot').innerText()).includes(line));
+  assert.deepEqual((await calls(page, 'record')).map(c => c[1].talk), [true], 'Talk still starts');
+  await page.click('#hangup');
+  await page.click('.job[data-job="talk"]');
+  await page.waitForTimeout(100);
+  assert.ok(!(await page.locator('.foot').innerText()).includes(line), 'said once a session');
 });
 
 test('with no answer about this computer, everything shows as before', async () => {

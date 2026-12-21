@@ -1,5 +1,6 @@
 //! The internet for one job: pasta gives the command a network namespace of
 //! its own, IPv4 only, with no way to the host's loopback or the LAN.
+use crate::platform::process::HeldStart;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::process::Command;
@@ -63,9 +64,9 @@ fn pasta_starts() -> Result<(), String> {
     if OK.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(());
     }
-    let o = Command::new("pasta")
+    let o = crate::platform::process::command("pasta")
         .args(["--quiet", "-4", "--", "true"])
-        .output()
+        .output_held()
         .map_err(|e| format!("pasta did not start: {e}"))?;
     probe_result(o.status.success(), &String::from_utf8_lossy(&o.stderr))?;
     OK.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -124,9 +125,9 @@ fn probe_result(ok: bool, stderr: &str) -> Result<(), String> {
 fn pasta_help() -> &'static str {
     static HELP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HELP.get_or_init(|| {
-        Command::new("pasta")
+        crate::platform::process::command("pasta")
             .arg("--help")
-            .output()
+            .output_held()
             .map(|o| {
                 format!(
                     "{}{}",
@@ -170,7 +171,7 @@ fn available_on(path: &str) -> Result<(), String> {
     }
     let out = Command::new("ip")
         .args(["-4", "route", "show", "default"])
-        .output()
+        .output_held()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
     if let Some(e) = route_problem(&out) {
@@ -196,7 +197,7 @@ fn route_problem(default: &str) -> Option<&'static str> {
 pub fn host_addresses() -> Result<Vec<String>, String> {
     let out = Command::new("ip")
         .args(["-4", "-o", "addr", "show"])
-        .output()
+        .output_held()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());

@@ -1690,7 +1690,7 @@ test('voice list plays a sample, stops it, and uses a voice', async () => {
 
 /* Task 18: Settings in sections, the wing's menu runs the same things */
 const SETTINGS = {
-  autostart: true, shortcuts: true, ask: 'SUPER + A', talk: null, sleep_minutes: 10, models_at_once: 2,
+  autostart: true, shortcuts: true, ask: 'SUPER + A', talk: null, sleep_minutes: 10, models_at_once: 2, approvals: 'risky',
   pictures_dir: '/home/me/Pictures/Wilco', old_pictures: '/home/me/Pictures/Super Power Horse',
   sessions: 5, sessions_bytes: 1.2 * 2 ** 20, pictures: 2, pictures_bytes: 3 * 2 ** 20,
   sessions_dir: '/home/me/.local/share/wilco/sheets', config_file: '/home/me/.config/wilco/config.json', version: '0.12.0',
@@ -1718,12 +1718,40 @@ test('settings opens on General: start with the computer, the two shortcuts, sle
   await page.screenshot({ path: `${SHOTS}/app-settings.png` });
 });
 
+test('settings_have_one_approval_switch_for_all_of_wilco', async () => {
+  const page = await openSettings();
+  await tabShown(page);
+  const sw = page.locator('.settings-page .approvals button');
+  assert.deepEqual(await sw.allInnerTexts(), ['Ask for risky', 'Approve all']);
+  assert.equal(await page.locator('.settings-page .approvals [aria-pressed="true"]').innerText(), 'Ask for risky');
+  await page.evaluate(s => { window.__replies = { settings: { ...s, approvals: 'all' } }; }, SETTINGS);
+  await sw.nth(1).click();
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'set_approvals' && c[1].approvals === 'all'));
+  await page.waitForFunction(() => document.querySelector('.settings-page .approvals [aria-pressed="true"]')?.textContent === 'Approve all');
+});
+
 test('where Wilco cannot set shortcuts Settings says where to set one, and the switch stays', async () => {
   const page = await openSettings('', { replies: { settings: { ...SETTINGS, shortcuts: false } } });
   await tabShown(page);
   assert.equal(await page.locator('.settings-page .shortcut').evaluateAll(es => es.filter(e => e.offsetParent).length), 0);
   assert.equal(await page.locator('.no-keys').innerText(), "Set a shortcut to run wilco toggle in your desktop's keyboard settings.");
   assert.equal(await page.locator('#autostart').isVisible(), true);
+});
+
+test('where starting with the computer cannot be set, Settings says so in one line', async () => {
+  const line = 'Starting with the computer is not on macOS yet.';
+  const page = await openSettings('', { replies: { settings: { ...SETTINGS, autostart: null, start_line: line, ask: 'Cmd+Shift+Space', talk: null } } });
+  await tabShown(page);
+  assert.equal(await page.locator('#autostart').isHidden(), true);
+  assert.equal(await page.locator('#start-line').innerText(), line);
+  assert.deepEqual(await page.locator('.keys[data-which="ask"] kbd').allInnerTexts(), ['Cmd', 'Shift', 'Space']);
+});
+
+test('where starting with the computer can be set, no line takes the switch\'s place', async () => {
+  const page = await openSettings();
+  await tabShown(page);
+  assert.equal(await page.locator('#autostart').isVisible(), true);
+  assert.equal(await page.locator('#start-line').isHidden(), true);
 });
 
 test('start with the computer flips through the backend and shows what the file says after', async () => {
@@ -1905,7 +1933,7 @@ const SHOP = { id: 'shop', kind: 'workshop', title: 'Fix the totals and add the 
       { path: 'tests/totals.rs', added: 24, removed: 0, binary: false, job: true, you: false }, { path: 'Cargo.toml', added: 0, removed: 0, binary: false, job: true, you: false }],
     more_files: 1, commands: 6, tests: '8 passed', asked: 1, left_out: ['src/render.rs kept as you left it: your edit and the job\'s touch the same lines.'] } };
 const UNDONE = { ...SHOP, id: 'undone', title: 'Move the floor plan to a canvas', created: now - 86400, steps: SHOP.steps.slice(0, 3), files: ['commands.log'],
-  workshop: { ...SHOP.workshop, project: '~/code/barn-planner', name: 'barn-planner', mode: 'free', job: '20261217-201500-c3d4', project_id: 'barn-planner-0a1b2c3d4e5f', ended: { state: 'undone' }, asked: 0, tests: null, left_out: [] } };
+  workshop: { ...SHOP.workshop, project: '~/code/barn-planner', name: 'barn-planner', mode: 'all', job: '20261217-201500-c3d4', project_id: 'barn-planner-0a1b2c3d4e5f', ended: { state: 'undone' }, asked: 0, tests: null, left_out: [] } };
 const LOG = '$ cargo test\n\x1b[32mtest totals::sum ... ok\x1b[0m\n<img src=x onerror="window.pwned=1">\n';
 const shopPage = (over = {}) => open({ sheets: [SHOP, UNDONE, ...SHEETS], viewport: { width: 1440, height: 900 }, texts: { 'step-3.diff': b64(PARSE_DIFF) }, ...over });
 
@@ -1961,16 +1989,17 @@ test('aside_has_end_state_and_facts', async () => {
   assert.equal(await page.locator('.side .endst b').innerText(), 'Committed 3f2a91c');
   assert.equal(await page.locator('.side .endst div span').innerText(), 'Count quantity in invoice totals, show the issued date');
   const facts = await page.locator('.side .facts').innerText();
-  for (const re of [/Project\s*~\/code\/linia-invoices/, /Mode\s*Ask for risky, asked once/, /Files\s*5 changed, \+66 −2/, /Commands\s*6, the full log on disk/, /Tests\s*8 passed/, /Left out\s*src\/render\.rs kept as you left it/])
+  for (const re of [/Project\s*~\/code\/linia-invoices/, /Approvals\s*Ask for risky, asked once/, /Files\s*5 changed, \+66 −2/, /Commands\s*6, the full log on disk/, /Tests\s*8 passed/, /Left out\s*src\/render\.rs kept as you left it/])
     assert.match(facts, re);
   assert.equal(await page.locator('.side .crewc b').innerText(), 'Qwen3.6');
-  assert.equal(await page.locator('.side button:text("Redo this job")').count(), 0, 'not for a committed job');
   await openKind(page, UNDONE.title);
   await page.waitForFunction(t => document.querySelector('.sheet h3').textContent === t, UNDONE.title);
   assert.equal(await page.locator('.side .endst b').innerText(), 'Undone');
   const f2 = await page.locator('.side .facts').innerText();
-  assert.match(f2, /Mode\s*Free in the sandbox, never asked/);
+  assert.match(f2, /Approvals\s*Approve all, never asked/);
   assert.doesNotMatch(f2, /Tests|Left out/);
+  // an undone job opens with what still works: the way back to its project
+  assert.deepEqual(await page.locator('.side .col2 button').allInnerTexts(), ['Open in the workshop', 'Command log']);
   // kept, and untrusted words stay text
   const evil = '<img src=x onerror="window.pwned=1">';
   const p2 = await open({ sheets: [{ ...SHOP, steps: [{ ...SHOP.steps[5], text: evil, note: evil }], workshop: { ...SHOP.workshop, name: evil, ended: { state: 'committed', hash: 'abc1234', message: evil }, left_out: [evil], files: [{ ...SHOP.workshop.files[0], path: evil }] } },
@@ -2009,65 +2038,6 @@ test('command_log_opens_as_text', async () => {
   assert.equal(await p2.locator('.side button:text("Command log")').count(), 0);
 });
 
-const BARN = { id: 'barn-planner-0a1b2c3d4e5f', name: 'barn-planner', path: '~/code/barn-planner' };
-const redoPage = replies => shopPage({ replies: { workshop_projects: { projects: [BARN], sandbox_why: null }, workshop_open: { ...BARN, shell: false }, workshop_redo: { lines: [] }, ...replies } });
-const toUndone = async page => { await openKind(page, UNDONE.title); await page.waitForFunction(t => document.querySelector('.sheet h3').textContent === t, UNDONE.title); };
-
-test('undone_job_offers_redo', async () => {
-  const page = await redoPage({ workshop_view: { ...BARN, shell: false } });
-  await toUndone(page);
-  const before = (await calls(page, 'list_sheets')).length;
-  // a double click redoes once: the button is off while the call runs
-  await page.evaluate(() => { window.__hold = 'workshop_redo'; });
-  await page.dblclick('.side button:text("Redo this job")');
-  await page.waitForFunction(() => window.__release);
-  await page.waitForTimeout(150);
-  assert.equal(await page.locator('.side button:text("Redo this job")').isDisabled(), true);
-  await page.evaluate(() => { window.__hold = null; window.__release(); });
-  await page.waitForFunction(n => window.__calls.filter(c => c[0] === 'list_sheets').length > n, before);
-  assert.deepEqual((await calls(page, 'workshop_open')).map(c => c[1]), [{ path: '~/code/barn-planner' }], 'found by its id, opened by the listed path');
-  assert.deepEqual((await calls(page, 'workshop_redo')).map(c => c[1]), [{ job: '20261217-201500-c3d4', shell: false }]);
-  assert.equal(await page.locator('.sheet h3').innerText(), UNDONE.title, 'the same session stays open');
-  // a refusal says why, in the aside
-  await page.evaluate(() => { window.__replies = { workshop_redo: { error: 'You changed the project since the Undo; Redo would put those changes away.' } }; });
-  await page.click('.side button:text("Redo this job")');
-  await page.waitForFunction(() => document.querySelector('.side .said')?.textContent === 'You changed the project since the Undo; Redo would put those changes away.');
-  assert.equal(await page.locator('.side button:text("Redo this job")').isDisabled(), false, 'on again once the call ends');
-});
-
-test('redo_refuses_when_the_project_is_gone', async () => {
-  const page = await redoPage({ workshop_projects: { projects: [], sandbox_why: null } });
-  await toUndone(page);
-  await page.click('.side button:text("Redo this job")');
-  await page.waitForFunction(() => document.querySelector('.side .said')?.textContent === 'This project is no longer in the workshop. Open its folder there, then Redo again.');
-  assert.equal((await calls(page, 'workshop_open')).length + (await calls(page, 'workshop_redo')).length, 0);
-});
-
-test('redo_warns_before_switching_away_or_stopping_a_shell', async () => {
-  // another project is open with its shell running: said first, nothing opened until Redo anyway
-  const page = await redoPage({ workshop_view: { id: 'linia-invoices-3f2a91c0d1e2', name: 'linia-invoices', path: '~/code/linia-invoices', shell: true } });
-  await toUndone(page);
-  await page.click('.side button:text("Redo this job")');
-  await page.locator('.redo-ask').waitFor();
-  assert.deepEqual(await page.locator('.redo-ask .warn').allInnerTexts(), ['linia-invoices is open in the workshop. Redo opens barn-planner there instead.', 'Your shell in linia-invoices stops, and whatever runs in it ends.']);
-  assert.equal((await calls(page, 'workshop_open')).length, 0);
-  await page.click('.redo-ask button:text("Cancel")');
-  assert.equal(await page.locator('.redo-ask').count(), 0);
-  assert.equal((await calls(page, 'workshop_open')).length, 0, 'Cancel opens nothing');
-  await page.click('.side button:text("Redo this job")');
-  await page.click('.redo-ask button:text("Redo anyway")');
-  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_redo'));
-  assert.deepEqual((await calls(page, 'workshop_redo')).map(c => c[1]), [{ job: '20261217-201500-c3d4', shell: false }], 'the new project has no shell to stop');
-  // this project open with its shell: the shell stops only after Redo anyway
-  const p2 = await redoPage({ workshop_view: { ...BARN, shell: true } });
-  await toUndone(p2);
-  await p2.click('.side button:text("Redo this job")');
-  assert.deepEqual(await p2.locator('.redo-ask .warn').allInnerTexts(), ['Your shell in the terminal stops first, and whatever runs in it ends.']);
-  await p2.click('.redo-ask button:text("Redo anyway")');
-  await p2.waitForFunction(() => window.__calls.some(c => c[0] === 'workshop_redo'));
-  assert.deepEqual((await calls(p2, 'workshop_redo')).map(c => c[1]), [{ job: '20261217-201500-c3d4', shell: true }]);
-});
-
 test('an unknown mode still reads as words', async () => {
   const page = await open({ sheets: [{ ...SHOP, workshop: { ...SHOP.workshop, mode: 'later' } }] });
   assert.doesNotMatch(await page.locator('.sheet .meta').innerText(), /undefined/);
@@ -2091,30 +2061,22 @@ const LOGINS = [
   { id: 'l2', name: 'Other (Ion)', home: 'other.test', domains: ['other.test'], last_used: null, crew: false, outside: true, broken: "Can't be opened any more. Sign in again." },
 ];
 const NO_KEYRING = 'Saved logins need a desktop keyring, such as GNOME Keyring. Browse still works signed out.';
-const ABOUT = { mode: 'everything', browser: 'Chromium 159.0.7413.0', found: true };
+const ABOUT = { browser: 'Chromium 159.0.7413.0', found: true };
 const openBrowse = (tab, replies = {}) => open({ hash: `#settings/${tab}`, replies: { settings: SETTINGS, logins: LOGINS, browse_about: ABOUT, ...replies } });
 const rows = page => page.locator('.settings-page .logins-list .login-row');
 
-test('settings_browse_names_the_browser_and_the_switch', async () => {
+test('settings_browse_names_the_browser', async () => {
   const page = await openBrowse('browse');
   await page.waitForFunction(() => document.querySelector('.settings-page .uses')?.textContent);
   assert.equal(await page.locator('.settings-page .tabs [aria-current]').innerText(), 'Browse');
   assert.equal(await page.locator('.settings-page .uses').innerText(), 'Uses Chromium 159.0.7413.0');
-  const modes = page.locator('.settings-page .browse-mode button');
-  assert.deepEqual(await modes.allInnerTexts(), ['Ask for everything', 'Ask for risky']);
-  assert.equal(await page.locator('.settings-page .browse-mode [aria-pressed="true"]').innerText(), 'Ask for everything');
-  await page.evaluate(a => { window.__replies = { browse_about: { ...a, mode: 'risky' } }; }, ABOUT);
-  await modes.nth(1).click();
-  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'browse_mode' && c[1].mode === 'risky'));
-  await page.waitForFunction(() => document.querySelector('.settings-page .browse-mode [aria-pressed="true"]')?.textContent === 'Ask for risky');
-  // no browser: one line says what to do, and no switch to press
+  assert.equal(await page.locator('.settings-page .browse-tab button').count(), 0, 'the switch is in General, for all of Wilco');
+  // no browser: one line says what to do
   await page.evaluate(a => { window.__replies = { browse_about: { ...a, browser: null, found: false } }; }, ABOUT);
   await page.click('.settings-page .tabs [data-tab="general"]');
   await page.click('.settings-page .tabs [data-tab="browse"]');
   await page.waitForFunction(() => /^Needs a browser/.test(document.querySelector('.settings-page .uses').textContent));
   assert.equal(await page.locator('.settings-page .uses').innerText(), 'Needs a browser. Install Chromium, Chrome, Brave or Vivaldi, then open this page again.');
-  // the switch is remembered for when there is one
-  assert.ok(await page.locator('.settings-page .browse-mode').isVisible());
 });
 
 test('settings_logins_rows_switches_remove_confirm', async () => {

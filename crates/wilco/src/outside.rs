@@ -478,8 +478,8 @@ mod tests {
             typed: None,
             note: None,
             picture: None,
-            rule: Some("Asked because Ask for everything is on.".into()),
-            group: Some("everything".into()),
+            rule: Some(wilco_core::browse::risk::OUTSIDE.into()),
+            group: Some("outside".into()),
             covers: None,
             yes: None,
         }
@@ -747,14 +747,14 @@ mod tests {
     fn the_persons_own_browser_is_never_closed_for_an_outside_app() {
         let r = rig(ANSWER_WITHIN, IDLE);
         // the person took over: the session does not start, and their browser stays
-        r.state.browse.take_over();
+        r.state.browse.take_over().unwrap();
         let e = r.out.call(&r.state, "tabs", json!({}), "Claude Code");
         assert_eq!(e.unwrap_err(), IN_USE);
         assert!(r.state.working.lock().unwrap().is_none(), "no slot taken");
         assert!(r.pieces.lock().unwrap().is_empty());
         assert!(r.state.browse.taken.load(Ordering::SeqCst));
         // a page's own pause is not the person's: the session starts
-        r.state.browse.give_back();
+        r.state.browse.give_back().unwrap();
         r.state.browse.pause();
         r.out
             .call(&r.state, "tabs", json!({}), "Claude Code")

@@ -17,16 +17,29 @@ use std::time::Instant;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 use wilco_core::ask::Piece;
+use wilco_core::computer::Switch;
+use wilco_core::config::Approvals;
 use wilco_core::sheets::{self, Kind, Sheet, ShopRecord, StepRecord};
 use wilco_core::work;
 use wilco_core::workshop::event::{Changed, Event, Summary};
 use wilco_core::workshop::ledger::{self, End, JobRecord};
-use wilco_core::workshop::paths::{self, Mode, Project, Want};
+use wilco_core::workshop::paths::{self, Project, Want};
 use wilco_core::workshop::sandbox::{self, Deadline, Sandbox};
 use wilco_core::workshop::shell::{self, Did, Shell, ShellOut};
 use wilco_core::workshop::snapshot::{self, Restored};
 use wilco_core::workshop::tools as fsx;
-use wilco_core::workshop::{git, net, risk};
+use wilco_core::workshop::{git, risk};
+
+/// Whether a job may have the internet here: Linux needs a pasta that really runs.
+#[cfg(target_os = "linux")]
+use wilco_core::workshop::net::usable as net_available;
+
+/// macOS: the sandbox profile itself lets the network in; Windows has no sandbox to keep it
+/// out. Nothing more is needed.
+#[cfg(not(target_os = "linux"))]
+fn net_available() -> Result<(), String> {
+    Ok(())
+}
 
 const STOP_FIRST: &str = "Stop the job first.";
 const NO_PROJECT: &str = "Open a project in the workshop first.";
@@ -49,7 +62,8 @@ const DID_KEEP: usize = 200;
 const SHOW_MAX: u64 = 2 << 20;
 const EDIT_MAX: u64 = 8 << 20;
 const TREE_MAX: usize = 5000;
-/// Job commands number their units from 0 in each job; the person's shells from here up.
+/// Job commands number their units from 0, one count for all jobs; the person's shells
+/// from here up.
 const SHELL_UNITS: u32 = 1 << 20;
 static SHELLS: AtomicU32 = AtomicU32::new(0);
 
@@ -84,7 +98,8 @@ struct Typed {
 pub(crate) struct Open {
     project: Project,
     home: PathBuf,
-    mode: Arc<Mutex<Mode>>,
+    /// The person's one approval switch (see `Shared::approvals`).
+    mode: Switch,
     internet: Arc<AtomicBool>,
     shell: Option<Shell>,
     /// The live shell's number: output from any other shell is dropped.
@@ -107,7 +122,6 @@ pub(crate) struct ProjectRow {
     name: String,
     path: String,
     language: Option<String>,
-    mode: Mode,
     last_job: Option<String>,
     last_used: u64,
     git: bool,
@@ -126,10 +140,12 @@ pub(crate) struct ShopView {
     name: String,
     path: String,
     branch: Option<String>,
-    mode: Mode,
+    mode: Approvals,
     internet: bool,
     internet_why: Option<String>,
     sandbox_why: Option<String>,
+    /// Shown once under the header where nothing keeps commands in: every command asks.
+    sandbox_line: Option<String>,
     who: Option<String>,
     changed: Vec<Changed>,
     terminal: Vec<Event>,
@@ -183,9 +199,10 @@ fn home() -> PathBuf {
 
 /// `~/…` for a path in the home.
 fn tilde(path: &Path, home: &Path) -> String {
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let home = wilco_core::platform::fs::canonical(home).unwrap_or_else(|_| home.to_path_buf());
     match path.strip_prefix(&home) {
-        Ok(rest) => format!("~/{}", rest.display()),
+        // `~/` paths read the same on every OS
+        Ok(rest) => format!("~/{}", wilco_core::platform::fs::slashed(rest)),
         Err(_) => path.display().to_string(),
     }
 }
@@ -236,7 +253,6 @@ pub(crate) fn rows(data_root: &Path, home: &Path) -> Vec<ProjectRow> {
                 id: p.id,
                 name: m.name,
                 language: m.language,
-                mode: m.mode,
                 last_job: m.last_job,
                 last_used: m.last_used,
             })
@@ -245,7 +261,7 @@ pub(crate) fn rows(data_root: &Path, home: &Path) -> Vec<ProjectRow> {
 }
 
 /// The project at `path` opened and remembered as just used.
-fn open_project(p: Project, home: &Path) -> Result<Open, String> {
+fn open_project(p: Project, home: &Path, mode: Switch) -> Result<Open, String> {
     git::remember_git_dir(&p.root);
     let mut m = p.recall();
     m.last_used = now();
@@ -254,7 +270,7 @@ fn open_project(p: Project, home: &Path) -> Result<Open, String> {
         .map_err(|e| format!("Could not keep the project in Wilco's data: {e}."))?;
     Ok(Open {
         home: home.to_path_buf(),
-        mode: Arc::new(Mutex::new(m.mode)),
+        mode,
         internet: Arc::new(AtomicBool::new(false)),
         shell: None,
         shell_n: 0,
@@ -306,7 +322,11 @@ fn last_job(p: &Project, home: &Path) -> Option<JobState> {
 
 #[cfg(test)]
 fn open_at(path: &str, data_root: &Path, home: &Path) -> Result<Open, String> {
-    open_project(paths::open(&expand(path, home), data_root, home)?, home)
+    open_project(
+        paths::open(&expand(path, home), data_root, home)?,
+        home,
+        Default::default(),
+    )
 }
 
 fn running(o: &Open) -> bool {
@@ -362,6 +382,11 @@ pub(crate) fn sandbox_why() -> Option<String> {
     WHY.get_or_init(sandbox::missing).clone()
 }
 
+/// The line under the shop's header where nothing keeps commands in.
+fn sandbox_line(isolation: wilco_core::platform::Sandbox) -> Option<String> {
+    (isolation == wilco_core::platform::Sandbox::None).then(|| fsx::NO_SANDBOX.to_string())
+}
+
 fn view(
     o: &Open,
     who: Option<String>,
@@ -378,6 +403,7 @@ fn view(
         internet: o.internet.load(Ordering::SeqCst),
         internet_why,
         sandbox_why,
+        sandbox_line: sandbox_line(wilco_core::platform::can().sandbox),
         who,
         changed: changed(o),
         terminal: o.terminal.iter().cloned().collect(),
@@ -655,22 +681,16 @@ fn tree(o: &Open, path: &str) -> Result<Vec<Entry>, String> {
             "{rel} is ignored by git, so Wilco lists it but does not open it."
         ));
     }
-    let shown = if rel.is_empty() { "the project" } else { &rel };
-    let fail = |e: std::io::Error| format!("Could not list {shown}: {e}.");
-    // listed through the folder held open, so a link swapped in later leads nowhere
-    let dir = fsx::open_dir(root, &rel)?;
-    let held = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&dir));
     let mut found = vec![];
-    for e in std::fs::read_dir(held).map_err(fail)? {
-        let e = e.map_err(fail)?;
-        let name = e.file_name().to_string_lossy().into_owned();
+    // listed through the folder held open, so a link swapped in later leads nowhere
+    for (name, dir) in fsx::list_dir(root, &rel)? {
+        let name = name.to_string_lossy().into_owned();
         let private = [".git", ".wilco"]
             .iter()
             .any(|p| name.eq_ignore_ascii_case(p));
         if rel.is_empty() && private {
             continue;
         }
-        let dir = e.file_type().map_err(fail)?.is_dir();
         found.push((name, dir));
         // shortcut: a folder past 5000 entries lists only some, enough to see it is huge
         if found.len() >= TREE_MAX {
@@ -763,7 +783,7 @@ fn save(o: &mut Open, path: &str, text: &str, base: &str) -> Result<(), String> 
     let after = text.as_bytes();
     if let Some(j) = &o.job {
         let mut rec = j.record.lock().unwrap();
-        ledger::person_edit(&o.project, &mut rec, &rel, before.as_deref(), after);
+        ledger::person_edit(&mut rec, &rel, before.as_deref(), after);
         let _ = rec.save(&o.project);
     }
     let lines = ledger::differing(before.as_deref().unwrap_or_default(), after);
@@ -874,7 +894,7 @@ fn live_view(s: &Shared, o: &Open) -> ShopView {
     view(
         o,
         s.shelf.resolve("work").ok(),
-        net::available().err(),
+        net_available().err(),
         sandbox_why(),
     )
 }
@@ -892,6 +912,28 @@ pub async fn workshop_projects(app: AppHandle) -> Result<Projects, String> {
 }
 
 /// The folder chooser; None when closed.
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub async fn workshop_pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("Open a folder")
+        .pick_folder(move |f| {
+            let _ = tx.send(f);
+        });
+    let picked = tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| e.to_string())?;
+    picked
+        .map(|p| p.into_path().map(|p| p.to_string_lossy().into_owned()))
+        .transpose()
+        .map_err(|e| e.to_string())
+}
+
+/// The folder chooser; None when closed.
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn workshop_pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = mpsc::channel();
@@ -924,7 +966,7 @@ fn open_in(s: &Shared, p: Project, home: &Path) -> Result<ShopView, String> {
             Some(o) if o.busy => return Err(BUSY.into()),
             _ => {}
         }
-        let o = open_project(p, home)?;
+        let o = open_project(p, home, s.approvals().clone())?;
         let v = live_view(s, &o);
         let new_root = o.project.root.clone();
         let old = g.replace(o);
@@ -1026,29 +1068,20 @@ pub async fn workshop_save(
     .await
 }
 
-#[tauri::command]
-pub async fn workshop_mode(mode: Mode, app: AppHandle) -> Result<(), String> {
-    blocking(app, move |_, s| with_open(s, |o| set_mode(o, mode))).await
-}
-
-/// The mode for the next call; what the last ask decided under the old one is forgotten.
-fn set_mode(o: &mut Open, mode: Mode) -> Result<(), String> {
-    *o.mode.lock().unwrap() = mode;
-    if let Some(shop) = o.job.as_ref().and_then(|j| j.shop.as_ref()) {
-        *shop.held.lock().unwrap() = None;
+/// The approval switch changed: what the last ask decided under the old one is forgotten.
+pub(crate) fn switched(s: &Shared) {
+    if let Some(o) = s.shop.lock().unwrap().as_ref() {
+        if let Some(shop) = o.job.as_ref().and_then(|j| j.shop.as_ref()) {
+            *shop.held.lock().unwrap() = None;
+        }
     }
-    let mut m = o.project.recall();
-    m.mode = mode;
-    o.project
-        .remember(&m)
-        .map_err(|e| format!("Could not keep the mode in Wilco's data: {e}."))
 }
 
 #[tauri::command]
 pub async fn workshop_internet(project: String, on: bool, app: AppHandle) -> Result<(), String> {
     blocking(app, move |app, s| {
         with_shown(s, &project, |o| {
-            if !internet(o, on, o.shell.is_some(), net::usable)? {
+            if !internet(o, on, o.shell.is_some(), net_available)? {
                 return Ok(());
             }
             let word = if on { "on" } else { "off" };
@@ -1091,16 +1124,11 @@ pub async fn workshop_shell_break(project: String, app: AppHandle) -> Result<(),
 const SHOP_RUNNING: &str = "A job is running. Wait for it or stop it.";
 const NEEDS_TOOLS: &str = "The workshop needs a model that uses tools. Add one, such as Qwen3.6.";
 const HALF_UNDONE: &str = "An Undo did not finish. Undo that job again before starting another.";
-const HALF_REDONE: &str =
-    "A Redo did not finish. Redo that job again from Sessions before starting another.";
 const NO_COMMAND: &str = "No command is running.";
 const SHELL_SINCE: &str =
     "Your shell started after you opened this. Undo stops it first, and whatever runs in it ends.";
-const SHELL_REDO: &str =
-    "Your shell started after you opened this. Redo stops it first, and whatever runs in it ends.";
-const ALREADY_UNDONE: &str = "This job is already undone. Redo puts it back.";
 const NO_JOB: &str = "Start a job first.";
-const UNDONE_FIRST: &str = "This job is undone. Redo puts it back first.";
+const UNDONE_FIRST: &str = "This job is undone. Start a new job.";
 const SAID_NO: &str = "Not done: you said no";
 const DRAFT_SYSTEM: &str = "Write a git commit message for these changes: a subject line under 72 characters, a blank line, then two or three plain sentences. No code fences.";
 /// A step's diff kept in its sheet, and the diff a drafted message sees.
@@ -1237,25 +1265,15 @@ pub(crate) fn needs_tools(
     }
 }
 
-/// An Undo or a Redo that stopped half way leaves the project half restored:
-/// what to finish first, if so.
+/// An Undo that stopped half way leaves the project half restored: finish it first.
 fn half_undone(p: &Project) -> Option<&'static str> {
-    // an Undo that wrote `undone` finished, even if it never removed `undoing`
-    let marked = |mark: &str| {
-        std::fs::read_dir(p.data.join("jobs"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| {
-                e.path().join(mark).exists()
-                    && !(mark == "undoing" && e.path().join("undone").exists())
-            })
-    };
-    match (marked("undoing"), marked("redoing")) {
-        (true, _) => Some(HALF_UNDONE),
-        (_, true) => Some(HALF_REDONE),
-        _ => None,
-    }
+    // an older Wilco's Undo that wrote `undone` finished, even if it never removed `undoing`
+    let half = std::fs::read_dir(p.data.join("jobs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.path().join("undoing").exists() && !e.path().join("undone").exists());
+    half.then_some(HALF_UNDONE)
 }
 
 /// The person's words, with what they did since the model's last turn.
@@ -1342,7 +1360,7 @@ fn set_up(s: &Shared, engine: &Engine, project: &str, ask: &Ask) -> Result<Ready
             })?;
             git::init(&p)?;
             let id = ledger::new_job_id();
-            let before = snapshot::take(&p, &id, "before", true)?;
+            let before = snapshot::take(&p, &id, "before")?;
             snapshot::prune(&p, &[&id], snapshot::KEEP_JOBS);
             drop(busy);
             Some((id, before))
@@ -1369,7 +1387,6 @@ fn set_up(s: &Shared, engine: &Engine, project: &str, ask: &Ask) -> Result<Ready
                 commands: vec![],
                 asked: 0,
                 ended: None,
-                undone_from: None,
             };
             rec.save(&p)
                 .map_err(|e| format!("Could not keep the job in Wilco's data: {e}."))?;
@@ -1379,11 +1396,9 @@ fn set_up(s: &Shared, engine: &Engine, project: &str, ask: &Ask) -> Result<Ready
         Ask::GoOn(text) => {
             let j = o.job.as_ref().ok_or(NO_JOB)?;
             let id = j.record.lock().unwrap().id.clone();
-            if ledger::offers_redo(&p, &j.record.lock().unwrap()) {
+            if j.record.lock().unwrap().ended == Some(End::Undone) {
                 return Err(UNDONE_FIRST.into());
             }
-            // ignored files the person changed since the last end keep that end's stamp
-            snapshot::go_on_starts(&p, &mut j.record.lock().unwrap().before)?;
             let mut messages: Vec<Value> = std::fs::read(messages_path(&p, &id))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
@@ -1419,9 +1434,9 @@ fn set_up(s: &Shared, engine: &Engine, project: &str, ask: &Ask) -> Result<Ready
         }),
         deadline: Arc::new(Deadline::in_(sandbox::COMMAND_LIMIT)),
         log: Mutex::new(log),
-        next_unit: AtomicU32::new(0),
         held: Mutex::new(None),
         reads: Default::default(),
+        isolation: wilco_core::platform::can().sandbox,
     });
     o.job = Some(JobState {
         record: record.clone(),
@@ -1687,11 +1702,6 @@ fn run_job(
     }
     let _ = tx.send(None);
     let trail = pump.join().unwrap_or_default();
-    {
-        // the ignored files as the job left them: Undo leaves any changed after this
-        let mut r = record.lock().unwrap();
-        let _ = snapshot::mark_end(&project, &mut r.before);
-    }
     let rec = record.lock().unwrap().clone();
     let ms = started.elapsed().as_millis() as u64;
     let summary = ledger::summary(&project, &rec, ms, trail.trail.steps.len()).ok();
@@ -1865,6 +1875,7 @@ pub(crate) struct MineView {
 #[derive(Serialize)]
 pub(crate) struct UndoPlan {
     line: String,
+    /// The person's own edits during the job: Undo puts them back too.
     mine: Vec<MineView>,
     /// Edits of the person's past the list's end.
     mine_more: usize,
@@ -1892,10 +1903,10 @@ fn undo_plan(o: &Open) -> Result<UndoPlan, String> {
     let rec = done_job(o)?.record.lock().unwrap();
     let (mine, mine_more) = mine_of(&rec);
     Ok(UndoPlan {
-        shell: shell_live(o),
-        line: ledger::undo_line(&o.project, &rec),
         mine,
         mine_more,
+        shell: shell_live(o),
+        line: ledger::undo_line(&o.project, &rec),
         skipped: capped_lines(
             rec.before
                 .skipped
@@ -1909,25 +1920,23 @@ fn undo_plan(o: &Open) -> Result<UndoPlan, String> {
 #[derive(Serialize)]
 pub(crate) struct RestoredView {
     files: usize,
-    kept_as_left: Vec<String>,
     skipped: Vec<String>,
 }
 
 fn restored_view(r: Restored) -> RestoredView {
     RestoredView {
         files: r.files,
-        kept_as_left: r.kept_as_left,
         skipped: r.skipped.iter().map(snapshot::skipped_line).collect(),
     }
 }
 
 /// `warned`: the plan the person saw said the shell stops first. The restore runs
 /// with the shop lock let go; `project` is the one the page shows.
-fn undo(s: &Shared, project: &str, keep_mine: bool, warned: bool) -> Result<RestoredView, String> {
+fn undo(s: &Shared, project: &str, warned: bool) -> Result<RestoredView, String> {
     let (p, home, record, _busy) = with_open(s, |o| {
         shown(o, project)?;
         if done_job(o)?.record.lock().unwrap().ended == Some(End::Undone) {
-            return Err(ALREADY_UNDONE.into());
+            return Err(ledger::ALREADY_UNDONE.into());
         }
         let shell = shell_live(o);
         if shell && !warned {
@@ -1942,14 +1951,9 @@ fn undo(s: &Shared, project: &str, keep_mine: bool, warned: bool) -> Result<Rest
         Ok((o.project.clone(), o.home.clone(), record, Busy::mark(s, o)?))
     })?;
     let mut rec = record.lock().unwrap();
-    let r = ledger::undo(&p, &mut rec, keep_mine)?;
+    let r = ledger::undo(&p, &mut rec)?;
     let _ = rec.save(&p);
-    let mut left_out: Vec<String> = r
-        .kept_as_left
-        .iter()
-        .map(|p| format!("{p} kept as you left it: your edit and the job's touch the same lines."))
-        .collect();
-    left_out.extend(r.skipped.iter().map(snapshot::skipped_line));
+    let left_out = r.skipped.iter().map(snapshot::skipped_line).collect();
     ended_in(
         &p,
         &home,
@@ -1964,54 +1968,6 @@ fn undo(s: &Shared, project: &str, keep_mine: bool, warned: bool) -> Result<Rest
 /// The person's shell runs, or ran a command since it started.
 fn shell_live(o: &Open) -> bool {
     o.shell.is_some() || !o.typed.is_empty()
-}
-
-/// `warned`: the person was told the shell stops first. Every check runs before
-/// the shell is stopped; the restore checks again once it is.
-fn redo(s: &Shared, job: &str, warned: bool) -> Result<RestoredView, String> {
-    let (p, home, record, _busy) = with_open(s, |o| {
-        if running(o) {
-            return Err(STOP_FIRST.into());
-        }
-        let current = o
-            .job
-            .as_ref()
-            .filter(|j| j.record.lock().unwrap().id == job);
-        let rec = match current {
-            Some(j) => j.record.clone(),
-            None => Arc::new(Mutex::new(
-                JobRecord::load(&o.project, job)
-                    .map_err(|_| "That job is not in this project.".to_string())?,
-            )),
-        };
-        // locks go shop, then record, as the pages take them; every check before the
-        // shell stops, and the busy mark last (nothing after it can fail under the lock)
-        ledger::redo_check(&o.project, &rec.lock().unwrap())?;
-        let shell = shell_live(o);
-        if shell && !warned {
-            return Err(SHELL_REDO.into());
-        }
-        if o.busy {
-            return Err(BUSY.into());
-        }
-        if shell {
-            stop_shell(o);
-            send(o, out("Shell stopped for the Redo.\n".into()));
-        }
-        Ok((o.project.clone(), o.home.clone(), rec, Busy::mark(s, o)?))
-    })?;
-    let mut rec = record.lock().unwrap();
-    let r = ledger::redo(&p, &mut rec)?;
-    let _ = rec.save(&p);
-    ended_in(
-        &p,
-        &home,
-        &rec,
-        "You put the job back".into(),
-        "kept",
-        vec![],
-    );
-    Ok(restored_view(r))
 }
 
 #[derive(Serialize)]
@@ -2203,7 +2159,7 @@ fn start(
     app: &AppHandle,
     s: &Shared,
     ask: Ask,
-    switches: Option<(Mode, bool)>,
+    internet: Option<bool>,
     on: Option<Channel<Piece>>,
 ) -> Result<String, String> {
     if let Some(why) = sandbox_why() {
@@ -2226,8 +2182,8 @@ fn start(
         if c.stop.load(Ordering::SeqCst) {
             return Err("Stopped.".to_string());
         }
-        // the switches change only once a model will do the job
-        if let Some((mode, on_)) = switches {
+        // the internet changes only once a model will do the job
+        if let Some(on_) = internet {
             with_open(s, |o| {
                 if o.project.id != project {
                     return Err(SWITCHED.to_string());
@@ -2235,8 +2191,7 @@ fn start(
                 if running(o) {
                     return Err(SHOP_RUNNING.to_string());
                 }
-                set_mode(o, mode)?;
-                if internet(o, on_, o.shell.is_some(), net::usable)? {
+                if self::internet(o, on_, o.shell.is_some(), net_available)? {
                     let word = if on_ { "on" } else { "off" };
                     restart_shell(
                         app,
@@ -2269,10 +2224,10 @@ fn start(
     Ok(model)
 }
 
-/// The switches a job from the panel runs with: the project's own mode and internet,
-/// so /code never changes what the full app shows.
-fn panel_switches(o: &Open) -> (Mode, bool) {
-    (*o.mode.lock().unwrap(), o.internet.load(Ordering::SeqCst))
+/// The internet a job from the panel runs with: the project's own, so /code never changes
+/// what the full app shows.
+fn panel_internet(o: &Open) -> bool {
+    o.internet.load(Ordering::SeqCst)
 }
 
 /// The panel's /code: a job on the project used last, with its mode and internet as they are.
@@ -2289,26 +2244,25 @@ pub(crate) fn from_panel(
     let task = messages.last().map(|m| m.1.clone()).unwrap_or_default();
     let home = home();
     let p = newest_project(&wilco_core::folders::data_dir(), &home)?;
-    let switches = panel_open(s.inner(), p, &home)?;
-    start(app, s.inner(), Ask::Task(task), Some(switches), Some(on))
+    let on_ = panel_open(s.inner(), p, &home)?;
+    start(app, s.inner(), Ask::Task(task), Some(on_), Some(on))
 }
 
-/// The panel's project opened (or kept, when it is open already) and its switches.
-fn panel_open(s: &Shared, p: Project, home: &Path) -> Result<(Mode, bool), String> {
+/// The panel's project opened (or kept, when it is open already) and its internet.
+fn panel_open(s: &Shared, p: Project, home: &Path) -> Result<bool, String> {
     open_in(s, p, home)?;
-    with_open(s, |o| Ok(panel_switches(o)))
+    with_open(s, |o| Ok(panel_internet(o)))
 }
 
 #[tauri::command]
 pub async fn workshop_start(
     task: String,
-    mode: Mode,
     internet: bool,
     on: Channel<Piece>,
     app: AppHandle,
 ) -> Result<String, String> {
     blocking(app, move |app, s| {
-        start(app, s, Ask::Task(task), Some((mode, internet)), Some(on))
+        start(app, s, Ask::Task(task), Some(internet), Some(on))
     })
     .await
 }
@@ -2352,20 +2306,10 @@ pub async fn workshop_undo_plan(app: AppHandle) -> Result<UndoPlan, String> {
 #[tauri::command]
 pub async fn workshop_undo(
     project: String,
-    keep_mine: bool,
     shell: bool,
     app: AppHandle,
 ) -> Result<RestoredView, String> {
-    blocking(app, move |_, s| undo(s, &project, keep_mine, shell)).await
-}
-
-#[tauri::command]
-pub async fn workshop_redo(
-    job: String,
-    shell: bool,
-    app: AppHandle,
-) -> Result<RestoredView, String> {
-    blocking(app, move |_, s| redo(s, &job, shell)).await
+    blocking(app, move |_, s| undo(s, &project, shell)).await
 }
 
 /// The drafted message uses the engine only when nothing else does.
@@ -2413,6 +2357,14 @@ pub async fn workshop_commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_no_sandbox_line_shows_only_where_there_is_none() {
+        use wilco_core::platform::Sandbox as Kind;
+        assert_eq!(sandbox_line(Kind::None).as_deref(), Some(fsx::NO_SANDBOX));
+        assert_eq!(sandbox_line(Kind::Bwrap), None);
+        assert_eq!(sandbox_line(Kind::SandboxExec), None);
+    }
     use std::fs;
 
     /// HOME and the XDG folders in a temp folder, for the host git these tests run.
@@ -2570,7 +2522,7 @@ mod tests {
     }
 
     /// Tauri reads a command's arguments by their camelCase names: a page that sends
-    /// `keep_mine` (or a word the command doesn't take) gets every call refused.
+    /// `shell_on` (or a word the command doesn't take) gets every call refused.
     #[test]
     fn every_invoke_key_is_a_parameter_of_its_command() {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2644,11 +2596,14 @@ mod tests {
     }
 
     #[test]
-    fn the_page_says_each_mode_as_mode_does() {
-        let page = include_str!("../../../ui/app/workshop.js");
-        for m in [Mode::Everything, Mode::Risky, Mode::Free] {
-            assert!(page.contains(&format!("'{}'", m.label())), "{}", m.label());
-            assert!(page.contains(&format!("'{}'", m.line())), "{}", m.line());
+    fn the_pages_say_the_switch_as_it_is() {
+        for page in [
+            include_str!("../../../ui/app/approvals.js"),
+            include_str!("../../../ui/dropdown/trail.js"),
+        ] {
+            for a in [Approvals::Risky, Approvals::All] {
+                assert!(page.contains(&format!("'{}'", a.label())), "{}", a.label());
+            }
         }
     }
 
@@ -2688,9 +2643,11 @@ mod tests {
         assert!(rows[0].id.starts_with("barn-planner-"));
         assert_eq!(
             rows[1].path,
-            t.root.canonicalize().unwrap().display().to_string()
+            wilco_core::platform::fs::canonical(&t.root)
+                .unwrap()
+                .display()
+                .to_string()
         );
-        assert_eq!(rows[1].mode, Mode::Risky);
     }
 
     #[test]
@@ -2698,22 +2655,21 @@ mod tests {
         let t = t();
         repo(&t.root, "linia");
         let o = opened(&t);
-        let mut m = o.project.recall();
-        m.mode = Mode::Free;
-        o.project.remember(&m).unwrap();
-        let v = view(&opened(&t), Some("qwen3.6-35b-a3b".into()), None, None);
+        *o.mode.lock().unwrap() = Approvals::All;
+        let v = view(&o, Some("qwen3.6-35b-a3b".into()), None, None);
         assert_eq!(v.name, "linia-invoices");
-        assert_eq!(v.mode, Mode::Free);
+        assert_eq!(v.mode, Approvals::All);
         assert_eq!(v.branch.as_deref(), Some("linia"));
         assert_eq!(v.who.as_deref(), Some("qwen3.6-35b-a3b"));
         assert!(!v.internet && v.job.is_none() && v.changed.is_empty());
         let j = serde_json::to_value(&v).unwrap();
-        assert_eq!(j["mode"], "free");
+        assert_eq!(j["mode"], "all");
         // a folder with no git has no branch
         fs::remove_dir_all(t.root.join(".git")).unwrap();
         assert_eq!(view(&opened(&t), None, None, None).branch, None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn save_refuses_outside_and_records_mine() {
         let t = t();
@@ -2830,6 +2786,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn tree_hides_and_refuses_git_and_wilco() {
         let t = t();
@@ -2895,6 +2852,7 @@ mod tests {
         assert!(tree(&o, "Cargo.toml").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn read_shows_text_binary_and_refuses_the_rest() {
         let t = t();
@@ -3251,6 +3209,31 @@ mod tests {
         }
     }
 
+    /// Says yes to each step that waits for the person until the job ends.
+    #[cfg(windows)]
+    fn yes_until_the_end(s: &Shared) {
+        let until = Instant::now() + std::time::Duration::from_secs(90);
+        let mut asked = false;
+        loop {
+            // the lock only for the look: the job takes it too
+            let mut g = s.working.lock().unwrap();
+            let Some(w) = g.as_mut() else {
+                assert!(
+                    asked,
+                    "no command asked: Windows has no sandbox, so each must"
+                );
+                return;
+            };
+            if let Some(id) = w.pending.clone() {
+                crate::working::answer(w, &id, true).unwrap();
+                asked = true;
+            }
+            drop(g);
+            assert!(Instant::now() < until, "the job did not end");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     fn wait_for(got: &Got, kind: &str) {
         let until = Instant::now() + std::time::Duration::from_secs(60);
         while !kinds(got).iter().any(|k| k == kind) {
@@ -3304,6 +3287,9 @@ mod tests {
         ]);
         let (on, got) = channel();
         go(s, port, Ask::Task("Add fn a to linia".into()), Some(on)).unwrap();
+        // no sandbox on Windows: each command asks first, and the person says yes
+        #[cfg(windows)]
+        yes_until_the_end(s);
         wait_end(s);
         let k = kinds(&got);
         for want in [
@@ -3328,8 +3314,15 @@ mod tests {
         let sheet = sheet_of_job(&id);
         assert_eq!(sheet.kind, Kind::Workshop);
         assert_eq!(sheet.title, "Add fn a to linia");
-        // the Workshop's short tool list is offered whole: no load steps
-        assert_eq!(sheet.steps.len(), 2, "{:?}", sheet.steps);
+        // the Workshop's short tool list is offered whole: no load steps. On Windows the command
+        // asked first, and that is a step of its own
+        let steps = if cfg!(windows) { 3 } else { 2 };
+        assert_eq!(sheet.steps.len(), steps, "{:?}", sheet.steps);
+        #[cfg(windows)]
+        assert_eq!(
+            (sheet.steps[1].tool.as_str(), sheet.steps[1].text.as_str()),
+            ("ask", "Asked to run true")
+        );
         assert_eq!(sheet.steps[0].file.as_deref(), Some("step-0.diff"));
         let diff = sheets::file(&sheets::root(), &sheet.id, "step-0.diff").unwrap();
         assert!(String::from_utf8_lossy(&diff).contains("+fn a() {}"));
@@ -3340,7 +3333,20 @@ mod tests {
             Some("Wrote src/a.rs and ran true.")
         );
         let w = sheet.workshop.unwrap();
-        assert_eq!((w.commands, w.ended, w.files.len()), (1, None, 1));
+        // a command that could not run says why here
+        let why: Vec<String> = got
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p["e"]["type"] == "cmd_end")
+            .map(|p| p["e"]["why"].to_string())
+            .collect();
+        assert_eq!(
+            (w.commands, w.ended, w.files.len()),
+            (1, None, 1),
+            "{why:?} {}",
+            String::from_utf8_lossy(&log)
+        );
         let g = s.shop.lock().unwrap();
         // Sessions opens the workshop on this project by its id
         assert_eq!(w.project_id, g.as_ref().unwrap().project.id);
@@ -3362,18 +3368,10 @@ mod tests {
         let t = t();
         let s = shared();
         opened_in(s, &t);
-        // the first job waits on its yes: Ask for everything asks for the write
-        *s.shop
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .mode
-            .lock()
-            .unwrap() = Mode::Everything;
+        // the first job waits on its yes: a .env file asks
         let (port, _) = engine(vec![call(
             "write_file",
-            json!({"path": "src/a.rs", "text": "x\n"}),
+            json!({"path": ".env", "text": "x\n"}),
         )]);
         let (on, got) = channel();
         go(s, port, Ask::Task("One".into()), Some(on)).unwrap();
@@ -3469,16 +3467,8 @@ mod tests {
         let t = t();
         let s = shared();
         opened_in(s, &t);
-        *s.shop
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .mode
-            .lock()
-            .unwrap() = Mode::Everything;
         let (port, seen) = engine(vec![
-            call("write_file", json!({"path": "src/a.rs", "text": "x\n"})),
+            call("write_file", json!({"path": ".env", "text": "x\n"})),
             say("Using tabs."),
         ]);
         let (on, got) = channel();
@@ -3492,7 +3482,7 @@ mod tests {
             .iter()
             .any(|p| p["kind"] == "StepFailed" && p["text"] == "Not done: you said no");
         assert!(failed, "{:?}", kinds(&got));
-        assert!(!t.root.join("src/a.rs").exists());
+        assert!(!t.root.join(".env").exists());
         let second = seen.lock().unwrap()[1]["messages"].to_string();
         assert!(
             second.contains("The person says: Use tabs, not spaces."),
@@ -3504,7 +3494,7 @@ mod tests {
             .iter()
             .find(|st| st.text.starts_with("Asked to"));
         let asked = asked.expect("the approval is a step");
-        assert_eq!(asked.text, "Asked to write src/a.rs");
+        assert_eq!(asked.text, "Asked to write .env");
         assert_eq!(asked.note.as_deref(), Some("You said no"));
         assert_eq!(sheet.workshop.unwrap().asked, 1);
     }
@@ -3576,63 +3566,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ignored_file_the_job_changed_comes_back_on_undo() {
-        let t = t();
-        let s = shared();
-        fs::write(t.root.join(".gitignore"), "*.local\n").unwrap();
-        fs::write(t.root.join("notes.local"), "mine\n").unwrap();
-        opened_in(s, &t);
-        let (port, _) = engine(vec![
-            call(
-                "write_file",
-                json!({"path": "notes.local", "text": "the job's\n"}),
-            ),
-            say("Rewrote the notes."),
-        ]);
-        go(s, port, Ask::Task("Tidy the notes".into()), None).unwrap();
-        wait_end(s);
-        assert_eq!(
-            fs::read_to_string(t.root.join("notes.local")).unwrap(),
-            "the job's\n"
-        );
-        // the job's end stamped how it left the file, so Undo knows nobody changed it since
-        let r = undo(s, &pid(s), true, true).unwrap();
-        assert_eq!(
-            fs::read_to_string(t.root.join("notes.local")).unwrap(),
-            "mine\n",
-            "{:?}",
-            r.skipped
-        );
-    }
-
-    #[test]
-    fn a_go_on_leaves_an_ignored_file_the_person_changed_between_runs() {
-        let t = t();
-        let s = shared();
-        fs::write(t.root.join(".gitignore"), "*.local\n").unwrap();
-        fs::write(t.root.join("notes.local"), "mine\n").unwrap();
-        opened_in(s, &t);
-        let (port, _) = engine(vec![say("Looked."), say("Looked again.")]);
-        go(s, port, Ask::Task("Look around".into()), None).unwrap();
-        wait_end(s);
-        fs::write(
-            t.root.join("notes.local"),
-            "mine, edited between the runs\n",
-        )
-        .unwrap();
-        go(s, port, Ask::GoOn("Look again".into()), None).unwrap();
-        wait_end(s);
-        let r = undo(s, &pid(s), true, true).unwrap();
-        assert_eq!(
-            fs::read_to_string(t.root.join("notes.local")).unwrap(),
-            "mine, edited between the runs\n",
-            "{:?}",
-            r.skipped
-        );
-    }
-
-    #[test]
-    fn redo_beside_pages_reading_the_view_never_deadlocks() {
+    fn undo_beside_pages_reading_the_view_never_deadlocks() {
         let t = t();
         let s = shared();
         opened_in(s, &t);
@@ -3646,8 +3580,6 @@ mod tests {
         go(s, port, Ask::Task("Fix render".into()), None).unwrap();
         wait_end(s);
         let id = pid(s);
-        undo(s, &id, true, true).unwrap();
-        let job = job_id(s);
         let stop = Arc::new(AtomicBool::new(false));
         // pages take the shop lock, then the job record's
         let readers: Vec<_> = (0..3)
@@ -3666,23 +3598,20 @@ mod tests {
             })
             .collect();
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || tx.send(redo(s, &job, true)).unwrap());
+        std::thread::spawn(move || tx.send(undo(s, &id, true)).unwrap());
         let r = rx.recv_timeout(std::time::Duration::from_secs(30));
         stop.store(true, Ordering::SeqCst);
         match r {
             Ok(r) => assert!(r.is_ok(), "{:?}", r.err()),
-            Err(_) => panic!("Redo did not finish: the locks deadlocked"),
+            Err(_) => panic!("Undo did not finish: the locks deadlocked"),
         }
         readers.into_iter().for_each(|h| h.join().unwrap());
     }
 
     #[test]
-    fn undo_plan_lists_the_person_edit_and_skipped_folders() {
+    fn undo_plan_warns_about_a_running_shell_and_undo_stops_it() {
         let t = t();
         let s = shared();
-        fs::write(t.root.join(".gitignore"), "target/\n").unwrap();
-        fs::create_dir_all(t.root.join("target")).unwrap();
-        fs::write(t.root.join("target/big.bin"), vec![0u8; 1024]).unwrap();
         fs::write(t.root.join("src/render.rs"), "one\ntwo\n").unwrap();
         opened_in(s, &t);
         let (port, _) = engine(vec![
@@ -3694,7 +3623,7 @@ mod tests {
         ]);
         go(s, port, Ask::Task("Fix render".into()), None).unwrap();
         wait_end(s);
-        // the person changes the line the job changed: the merge can't keep both
+        // the person edits the job's line too: Undo puts the whole job back, theirs with it
         with_open(s, |o| save_now(o, "src/render.rs", "one\nTWO\n")).unwrap();
         let plan = with_open(s, |o| undo_plan(o)).unwrap();
         assert!(
@@ -3702,20 +3631,17 @@ mod tests {
             "{}",
             plan.line
         );
-        assert_eq!(plan.mine.len(), 1);
-        assert_eq!(
-            (
-                plan.mine[0].path.as_str(),
-                plan.mine[0].lines,
-                plan.mine[0].job_too
-            ),
-            ("src/render.rs", Some((2, 2)), true)
-        );
-        assert_eq!(
-            plan.skipped,
-            ["target isn't copied back. cargo rebuilds it on the next run."]
-        );
+        assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
         assert!(!plan.shell, "no shell runs: nothing to warn about");
+        // the person's edit is named first: Undo puts it back too
+        assert_eq!(
+            plan.mine
+                .iter()
+                .map(|m| (m.path.as_str(), m.lines, m.job_too))
+                .collect::<Vec<_>>(),
+            [("src/render.rs", Some((2, 2)), true)]
+        );
+        assert_eq!(plan.mine_more, 0);
         // the commit sheet says which lines the person edited
         let c = commit_plan(s, None, &Arc::default()).unwrap();
         assert_eq!(
@@ -3733,14 +3659,9 @@ mod tests {
         .unwrap();
         assert!(with_open(s, |o| undo_plan(o)).unwrap().shell);
         // the plan shown said no shell: the Undo refuses and the shell keeps running
-        assert_eq!(
-            undo(s, &pid(s), true, false).err().as_deref(),
-            Some(SHELL_SINCE)
-        );
+        assert_eq!(undo(s, &pid(s), false).err().as_deref(), Some(SHELL_SINCE));
         assert_eq!(with_open(s, |o| Ok(o.typed.len())).unwrap(), 1);
-        // Keep mine: the person's file stays as they left it, and the sheet says undone
-        let r = undo(s, &pid(s), true, true).unwrap();
-        assert_eq!(r.kept_as_left, ["src/render.rs"]);
+        undo(s, &pid(s), true).unwrap();
         let stopped = with_open(s, |o| {
             Ok(o.typed.is_empty()
                 && o.terminal
@@ -3749,6 +3670,10 @@ mod tests {
         })
         .unwrap();
         assert!(stopped, "the person's command ended before the Undo");
+        assert_eq!(
+            fs::read_to_string(t.root.join("src/render.rs")).unwrap(),
+            "one\ntwo\n"
+        );
         // an Undo that fails its first checks stops nothing
         with_open(s, |o| {
             typed(o, 7, "cargo watch");
@@ -3756,8 +3681,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            undo(s, &pid(s), true, true).err().as_deref(),
-            Some("This job is already undone. Redo puts it back.")
+            undo(s, &pid(s), true).err().as_deref(),
+            Some(ledger::ALREADY_UNDONE)
         );
         assert_eq!(with_open(s, |o| Ok(o.typed.len())).unwrap(), 1);
         with_open(s, |o| {
@@ -3765,52 +3690,9 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(
-            fs::read_to_string(t.root.join("src/render.rs")).unwrap(),
-            "one\nTWO\n"
-        );
         let sheet = sheet_of_job(&job_id(s));
-        let w = sheet.workshop.unwrap();
-        assert_eq!(w.ended, Some(End::Undone));
-        assert!(
-            w.left_out
-                .iter()
-                .any(|l| l.starts_with("src/render.rs kept as you left it")),
-            "{:?}",
-            w.left_out
-        );
+        assert_eq!(sheet.workshop.unwrap().ended, Some(End::Undone));
         assert_eq!(sheet.steps.last().unwrap().text, "You undid the job");
-        // a shell runs: a Redo the person was not warned about refuses and stops nothing
-        with_open(s, |o| {
-            typed(o, 7, "cargo watch");
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(redo(s, &w.job, false).err().as_deref(), Some(SHELL_REDO));
-        // the project changed since the Undo: refused before the shell is touched
-        fs::write(t.root.join("later.txt"), "mine\n").unwrap();
-        assert_eq!(
-            redo(s, &w.job, true).err().as_deref(),
-            Some("You changed the project since the Undo; Redo would put those changes away.")
-        );
-        assert_eq!(with_open(s, |o| Ok(o.typed.len())).unwrap(), 1);
-        assert_eq!(
-            fs::read_to_string(t.root.join("later.txt")).unwrap(),
-            "mine\n"
-        );
-        fs::remove_file(t.root.join("later.txt")).unwrap();
-        // Redo puts the job back, the shell stopped first
-        redo(s, &w.job, true).unwrap();
-        assert_eq!(with_open(s, |o| Ok(o.typed.len())).unwrap(), 0);
-        assert_eq!(
-            sheet_of_job(&w.job).workshop.unwrap().ended,
-            Some(End::Kept)
-        );
-        // a kept job is not redone again
-        assert_eq!(
-            redo(s, &w.job, false).err().as_deref(),
-            Some("This job is not undone, so there is nothing to redo.")
-        );
     }
 
     #[test]
@@ -3922,24 +3804,30 @@ mod tests {
             .collect();
         assert_eq!(files, ["src/a.rs"]);
         assert!(!j.steps.is_empty(), "its steps, from its sheet");
-        undo(s, &pid(s), false, false).unwrap();
+        undo(s, &pid(s), false).unwrap();
         assert!(!t.root.join("src/a.rs").exists());
     }
 
     #[test]
-    fn the_panel_keeps_the_projects_internet_and_mode() {
+    fn the_panel_keeps_the_projects_internet_and_the_one_switch() {
         let t = t();
         let s = shared();
         let p = || paths::open(&t.root, &t.data, &t.home).unwrap();
-        assert_eq!(panel_open(s, p(), &t.home), Ok((Mode::Risky, false)));
-        // the full app turned the internet on and chose Free: /code keeps both
+        assert_eq!(panel_open(s, p(), &t.home), Ok(false));
+        // the full app turned the internet on: /code keeps it
         with_open(s, |o| {
             o.internet.store(true, Ordering::SeqCst);
-            *o.mode.lock().unwrap() = Mode::Free;
             Ok(())
         })
         .unwrap();
-        assert_eq!(panel_open(s, p(), &t.home), Ok((Mode::Free, true)));
+        assert_eq!(panel_open(s, p(), &t.home), Ok(true));
+        // the workshop reads the one switch the rest of Wilco reads
+        *s.approvals().lock().unwrap() = Approvals::All;
+        assert_eq!(
+            with_open(s, |o| Ok(*o.mode.lock().unwrap())),
+            Ok(Approvals::All)
+        );
+        *s.approvals().lock().unwrap() = Approvals::Risky;
         assert!(with_open(s, |o| Ok(o.internet.load(Ordering::SeqCst))).unwrap());
     }
 
@@ -3956,7 +3844,7 @@ mod tests {
             with_open(s, |o| Busy::mark(s, o).map(drop)),
             Err(BUSY.into())
         );
-        assert_eq!(undo(s, &id, true, true).err(), Some(BUSY.into()));
+        assert_eq!(undo(s, &id, true).err(), Some(BUSY.into()));
         assert_eq!(with_shown(s, &id, |_| Ok(())), Err(BUSY.into()));
         assert_eq!(
             close_open(&mut s.shop.lock().unwrap()).err(),
@@ -4051,30 +3939,6 @@ mod tests {
     }
 
     #[test]
-    fn a_half_finished_redo_blocks_a_new_job() {
-        let t = t();
-        let s = shared();
-        opened_in(s, &t);
-        let data = s
-            .shop
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .project
-            .data
-            .clone();
-        fs::create_dir_all(data.join("jobs/20261218-120000-abcd")).unwrap();
-        fs::write(data.join("jobs/20261218-120000-abcd/redoing"), "").unwrap();
-        let (port, _) = engine(vec![]);
-        assert_eq!(
-            go(s, port, Ask::Task("Two".into()), None).unwrap_err(),
-            HALF_REDONE
-        );
-        assert!(s.working.lock().unwrap().is_none(), "the claim is let go");
-    }
-
-    #[test]
     fn extend_only_while_a_command_runs() {
         let t = t();
         let mut o = opened(&t);
@@ -4098,7 +3962,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         opened(&t);
         let p = newest_project(&t.data, &t.home).unwrap();
-        assert_eq!(p.root, t.root.canonicalize().unwrap());
+        assert_eq!(
+            p.root,
+            wilco_core::platform::fs::canonical(&t.root).unwrap()
+        );
     }
 
     #[test]
@@ -4195,25 +4062,33 @@ mod tests {
             emit: Arc::new(|_| {}),
             deadline: Arc::new(Deadline::in_(std::time::Duration::from_secs(1))),
             log: Mutex::new(fs::File::create(dir.join("commands.log")).unwrap()),
-            next_unit: AtomicU32::new(0),
             held: Mutex::new(None),
             reads: Default::default(),
+            isolation: wilco_core::platform::can().sandbox,
         })
     }
 
     #[test]
-    fn changing_the_mode_forgets_what_the_last_ask_decided() {
+    fn changing_the_switch_forgets_what_the_last_ask_decided() {
         let t = t();
-        let mut o = opened(&t);
-        let shop = live_shop(&o, &t.home);
-        *shop.held.lock().unwrap() = Some(("run".into(), json!({"command": "ls"}), false));
-        let mut j = job(true);
-        j.shop = Some(shop.clone());
-        o.job = Some(j);
-        set_mode(&mut o, Mode::Everything).unwrap();
+        let s = shared();
+        opened_in(s, &t);
+        let shop = with_open(s, |o| {
+            let shop = live_shop(o, &t.home);
+            *shop.held.lock().unwrap() = Some(("run".into(), json!({"command": "ls"}), false));
+            let mut j = job(true);
+            j.shop = Some(shop.clone());
+            o.job = Some(j);
+            Ok(shop)
+        })
+        .unwrap();
+        switched(s);
         assert!(shop.held.lock().unwrap().is_none());
-        assert_eq!(*o.mode.lock().unwrap(), Mode::Everything);
-        assert_eq!(o.project.recall().mode, Mode::Everything);
+        with_open(s, |o| {
+            o.job = None;
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

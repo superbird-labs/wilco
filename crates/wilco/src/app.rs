@@ -21,6 +21,12 @@ struct Link {
 }
 
 impl Shared {
+    /// The person's one approval switch, read by the Workshop, Use this computer and Browse.
+    /// It lives in the browse slot, which is made with it once and shared by the crew's tools.
+    pub(crate) fn approvals(&self) -> &wilco_core::computer::Switch {
+        &self.browse.mode
+    }
+
     /// A state of its own for a test, with nothing running.
     #[cfg(test)]
     pub(crate) fn for_tests() -> Shared {
@@ -44,9 +50,13 @@ impl Shared {
             answering: Mutex::new(None),
             working: Mutex::new(None),
             attached: Mutex::new(vec![]),
+            #[cfg(target_os = "linux")]
             desk: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             yours: Default::default(),
+            #[cfg(target_os = "linux")]
             screen: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             stop_key: Mutex::new(None),
             kept: Mutex::new(None),
             checking: Mutex::new(None),
@@ -96,12 +106,16 @@ pub(crate) struct Shared {
     /// The documents and pages the conversation holds.
     pub(crate) attached: Mutex<Vec<crate::working::Held>>,
     /// The private desk Use this computer works on, while it runs.
+    #[cfg(target_os = "linux")]
     pub(crate) desk: Mutex<Option<crate::working::DeskHeld>>,
     /// The tray's choice: Use this computer works on the person's own screen.
+    #[cfg(target_os = "linux")]
     pub(crate) yours: std::sync::atomic::AtomicBool,
     /// The person's own screen, while a job works on it (for the tray's picture).
+    #[cfg(target_os = "linux")]
     pub(crate) screen: Mutex<Option<Arc<wilco_core::computer::Desk>>>,
     /// Super+Esc bound to `wilco stop` while a job works on the person's own screen.
+    #[cfg(target_os = "linux")]
     pub(crate) stop_key: Mutex<Option<wilco_core::screen::Bound>>,
     /// The job that stopped at a limit, for the trail's Go on; any other job lets it go.
     pub(crate) kept: Mutex<Option<crate::working::Kept>>,
@@ -109,7 +123,7 @@ pub(crate) struct Shared {
     pub(crate) checking: Mutex<Option<Arc<AtomicBool>>>,
     /// The project open in the workshop.
     pub(crate) shop: Mutex<Option<crate::workshop::Open>>,
-    /// The crew's browser and the person's Browse switch.
+    /// The crew's browser, and the person's approval switch (see `approvals`).
     pub(crate) browse: Arc<wilco_core::browse::Slot>,
     /// Signing in to a site by hand on the desk, until Save this login or Cancel.
     pub(crate) signing: Mutex<Option<crate::browse::Signing>>,
@@ -568,7 +582,10 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
         };
         let routes = gateway.routes.clone();
         // outside agents' Browse calls, gated by the panel's cards
-        *gateway.browse.write().unwrap() = Some(crate::outside::hook(app.clone()));
+        #[cfg(target_os = "linux")]
+        {
+            *gateway.browse.write().unwrap() = Some(crate::outside::hook(app.clone()));
+        }
         shared.shelf.set(routes.clone(), &machine, vec![], &cfg);
         std::thread::spawn(move || gateway.serve_on(server));
         let a2 = app.clone();
@@ -631,7 +648,7 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
 }
 
 fn runtime_file(name: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join(name))
+    Some(wilco_core::platform::fs::runtime_dir()?.join(name))
 }
 
 /// A running app and whether it is the old one, by the pid files in `dir`:
@@ -647,24 +664,24 @@ pub(crate) fn running_in(dir: &std::path::Path) -> Option<(i32, bool)> {
                 .trim()
                 .parse::<i32>()
                 .ok()?;
-            let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+            let exe = wilco_core::platform::process::exe_of(pid as u32)?;
             let name = exe.file_name()?.to_string_lossy().into_owned();
             // a binary replaced by an upgrade reads "horse (deleted)"
-            matches!(name.trim_end_matches(" (deleted)"), "wilco" | "horse")
-                .then_some((pid, i == 1))
+            let name = name.trim_end_matches(" (deleted)");
+            matches!(name.trim_end_matches(".exe"), "wilco" | "horse").then_some((pid, i == 1))
         })
 }
 
 pub(crate) fn running() -> Option<(i32, bool)> {
-    running_in(std::path::Path::new(&std::env::var_os("XDG_RUNTIME_DIR")?))
+    running_in(&wilco_core::platform::fs::runtime_dir()?)
 }
 
 /// `wilco quit`: asks the running app to stop, the same way logging out does.
 pub fn quit_running() {
     match running() {
         Some((pid, old)) => {
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-            println!(
+            wilco_core::platform::process::terminate(pid as u32);
+            say!(
                 "Stopping {}.",
                 if old {
                     "the older version of Wilco"
@@ -673,7 +690,7 @@ pub fn quit_running() {
                 }
             );
         }
-        None => println!("Wilco is not running."),
+        None => say!("Wilco is not running."),
     }
 }
 
@@ -758,6 +775,7 @@ fn tray_thread(app: AppHandle) {
 pub(crate) fn quit(app: &AppHandle) {
     let shared = app.state::<Shared>();
     // Super+Esc is the person's own again, even with a job still on their screen
+    #[cfg(target_os = "linux")]
     drop(shared.stop_key.lock().unwrap().take());
     // a recording or its writing down ends first, so no recording is left on disk
     drop(shared.recorder.lock().unwrap().take());
@@ -788,6 +806,7 @@ pub(crate) fn quit(app: &AppHandle) {
     // a sign-in under way keeps nothing
     crate::browse::cancel_login(&shared);
     say_state("off");
+    #[cfg(target_os = "linux")]
     crate::working::say_desk(false);
     if let Some(p) = runtime_file("wilco.pid") {
         let _ = std::fs::remove_file(p);
@@ -797,7 +816,11 @@ pub(crate) fn quit(app: &AppHandle) {
 
 /// A plain `wilco`: with no bar to click (window mode) the panel opens, else it waits in the bar.
 pub fn launch() {
+    #[cfg(target_os = "linux")]
     let open = wilco_core::shell::detect() == wilco_core::shell::Shell::Window;
+    // the menu bar and the tray always have an icon to open the panel from
+    #[cfg(not(target_os = "linux"))]
+    let open = false;
     run_with(open, None)
 }
 
@@ -818,14 +841,21 @@ pub fn open(view: Option<String>) {
 }
 
 fn run_with(open: bool, sheets: Option<Option<String>>) {
+    // first, so every helper started from here on ends with Wilco, however it ends
+    #[cfg(windows)]
+    if let Err(e) = wilco_core::platform::job::tie_children_to_us() {
+        eprintln!("wilco: helpers may outlive Wilco: {e}");
+    }
     // the older version listens on another single-instance address: two would run at once
     if let Some((pid, true)) = running() {
         eprintln!("An older version of Wilco is running (process {pid}). Run `wilco quit`, then start Wilco again.");
         std::process::exit(1);
     }
+    #[cfg(target_os = "linux")]
     let shell = wilco_core::shell::detect();
     // a Wayland window cannot place itself or stay on top: GTK goes through X where there is one
     // (unless the person chose a backend)
+    #[cfg(target_os = "linux")]
     if shell == wilco_core::shell::Shell::Window
         && std::env::var_os("GDK_BACKEND").is_none_or(|v| v.is_empty())
         && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
@@ -836,7 +866,13 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
     }
     let (quit_tx, quit_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // the file pickers: GTK's own on Linux
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A second `wilco` or `wilco toggle` opens or closes this one's panel.
             match crate::cmd::parse(&args) {
@@ -867,6 +903,7 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
                 // Super+Esc during a job on the person's own screen, or `wilco stop`
                 Ok(crate::cmd::Cmd::Stop) => stop_answer(&app.state::<Shared>()),
                 // the wing's menu, `wilco desk stop`: the pages ask again whether it is up
+                #[cfg(target_os = "linux")]
                 Ok(crate::cmd::Cmd::DeskStop)
                     if crate::working::end_desk(&app.state::<Shared>()) =>
                 {
@@ -896,9 +933,13 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             working: Mutex::new(None),
             attached: Mutex::new(vec![]),
             kept: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             desk: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             yours: Default::default(),
+            #[cfg(target_os = "linux")]
             screen: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             stop_key: Mutex::new(None),
             checking: Mutex::new(None),
             shop: Mutex::new(None),
@@ -913,8 +954,11 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             stop,
             crate::working::work,
             crate::working::approve,
+            #[cfg(target_os = "linux")]
             crate::working::start_desk,
+            #[cfg(target_os = "linux")]
             crate::working::screen_choice,
+            #[cfg(target_os = "linux")]
             crate::working::stop_desk,
             crate::working::tool_check,
             selftest_step,
@@ -976,14 +1020,18 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::working::attached_page,
             crate::working::tools_available,
             crate::working::can,
+            crate::working::screen_access,
+            #[cfg(target_os = "linux")]
             crate::working::desk_seen,
+            #[cfg(target_os = "linux")]
             crate::working::desk_apps,
+            #[cfg(target_os = "linux")]
             crate::working::open_app,
+            #[cfg(target_os = "linux")]
             crate::working::desk_up,
             crate::browse::browse_view,
             crate::browse::browse_take_over,
             crate::browse::browse_give_back,
-            crate::browse::browse_mode,
             crate::browse::browse_dialog,
             crate::browse::browse_held,
             crate::browse::login_add,
@@ -999,7 +1047,10 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::browse::stop_get_browser,
             crate::sheets::keep_call_sheet,
             crate::settings::settings,
+            #[cfg(target_os = "linux")]
             crate::settings::set_autostart,
+            crate::settings::set_approvals,
+            crate::settings::approvals,
             crate::settings::set_shortcut,
             crate::settings::set_engine,
             crate::settings::pick_pictures_folder,
@@ -1020,7 +1071,6 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::workshop::workshop_read,
             crate::workshop::workshop_diff,
             crate::workshop::workshop_save,
-            crate::workshop::workshop_mode,
             crate::workshop::workshop_internet,
             crate::workshop::workshop_shell,
             crate::workshop::workshop_shell_break,
@@ -1031,17 +1081,32 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             crate::workshop::workshop_keep,
             crate::workshop::workshop_undo_plan,
             crate::workshop::workshop_undo,
-            crate::workshop::workshop_redo,
             crate::sheets::workshop_log,
             crate::workshop::workshop_commit_plan,
             crate::workshop::workshop_commit,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            // a menu bar app: no Dock icon
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            // the panel is a pop-up from the tray, not a window of its own on the taskbar
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("panel") {
+                let _ = w.set_skip_taskbar(true);
+            }
+            #[cfg(target_os = "linux")]
             panel::install(
                 &app.get_webview_window("panel").expect("panel window"),
                 shell,
             )?;
+            #[cfg(not(target_os = "linux"))]
+            panel::install(&app.get_webview_window("panel").expect("panel window"))?;
+            // keys someone else holds leave Wilco running without them; Settings says why
+            #[cfg(not(target_os = "linux"))]
+            if let Err(e) = panel::bind_keys(&handle) {
+                eprintln!("wilco: {e}");
+            }
             // one picture at a time, with the card cleared of talk models first
             let h = handle.clone();
             *app.state::<Shared>().drawer.lock().unwrap() =
@@ -1057,14 +1122,21 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
                 let _ = std::fs::write(p, std::process::id().to_string());
             }
             // a desk said up by a Wilco that was killed went with it
+            #[cfg(target_os = "linux")]
             crate::working::say_desk(false);
             // and the Super+Esc it bound for a job on the person's screen goes now, before
             // any job can bind it again
+            #[cfg(target_os = "linux")]
             crate::working::clear_stop_key();
             std::thread::spawn(crate::workshop::kill_leftovers);
             // before any browser of this Wilco opens: one the last Wilco left would be swept with it
-            if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
-                wilco_core::browse::launch::sweep(&std::path::Path::new(&rt).join("wilco/desk"));
+            #[cfg(target_os = "linux")]
+            if let Some(rt) = wilco_core::platform::fs::runtime_dir() {
+                wilco_core::browse::launch::sweep(&rt.join("wilco/desk"));
+            }
+            #[cfg(not(target_os = "linux"))]
+            if let Some(d) = crate::browse::profiles_dir() {
+                wilco_core::browse::launch::sweep(&d);
             }
             wilco_core::browse::files::sweep_parts(&wilco_core::browse::files::cache_dir());
             let _ = crate::browse::APP.set(handle.clone());
@@ -1077,8 +1149,14 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
             });
             // on Omarchy the bar widget is the mark; a tray icon would be a second one. A panel
             // that is a window has no bar to open it from: the tray always.
-            let widget = crate::desktop::config_root().join("omarchy/plugins/superbirdlabs.wilco");
-            if shell == wilco_core::shell::Shell::Window || !widget.exists() {
+            #[cfg(target_os = "linux")]
+            let widget = shell == wilco_core::shell::Shell::Layer
+                && crate::desktop::config_root()
+                    .join("omarchy/plugins/superbirdlabs.wilco")
+                    .exists();
+            #[cfg(not(target_os = "linux"))]
+            let widget = false;
+            if !widget {
                 let open_item = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
                 let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
                 TrayIconBuilder::with_id("wilco")
@@ -1095,10 +1173,16 @@ fn run_with(open: bool, sheets: Option<Option<String>>) {
                         if let TrayIconEvent::Click {
                             button: MouseButton::Left,
                             button_state: MouseButtonState::Up,
+                            rect,
                             ..
                         } = e
                         {
+                            #[cfg(target_os = "linux")]
+                            let _ = rect;
+                            #[cfg(target_os = "linux")]
                             panel::toggle();
+                            #[cfg(not(target_os = "linux"))]
+                            panel::toggle_at(rect);
                         }
                     })
                     .build(app)?;
@@ -1221,6 +1305,7 @@ mod tests {
         seen
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_picture_added_comes_from_a_paste_or_a_file() {
         use base64::Engine as _;

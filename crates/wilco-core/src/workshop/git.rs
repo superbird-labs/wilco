@@ -14,12 +14,12 @@
 //! Filters and diff drivers switched on by `.git/info/attributes` and defined
 //! in `.git/config` still run: no command can write either file (they belong
 //! to the person), so they are outside the model's reach.
+use crate::platform::process::HeldStart;
 use crate::workshop::paths::Project;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,7 +98,7 @@ const HOOK_EVENTS: [&str; 28] = [
 ];
 
 const LIMIT: Duration = Duration::from_secs(120);
-const NESTED_MAX: usize = 200_000;
+pub(crate) const NESTED_MAX: usize = 200_000;
 const DIFF_MAX: u64 = 8 << 20;
 /// Subcommands that take paths or change the index or the work tree.
 const WRITES: [&str; 14] = [
@@ -177,6 +177,9 @@ fn no_programs() -> Result<&'static Path, String> {
             .prefix("wilco-git-")
             .tempdir()
             .ok()?;
+        // shortcut: Windows gets no stand-in git (a link needs developer mode), so a nested
+        // git host git starts fails instead of saying clean; submodules are ignored anyway
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/usr/bin/true", d.path().join("git")).ok()?;
         Some(d)
     })
@@ -190,7 +193,7 @@ fn home() -> Option<std::ffi::OsString> {
     #[cfg(test)]
     return Some(test_home().into());
     #[cfg(not(test))]
-    std::env::var_os("HOME")
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
 }
 
 #[cfg(test)]
@@ -212,39 +215,108 @@ fn empty_tree(dir: &Path) -> &'static str {
     }
 }
 
+/// A Mac's /usr/bin/git is a stand-in until Apple's command line tools are installed.
+pub const NO_GIT: &str = "The workshop needs git: run xcode-select --install";
+
+/// Whether the developer folder `xcode-select -p` printed (None: it failed) holds git.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn git_in(selected: Option<&[u8]>) -> bool {
+    selected
+        .map(|p| crate::platform::fs::path_from_bytes(p.trim_ascii()).join("usr/bin/git"))
+        .is_some_and(|g| g.is_file())
+}
+
+/// Git for Windows' git.exe, from PATH: found once, then always that one.
+#[cfg(windows)]
+fn git_exe() -> Option<&'static Path> {
+    static EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    EXE.get_or_init(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|d| d.join("git.exe"))
+            .find(|g| g.is_file())
+    })
+    .as_deref()
+}
+
+/// Ok when host git can run here.
+pub fn available() -> Result<(), String> {
+    #[cfg(windows)]
+    if git_exe().is_none() {
+        return Err(crate::workshop::sandbox::NO_GIT_BASH.into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // asked once: /usr/bin/git without the tools would offer to install them on every call
+        static THERE: OnceLock<bool> = OnceLock::new();
+        let there = THERE.get_or_init(|| {
+            let o = Command::new("/usr/bin/xcode-select")
+                .arg("-p")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output_held();
+            git_in(
+                o.ok()
+                    .filter(|o| o.status.success())
+                    .as_ref()
+                    .map(|o| &o.stdout[..]),
+            )
+        });
+        if !there {
+            return Err(NO_GIT.into());
+        }
+    }
+    Ok(())
+}
+
 pub const REPLACED: &str = "The project's .git folder was replaced while the workshop had it open, so Wilco's git won't touch it. Close the project in the workshop and open it again.";
 
-/// The git folder (device, inode) of each project the workshop opened, with the
-/// folder held open: while we hold it its inode number cannot be handed to a
-/// replacement (filesystems reuse freed numbers at once), so equal ids mean the same folder.
-type Known = (u64, u64, Option<fs::File>);
+/// What tells one git folder from another: its (device, inode) and when it was made.
+type DirId = ((u64, u64), Option<std::time::SystemTime>);
+
+/// The git folder of each project the workshop opened, held open on Unix: while we hold it its
+/// inode number cannot be handed to a replacement (filesystems reuse freed numbers at once).
+type Known = (DirId, Option<fs::File>);
 static GIT_DIRS: std::sync::Mutex<BTreeMap<PathBuf, Known>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-fn id_of(dir: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    fs::symlink_metadata(dir).ok().map(|m| (m.dev(), m.ino()))
+fn id_of(dir: &Path) -> Option<DirId> {
+    // a folder made in place of a deleted one may get its inode number: its birth time differs
+    let born = std::fs::symlink_metadata(dir)
+        .and_then(|m| m.created())
+        .ok();
+    Some((crate::platform::fs::file_id(dir)?, born))
 }
 
 /// Notes the project's git folder as it is now: a different one found later
 /// (replaced in the person's own terminal while a sandbox could write it) is refused.
 pub fn remember_git_dir(root: &Path) {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut m = GIT_DIRS.lock().unwrap();
     let dir = dir_of(root);
     // the id comes from the opened folder itself, so it is the one held; a link is
     // not followed (it is its own id, and holds nothing)
-    let held = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&dir)
-        .ok();
+    #[cfg(unix)]
+    let held = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&dir)
+            .ok()
+    };
+    // shortcut: nothing held on Windows, so only the birth time tells a replacement; hold a
+    // handle (FILE_FLAG_BACKUP_SEMANTICS) if NTFS reuses ids that fast
+    #[cfg(not(unix))]
+    let held: Option<fs::File> = None;
     let id = match &held {
-        Some(f) => f.metadata().ok().map(|m| (m.dev(), m.ino())),
-        None => id_of(&dir),
+        #[cfg(unix)]
+        Some(f) => f.metadata().ok().map(|md| {
+            use std::os::unix::fs::MetadataExt;
+            ((md.dev(), md.ino()), md.created().ok())
+        }),
+        _ => id_of(&dir),
     };
     match id {
-        Some((d, i)) => m.insert(root.to_path_buf(), (d, i, held)),
+        Some(id) => m.insert(root.to_path_buf(), (id, held)),
         None => m.remove(root),
     };
 }
@@ -261,15 +333,24 @@ pub fn forget_git_dir(root: &Path) {
 
 /// Host git in `root` with the fixed config and a clean environment. No shell.
 fn command(root: &Path, args: &[&str]) -> Result<Command, String> {
+    available()?;
     let dir = dir_of(root);
-    if let Some((d, i, _)) = GIT_DIRS.lock().unwrap().get(root) {
-        if id_of(&dir) != Some((*d, *i)) {
+    if let Some((id, _)) = GIT_DIRS.lock().unwrap().get(root) {
+        if id_of(&dir) != Some(*id) {
             return Err(REPLACED.into());
         }
     }
     let none = no_programs()?;
+    #[cfg(unix)]
     let mut c = Command::new("/usr/bin/git");
+    #[cfg(windows)]
+    let mut c = Command::new(git_exe().ok_or(crate::workshop::sandbox::NO_GIT_BASH)?);
     c.env_clear();
+    // Windows' own folder: without it a program can't load what it needs
+    #[cfg(windows)]
+    if let Some(r) = std::env::var_os("SystemRoot") {
+        c.env("SystemRoot", r);
+    }
     if let Some(h) = home() {
         c.env("HOME", h);
     }
@@ -348,7 +429,7 @@ fn finish_to(
     if input.is_some() {
         c.stdin(Stdio::piped());
     }
-    let mut child = c.spawn().map_err(fail)?;
+    let mut child = c.spawn_held().map_err(fail)?;
     if let Some(bytes) = input {
         let mut stdin = child.stdin.take().expect("piped");
         let bytes = bytes.to_vec();
@@ -372,7 +453,7 @@ fn finish_to(
     let mut stopped: Option<Instant> = None;
     let status = loop {
         if stopped.is_none() && stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
-            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            crate::platform::process::terminate(child.id());
             stopped = Some(Instant::now());
         }
         if let Some(st) = child.try_wait().map_err(fail)? {
@@ -466,7 +547,7 @@ pub fn git_head(
     let fail = |e: std::io::Error| format!("Could not run git: {e}.");
     let mut c = command(root, args)?;
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(fail)?;
+    let mut child = c.spawn_held().map_err(fail)?;
     let mut err = child.stderr.take().expect("piped");
     let err = std::thread::spawn(move || {
         let mut v = vec![];
@@ -475,7 +556,7 @@ pub fn git_head(
         v
     });
     // the watchdog kills only while git is not yet reaped: the lock keeps the pid ours
-    let pid = child.id() as libc::pid_t;
+    let pid = child.id();
     let reaped = Arc::new(Mutex::new(false));
     let late = Arc::new(AtomicBool::new(false));
     let stopped = || stop.is_some_and(|s| s.load(Ordering::SeqCst));
@@ -492,12 +573,12 @@ pub fn git_head(
                     }
                     // reads take no locks (GIT_OPTIONAL_LOCKS=0), so SIGKILL leaves nothing behind
                     if stopped() {
-                        unsafe { libc::kill(pid, libc::SIGKILL) };
+                        crate::platform::process::kill(pid);
                         return;
                     }
                     if Instant::now() > end {
                         late.store(true, Ordering::SeqCst);
-                        unsafe { libc::kill(pid, libc::SIGKILL) };
+                        crate::platform::process::kill(pid);
                         return;
                     }
                 }
@@ -655,7 +736,9 @@ fn gitlink(root: &Path, env: &[(&str, &OsStr)]) -> Option<String> {
 /// write `core.worktree` into the repo a `gitdir:` file names, or stage a repo
 /// whose config runs programs in the person's own git later.
 pub(crate) fn no_nested(root: &Path) -> Result<(), String> {
-    find_nested(root, NESTED_MAX)?;
+    if let Some(rel) = find_nested(root, NESTED_MAX)? {
+        return Err(nested_says(&crate::platform::fs::slashed(&rel)));
+    }
     match gitlink(root, &[]) {
         Some(rel) => Err(nested_says(&rel)),
         None => Ok(()),
@@ -666,10 +749,10 @@ pub(crate) fn nested_says(rel: &str) -> String {
     format!("{rel} has its own git folder. Wilco does not work on nested repositories.")
 }
 
-/// The first `.git` (folder, file or link) below the root, links never
-/// followed; the root's own `.git` and `.wilco` and what git ignores are
-/// skipped, and not counted toward `cap`.
-fn find_nested(root: &Path, cap: usize) -> Result<(), String> {
+/// The folder of the first `.git` (folder, file or link) below the root,
+/// links never followed; the root's own `.git` and `.wilco` and what git
+/// ignores are skipped, and not counted toward the cap.
+pub(crate) fn find_nested(root: &Path, cap: usize) -> Result<Option<PathBuf>, String> {
     // what git ignores, `add -A` skips: a nested repo in node_modules/ can't be absorbed
     let ignored = git(
         root,
@@ -711,14 +794,14 @@ fn find_nested(root: &Path, cap: usize) -> Result<(), String> {
                 );
             }
             if name == ".git" {
-                return Err(nested_says(&rel.to_string_lossy()));
+                return Ok(Some(rel));
             }
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 dirs.push(rel.join(name));
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The git tool's arguments: Ruling 4's refusals and every path inside the
@@ -739,7 +822,7 @@ pub fn check_args(args: &[String], p: &Project) -> Result<(), String> {
             for c in rel.split('/').filter(|c| !c.is_empty()) {
                 at.push(c);
                 if fs::symlink_metadata(p.root.join(&at).join(".git")).is_ok() {
-                    return Err(nested_says(&at.to_string_lossy()));
+                    return Err(nested_says(&crate::platform::fs::slashed(&at)));
                 }
             }
         }
@@ -842,7 +925,7 @@ pub fn tree_of_worktree_big(root: &Path, scratch: &Path) -> Result<(String, Vec<
         .split(|b| *b == 0)
         .filter(|r| !r.is_empty())
         .filter(|r| {
-            fs::symlink_metadata(root.join(OsStr::from_bytes(r)))
+            fs::symlink_metadata(root.join(crate::platform::fs::path_from_bytes(r)))
                 .is_ok_and(|m| m.is_file() && m.len() > UNTRACKED_MAX)
         })
         .collect();
@@ -940,8 +1023,8 @@ fn current(root: &Path, rel: &str) -> Option<Vec<u8>> {
     let path = root.join(rel);
     let parent_inside = path
         .parent()
-        .and_then(|d| d.canonicalize().ok())
-        .is_some_and(|d| root.canonicalize().is_ok_and(|r| d.starts_with(r)));
+        .and_then(|d| crate::platform::fs::canonical(d).ok())
+        .is_some_and(|d| crate::platform::fs::canonical(root).is_ok_and(|r| d.starts_with(r)));
     if !parent_inside {
         return Some(vec![]);
     }
@@ -965,8 +1048,24 @@ fn current(root: &Path, rel: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_is_there_only_when_the_developer_folder_holds_it() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(!git_in(None), "xcode-select failed: no tools");
+        let dev = t.path().display().to_string();
+        assert!(
+            !git_in(Some(format!("{dev}\n").as_bytes())),
+            "a folder with no git"
+        );
+        fs::create_dir_all(t.path().join("usr/bin")).unwrap();
+        fs::write(t.path().join("usr/bin/git"), "").unwrap();
+        assert!(git_in(Some(format!("{dev}\n").as_bytes())));
+        assert_eq!(NO_GIT, "The workshop needs git: run xcode-select --install");
+    }
     use crate::workshop::paths::open;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::process::Command;
 
@@ -983,7 +1082,7 @@ mod tests {
             .env("GIT_AUTHOR_EMAIL", "linia@example.invalid")
             .env("GIT_COMMITTER_NAME", "Linia")
             .env("GIT_COMMITTER_EMAIL", "linia@example.invalid")
-            .output()
+            .output_held()
             .unwrap();
         assert!(
             o.status.success(),
@@ -1012,6 +1111,7 @@ mod tests {
 
     /// A script that leaves `marker` when anything runs it. Builtins only:
     /// host git runs with no PATH, and a marker must not depend on that.
+    #[cfg(unix)]
     fn marker_script(dir: &Path, name: &str, marker: &Path) -> PathBuf {
         let s = dir.join(name);
         fs::write(
@@ -1027,6 +1127,7 @@ mod tests {
         words.split(' ').map(String::from).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn hooks_never_run() {
         let t = tempfile::tempdir().unwrap();
@@ -1071,6 +1172,7 @@ mod tests {
         assert!(head(&p.root).is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn fsmonitor_and_pager_and_external_diff_are_ignored() {
         let t = tempfile::tempdir().unwrap();
@@ -1108,6 +1210,7 @@ mod tests {
         assert!(!marker.exists(), "a configured program ran");
     }
 
+    #[cfg(unix)]
     #[test]
     fn nested_repos_never_run_their_programs() {
         let t = tempfile::tempdir().unwrap();
@@ -1190,6 +1293,7 @@ mod tests {
         assert!(o.join(".git/HEAD").is_file());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_linked_nested_git_is_never_absorbed() {
         let t = tempfile::tempdir().unwrap();
@@ -1269,7 +1373,7 @@ mod tests {
             fs::write(p.root.join(format!("big/f{i}")), "x").unwrap();
         }
         // README.md, .gitignore and big itself: what git ignores is not walked
-        assert_eq!(find_nested(&p.root, 3), Ok(()));
+        assert_eq!(find_nested(&p.root, 3), Ok(None));
         for i in 0..5 {
             fs::write(p.root.join(format!("f{i}")), "x").unwrap();
         }
@@ -1279,9 +1383,10 @@ mod tests {
                 "The project has too many files for Wilco to check for nested repositories.".into()
             )
         );
-        assert_eq!(find_nested(&p.root, 1000), Ok(()));
+        assert_eq!(find_nested(&p.root, 1000), Ok(None));
     }
 
+    #[cfg(unix)]
     #[test]
     fn ignored_nested_repos_do_not_block_but_are_never_staged() {
         let t = tempfile::tempdir().unwrap();
@@ -1305,30 +1410,22 @@ mod tests {
         );
         let nested = Err(nested_says("node_modules/x"));
         for args in [
-            "add node_modules/x",
-            "add node_modules/x/index.js",
-            "add -- ./node_modules/x/",
-            "restore --staged node_modules/x/index.js",
+            "diff node_modules/x",
+            "log node_modules/x/index.js",
+            "diff -- ./node_modules/x/",
         ] {
             assert_eq!(check_args(&s(args), &p), nested, "{args}");
         }
-        assert_eq!(
-            check_args(&s("add -f node_modules/x"), &p),
-            Err("The git tool does not take -f for add.".into())
-        );
-        assert_eq!(check_args(&s("add README.md"), &p), Ok(()));
-        assert_eq!(
-            check_args(&s("add node_modules"), &p),
-            Ok(()),
-            "git adds nothing ignored"
-        );
+        assert_eq!(check_args(&s("diff README.md"), &p), Ok(()));
+        assert_eq!(check_args(&s("diff node_modules"), &p), Ok(()));
         assert!(!marker.exists());
     }
 
     #[test]
     fn git_has_a_time_limit() {
-        let mut c = Command::new("/usr/bin/sleep");
-        c.arg("5");
+        // a slow program on every OS
+        let mut c = Command::new(crate::browse::launch::real_python());
+        c.args(["-I", "-c", "import time; time.sleep(5)"]);
         let start = std::time::Instant::now();
         assert_eq!(
             finish(c, None, std::time::Duration::from_millis(200), None),
@@ -1353,33 +1450,31 @@ mod tests {
     fn remotes_are_refused() {
         let t = tempfile::tempdir().unwrap();
         let p = repo(&t);
-        let remote = "Wilco does not reach other machines. Push and pull from your own terminal.";
-        let offered = "The git tool does status, diff, log, show, add, commit, branch, switch, restore, reset, rebase, clean, rm and mv.";
+        let offered = "The git tool only reads: status, diff, log and show. The person commits, with Commit at the end of the job.";
         for (args, want) in [
-            ("push", remote),
-            ("fetch origin", remote),
+            ("push", offered),
+            ("fetch origin", offered),
             ("-c x=y status", offered),
             ("-C /tmp status", offered),
             ("--git-dir=/tmp status", offered),
             ("config core.hooksPath /tmp", offered),
             ("worktree add ../x", offered),
+            ("commit -m fix", offered),
             (
-                "rebase -x true",
-                "The git tool does not take -x for rebase.",
-            ),
-            (
-                "commit --trailer x=y",
-                "The git tool does not take --trailer for commit.",
-            ),
-            (
-                "add -p",
-                "The workshop terminal does not run interactive programs.",
+                "log --exec=true",
+                "The git tool does not take --exec for log.",
             ),
         ] {
             assert_eq!(check_args(&s(args), &p), Err(want.into()), "{args}");
         }
-        assert_eq!(check_args(&s("commit -m fix"), &p), Ok(()));
-        assert_eq!(check_args(&s("switch -c feature"), &p), Ok(()));
+        assert_eq!(check_args(&s("log -3 --oneline"), &p), Ok(()));
+        for args in [
+            "log --pretty=oneline",
+            "log --pretty=format:%h %s",
+            "show --pretty=fuller HEAD",
+        ] {
+            assert_eq!(check_args(&s(args), &p), Ok(()), "{args}");
+        }
     }
 
     #[test]
@@ -1389,15 +1484,15 @@ mod tests {
         let outside = "That path is outside the project.";
         let private = "Wilco keeps .git and .wilco to itself. Use the git tool for git.";
         for (args, want) in [
-            ("add -- ../elsewhere", outside),
+            ("log -- ../elsewhere", outside),
             ("diff -- /etc/passwd", outside),
             ("show HEAD:../x", outside),
-            ("add -- .git/config", private),
-            ("restore -- .wilco/home/x", private),
+            ("diff -- .git/config", private),
+            ("log -- .wilco/home/x", private),
         ] {
             assert_eq!(check_args(&s(args), &p), Err(want.into()), "{args}");
         }
-        assert_eq!(check_args(&s("add -- README.md"), &p), Ok(()));
+        assert_eq!(check_args(&s("diff -- README.md"), &p), Ok(()));
     }
 
     /// Runs `env_cannot_redirect_git_child` in a copy of this test binary
@@ -1419,7 +1514,7 @@ mod tests {
             .env("GIT_CONFIG_PARAMETERS", "'core.hookspath'='/tmp'")
             .env("GIT_CONFIG_GLOBAL", elsewhere.join("config"))
             .env("GIT_EXEC_PATH", &elsewhere)
-            .output()
+            .output_held()
             .unwrap();
         let out = String::from_utf8_lossy(&o.stdout);
         assert!(
@@ -1478,6 +1573,7 @@ mod tests {
         assert!(heads(&p.root).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn init_fills_the_empty_git_folder_in_place() {
         let t = tempfile::tempdir().unwrap();
@@ -1565,6 +1661,7 @@ mod tests {
         assert_eq!(names, ["README.md", "new file é.txt"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn numstat_and_file_diff_cover_new_and_binary_files() {
         let t = tempfile::tempdir().unwrap();
@@ -1686,6 +1783,7 @@ mod tests {
     /// Filesystems hand a freed inode number to the next new folder (ext4 on the
     /// ARM runner did): the replacement must still be refused. Holding the old
     /// folder open keeps its number taken, so churn cannot bring it back.
+    #[cfg(unix)]
     #[test]
     fn a_replacement_never_gets_the_old_inode_number() {
         use std::os::unix::fs::MetadataExt;
@@ -1700,7 +1798,7 @@ mod tests {
             .lock()
             .unwrap()
             .get(&p.root)
-            .and_then(|k| k.2.as_ref().map(|f| f.metadata().unwrap().ino()));
+            .and_then(|k| k.1.as_ref().map(|f| f.metadata().unwrap().ino()));
         assert_eq!(held, Some(old));
         for n in 0..300 {
             let d = p.root.join(format!("churn{n}"));
@@ -1733,12 +1831,16 @@ mod tests {
         plain(&p.root, &["init", "-q"]);
         remember_git_dir(&p.root);
         assert!(git(&p.root, &["status", "--porcelain"]).is_ok());
-        fs::remove_dir_all(p.root.join(".git")).unwrap();
-        plain(&p.root, &["init", "-q"]);
-        assert_eq!(
-            git(&p.root, &["status", "--porcelain"]),
-            Err(REPLACED.into())
-        );
+        // deleted and made again, many times: a freed inode number is often handed straight
+        // to the new folder, and that must still count as replaced
+        for _ in 0..20 {
+            fs::remove_dir_all(p.root.join(".git")).unwrap();
+            plain(&p.root, &["init", "-q"]);
+            assert_eq!(
+                git(&p.root, &["status", "--porcelain"]),
+                Err(REPLACED.into())
+            );
+        }
         // opened again: the new folder is the one Wilco knows
         remember_git_dir(&p.root);
         assert!(git(&p.root, &["status", "--porcelain"]).is_ok());

@@ -3,6 +3,7 @@
 // four ways out, the Commit sheet and the Undo dialog, and the field to ask or steer.
 // Model words, steps, commands, file names, drafted messages and errors are untrusted:
 // they only ever become text nodes.
+import { APPROVALS, flipped } from './approvals.js';
 import { icl } from './icons.js';
 import { nameOf } from './crew.js';
 import { crewOf } from '../look/crew.js';
@@ -20,21 +21,16 @@ function took(ms) {
   return m ? `${m} min ${s % 60} s` : `${s} s`;
 }
 const lines = l => (!l ? null : l[0] === l[1] ? `line ${l[0]}` : `lines ${l[0]} to ${l[1]}`);
-const cap = s => s[0].toUpperCase() + s.slice(1);
 
-// the mode chip, as the header's switch names them
-const MODES = { everything: ['hand', 'Ask for everything'], risky: ['shield', 'Ask for risky'], free: ['box', 'Free in the sandbox'] };
 // the approval's icon by the rule's group
-const GROUP = { deletes: 'trash', history: 'branch', installs: 'package', network: 'globe', system: 'shield', secrets: 'file', unchecked: 'shield', everything: 'hand' };
-const SAY = { idle: 'Ask or steer', asking: 'Or say what to do instead', done: 'Ask about it, or give it more', undone: 'Undone. Redo it from Sessions, or start a New job' };
-const REDO = "The job's version is kept in Sessions, so this can be redone.";
-const KEPT_AS_LEFT = p => `${p} kept as you left it: your edit and the job's touch the same lines.`;
+const GROUP = { deletes: 'trash', history: 'branch', installs: 'package', network: 'globe', secrets: 'file', unchecked: 'shield' };
+const SAY = { idle: 'Ask or steer', asking: 'Or say what to do instead', done: 'Ask about it, or give it more', undone: 'Undone. Start a New job' };
 // a press this soon after the approval appeared or got the keys was meant for something else
 const ARM = 500;
 // rows a list shows at most
 const SHOW = 50, PLAN = 4000;
 
-export function setupTalk({ col, invoke, Channel, see = () => {}, project = () => null }) {
+export function setupTalk({ col, invoke, Channel, project = () => null, flip = () => {} }) {
   const face = el('span', { className: 'face' }), name = el('b', { className: 'echo' }), line = el('span');
   const time = el('time');
   const head = el('div', { className: 'cvh' }, face, el('div', { className: 'nm' }, name, line), time);
@@ -54,7 +50,9 @@ export function setupTalk({ col, invoke, Channel, see = () => {}, project = () =
   const body = el('div', { className: 'cvb' }, none, task, ol, pill, plan, ask, sum, ends, left, said, heard);
   const field = el('textarea', { rows: 1, spellcheck: true });
   field.setAttribute('aria-label', 'Ask or steer');
-  const chip = el('span', { className: 'tchip' });
+  // the one approval switch, one tap to flip it
+  const chip = el('button', { type: 'button', className: 'tchip' });
+  chip.addEventListener('click', () => flip());
   const go = el('button', { type: 'button', className: 'round go' }, icl('send'));
   go.setAttribute('aria-label', 'Send');
   const foot = el('div', { className: 'cvf' }, el('div', { className: 'field3' }, field, el('div', { className: 'r3' }, chip, el('span', { className: 'grow' }), go)));
@@ -62,7 +60,7 @@ export function setupTalk({ col, invoke, Channel, see = () => {}, project = () =
   const stat = el('div', { className: 'stat3' }, statL, el('span', { className: 'grow' }), statR);
   col.replaceChildren(head, body, foot, stat);
 
-  const keep = button('check', 'Keep'), undoB = button('undo', 'Undo this job'), commitB = button('commit', 'Commit', 'b-primary'), goOn = button('again', 'Go on');
+  const keep = button('check', 'Keep'), undoB = button('undo', 'Undo whole job'), commitB = button('commit', 'Commit', 'b-primary'), goOn = button('again', 'Go on');
   ends.append(keep, undoB, commitB, goOn);
 
   // the job shown: its model, whether it runs, what it waits for, the turn, the clock, how it ended
@@ -105,7 +103,7 @@ export function setupTalk({ col, invoke, Channel, see = () => {}, project = () =
     const done = !running && summary;
     sum.hidden = ends.hidden = !done;
     if (!done) return;
-    // what still works after how it ended: an undone job comes back only by Redo, in Sessions
+    // what still works after how it ended: an undone job is over
     const st = ended?.state;
     // nothing changed: nothing to commit, and Undo only when the branch moved
     const none = !summary.files?.length && !summary.more_files;
@@ -357,20 +355,19 @@ export function setupTalk({ col, invoke, Channel, see = () => {}, project = () =
     let v;
     try { v = await invoke('workshop_undo_plan'); } catch (e) { said.textContent = String(e); return; } finally { undoing = false; }
     const d = sheet('undo', undoB);
-    const mine = v.mine ?? [];
     const warn = el('p', { className: 'warn', textContent: 'Your shell in the terminal stops first, and whatever runs in it ends.', hidden: !v.shell });
     const err = el('p', { className: 'said' });
     const cancel = el('button', { type: 'button', className: 'b-btn b-quiet' }, 'Cancel');
     cancel.addEventListener('click', () => d.close());
     let sending = false;
-    const act = (label, keepMine, cls) => {
+    const act = (label, cls) => {
       const b = el('button', { type: 'button', className: `b-btn ${cls}` }, label);
       b.addEventListener('click', async () => {
         if (sending) return;
         sending = true;
         err.textContent = '';
         let r;
-        try { r = await invoke('workshop_undo', { project: project(), keepMine, shell: !!v.shell }); } catch (e) {
+        try { r = await invoke('workshop_undo', { project: project(), shell: !!v.shell }); } catch (e) {
           err.textContent = String(e);
           // a shell may have started since the dialog opened: the plan says so again before another press
           const again = await invoke('workshop_undo_plan').catch(() => null);
@@ -378,32 +375,34 @@ export function setupTalk({ col, invoke, Channel, see = () => {}, project = () =
           return;
         } finally { sending = false; }
         ended = { state: 'undone' };
-        const out = [...(r?.kept_as_left ?? []).map(KEPT_AS_LEFT), ...(r?.skipped ?? [])];
-        left.replaceChildren(...out.slice(0, SHOW).map(t => el('div', {}, el('span', { textContent: t }))));
+        left.replaceChildren(...(r?.skipped ?? []).slice(0, SHOW).map(t => el('div', {}, el('span', { textContent: t }))));
         drawStat();
         drawEnds();
         d.close();
       });
       return b;
     };
-    const rows = mine.slice(0, SHOW).map(m => {
-      const s = el('button', { type: 'button', className: 'b-btn b-quiet' }, icl('eye'), 'See');
-      s.addEventListener('click', () => { d.close(); see(m.path); });
-      const at = `${lines(m.lines) ? `${cap(lines(m.lines))}, at` : 'At'} ${hhmm(m.at)}.${m.job_too ? ' The job changed it too.' : ''}`;
-      return el('div', { className: 'yrow' }, el('span', { className: 'tile' }, icl('user')), el('div', {}, el('b', { textContent: m.path }), el('span', { textContent: at })), s);
-    });
+    const notes = (v.skipped ?? []).slice(0, SHOW);
+    // the person's own saves during the job go back too: said before, never found out after
+    const mine = v.mine ?? [];
     const n = mine.length + (v.mine_more ?? 0);
+    const rows = mine.slice(0, SHOW).map(m => {
+      const l = lines(m.lines);
+      const at = `${l ? `${l[0].toUpperCase()}${l.slice(1)}, at` : 'At'} ${hhmm(m.at)}.${m.job_too ? ' The job changed it too.' : ''}`;
+      return el('div', { className: 'yrow' }, el('span', { className: 'tile' }, icl('user')), el('div', {}, el('b', { textContent: m.path }), el('span', { textContent: at })));
+    });
     if (n > rows.length) rows.push(el('p', { className: 'more', textContent: `and ${n - rows.length} more` }));
-    const notes = [...(v.skipped ?? []).slice(0, SHOW).map(t => ['box', t]), ['history', REDO]];
+    const yours = n === 1 ? 'You changed a file while the job ran. Undo puts it back as it was before the job, so your edit there is lost.'
+      : `You changed ${n} files while the job ran. Undo puts them back as they were before the job, so your edits there are lost.`;
     d.append(
-      el('h3', {}, icl('undo'), 'Undo this job?'),
+      el('h3', {}, icl('undo'), 'Undo the whole job?'),
       el('p', { textContent: v.line ?? '' }),
       warn,
-      ...(mine.length ? [el('p', { textContent: n === 1 ? 'You changed a file while the job ran:' : `You changed ${n} files while the job ran:` }), ...rows] : []),
-      el('div', { className: 'note2' }, ...notes.map(([i, t]) => el('div', {}, icl(i), el('span', { textContent: t })))),
+      ...(n ? [el('p', { className: 'mine warn', textContent: yours }), ...rows] : []),
+      el('div', { className: 'note2', hidden: !notes.length }, ...notes.map(t => el('div', {}, icl('box'), el('span', { textContent: t })))),
       err,
       el('div', { className: 'sfoot' }, cancel, el('span', { className: 'grow' }),
-        ...(mine.length ? [act('Undo mine too', false, 'b-quiet2'), act('Keep mine', true, 'b-primary')] : [act('Undo this job', true, 'b-primary')])));
+        act('Undo whole job', 'b-primary')));
     d.showModal();
     cancel.focus();
   }
@@ -480,6 +479,11 @@ export function setupTalk({ col, invoke, Channel, see = () => {}, project = () =
       if (running && job.waiting) drawAsk(job.waiting);
       draw();
     },
-    mode(k) { const [i, label] = MODES[k] ?? MODES.risky; chip.replaceChildren(icl(i), label); },
+    mode(k) {
+      const [i, label] = APPROVALS[k] ?? APPROVALS.risky;
+      chip.replaceChildren(icl(i), label);
+      chip.setAttribute('aria-pressed', String(k === 'all'));
+      chip.title = `${label}. Tap for ${APPROVALS[flipped(k)][1]}.`;
+    },
   };
 }

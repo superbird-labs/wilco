@@ -13,7 +13,7 @@ import { trace, clear } from './trace.js';
 import { watchNow, short } from './now.js';
 import { crewOf, setLooks } from './look/crew.js';
 import { guess, aboutPicture } from './guess.js';
-import { makeTrail, speaker, setupSpeaker, onTrailClick } from './trail.js';
+import { makeTrail, speaker, setupSpeaker, onTrailClick, useSwitch, APPROVALS } from './trail.js';
 import { setupTools } from './tools.js';
 import { runWork } from './work.js';
 import { closeTray, setChip } from './trays.js';
@@ -70,6 +70,15 @@ chipEl.querySelector('.x').append(ic('x'));
 tip(chipEl.querySelector('.x'), 'Remove', '');
 readyEl.querySelector('.disc').append(makeWing());
 setupSpeaker(whoEl);
+// the approval switch on the trail's cards: read fresh each time, so Settings' change shows
+useSwitch({
+  now: () => invoke('approvals'),
+  flip: async () => {
+    const next = (await invoke('approvals')) === 'all' ? 'risky' : 'all';
+    await invoke('set_approvals', { approvals: next });
+    return next;
+  },
+});
 const hearEl = $('.who.hear'), heardEl = $('.heard'), hearTime = $('.who.hear time');
 hearEl.prepend(makeWing());
 aloud.prepend(ic('vol'));
@@ -317,7 +326,7 @@ async function poll(st = status) {
       if (!mine) return step('Failed not a private check').then(() => step('quit'));
       pcPrivate = true;
       await invoke('workshop_open', { path });
-      await invoke('workshop_mode', { mode: 'risky' });
+      await invoke('set_approvals', { approvals: 'risky' });
       step('workshop open');
       send(task, false, null, 'code');
     }).catch(e => step(`Failed ${e}`).then(() => step('quit')));
@@ -431,8 +440,8 @@ async function codeUndo() {
   try {
     const plan = await invoke('workshop_undo_plan');
     const v = await invoke('workshop_view');
-    const r = await invoke('workshop_undo', { project: v?.id, keepMine: false, shell: plan.shell });
-    step(`undo ${r.files} files${r.kept_as_left.length || r.skipped.length ? `, left: ${[...r.kept_as_left, ...r.skipped].join(' ')}` : ''}`);
+    const r = await invoke('workshop_undo', { project: v?.id, shell: plan.shell });
+    step(`undo ${r.files} files${r.skipped.length ? `, left: ${r.skipped.join(' ')}` : ''}`);
   } catch (e) { step(`Failed undo ${e}`); }
 }
 
@@ -855,7 +864,6 @@ async function sendBrowse(task) {
   send(task.trim(), false, null, 'browse');
 }
 /* /code <task>: a workshop job on the project used last, followed here like any tool job (s16 F) */
-const SHOP_MODES = { everything: 'Ask for everything', risky: 'Ask for risky', free: 'Free in the sandbox' };
 const NO_PROJECT = 'Open a project in the workshop first.';
 const shopFix = e => (e === NO_PROJECT ? { label: 'Open the workshop', icon: 'max', act: () => openApp('workshop') } : null);
 const took = s => (s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`);
@@ -884,7 +892,7 @@ function shopLine(me) {
   invoke('workshop_view').then(v => {
     if (!v || me !== current) return;
     me.place = v.name;
-    ctxEl.replaceChildren(ic('term'), `Workshop, ${v.name}, ${SHOP_MODES[v.mode] ?? ''}`);
+    ctxEl.replaceChildren(ic('term'), `Workshop, ${v.name}, ${APPROVALS[v.mode] ?? ''}`);
     ctxEl.hidden = false;
     if (own[1] === me.shown) jobFoot(me);
   }).catch(() => {});
@@ -1010,6 +1018,7 @@ let drawsWith = null;        // the drawing model's name, from models(); drawing
 let drawsId = null;          // and its id
 let roleIds = {};            // the model for each role (talk, see, listen), by id
 let toolsHere = {};          // the tools that work here, by id: { works, who, why }, from tools_available()
+let toldTalkOver = false;     // the talk_over line is said once a session
 let canHere = {};            // what this computer cannot do, by field: the one line shown instead (none: it works), from can()
 function enterDoes() {
   const t = input.value.trim();
@@ -1032,7 +1041,7 @@ function showField() {
   const reads = toolsHere.documents?.who, looks = toolsHere.computer?.who, browses = toolsHere.browse?.who;
   const [id, line, act] = {
     computer: [looks, `${named(looks) || 'Wilco'} looks at ${pc.yours ? 'your screen' : 'the private desk'}`, looks ? `Ask ${named(looks)}` : 'Ask'],
-    browse: [browses, `${named(browses) || 'Wilco'} browses on the private desk`, browses ? `Ask ${named(browses)}` : 'Ask'],
+    browse: [browses, `${named(browses) || 'Wilco'} browses ${canHere.private_desk ? 'in the background' : 'on the private desk'}`, browses ? `Ask ${named(browses)}` : 'Ask'],
     documents: [reads, `${named(reads) || 'Wilco'} reads them, slow and careful`, reads ? `Ask ${named(reads)}` : 'Ask'],
     recording: [roleIds.listen, `${named(roleIds.listen) || 'Wilco'} writes it out`, 'Write it out'],
     photo: [roleIds.see, `${named(roleIds.see)} looks at it`, `Ask ${named(roleIds.see)}`],
@@ -1078,6 +1087,7 @@ async function whoDoesIt() {
   const [r, m, , c] = await Promise.all([invoke('roles').catch(() => null), invoke('models').catch(() => null), readTools(), invoke('can').catch(() => null)]);
   // no answer: everything works, as on Linux
   canHere = c || {};
+  pc.can(canHere);
   for (const el of [$('#mic'), $('#voice'), $('[data-job=talk]').parentElement]) el.hidden = !!canHere.voice;
   $('[data-job=draw]').parentElement.hidden = !!canHere.draw;
   roleIds = Object.fromEntries((r?.roles || []).map(x => [x.role, x.current]));
@@ -1272,6 +1282,11 @@ function startCall() {
   // the last turn under the voice is still ending: the call listens once it has
   if (closing) return callNow();
   talkPress();
+  // where only headphones let a turn cut in, the first Talk of a session says so
+  if (canHere.talk_over && !toldTalkOver) {
+    toldTalkOver = true;
+    foot('Talk', canHere.talk_over);
+  }
 }
 // what the call is doing, in a word; checked once the moment's own changes are done (a heard
 // question is asked right after the listening ends), so a call between turns is never idle

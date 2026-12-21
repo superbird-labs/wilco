@@ -11,6 +11,7 @@
 use gtk::prelude::*;
 use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
+use wilco_core::platform::process::HeldStart;
 use wilco_core::shell::Shell;
 
 thread_local! {
@@ -291,9 +292,7 @@ pub static CALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 #[tauri::command]
 pub fn call_state(who: Option<String>, muted: bool) {
     CALL.store(who.is_some(), std::sync::atomic::Ordering::SeqCst);
-    let Some(p) =
-        std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join("wilco.call"))
-    else {
+    let Some(p) = wilco_core::platform::fs::runtime_dir().map(|d| d.join("wilco.call")) else {
         return;
     };
     match who {
@@ -390,7 +389,7 @@ pub fn panel_place() -> Place {
     let run = |what: &str| {
         std::process::Command::new("hyprctl")
             .args(["-j", what])
-            .output()
+            .output_held()
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
             .unwrap_or_default()
     };

@@ -6,7 +6,6 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::ffi::OsStr;
 use std::io::Read;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -125,7 +124,6 @@ pub fn read_using(
     lim: &Limits,
     poppler: bool,
 ) -> Result<Doc, String> {
-    use std::os::unix::fs::OpenOptionsExt;
     let deadline = Instant::now() + lim.time;
     let name = clean_name(&path.file_name().unwrap_or_default().to_string_lossy());
     let ext = path
@@ -133,9 +131,14 @@ pub fn read_using(
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     // O_NONBLOCK so a FIFO cannot hang the open; only the opened file is judged and read from here on
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut f = o
         .open(path)
         .map_err(|_| "Wilco could not open this file.".to_string())?;
     let meta = f.metadata().map_err(|_| CANT_READ.to_string())?;
@@ -157,7 +160,15 @@ pub fn read_using(
         }
         if poppler {
             // poppler opens the very file checked above, not whatever the path names by then
-            let same = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), f.as_raw_fd()));
+            #[cfg(target_os = "linux")]
+            let same = {
+                use std::os::fd::AsRawFd;
+                PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), f.as_raw_fd()))
+            };
+            // shortcut: no /proc here, so poppler reads the path again; a file swapped in between
+            // is read instead. Upgrade with the pdftotext helper, which reads the open file.
+            #[cfg(not(target_os = "linux"))]
+            let same = path.to_path_buf();
             (true, read_pdf(&same, stop, progress, lim, deadline)?)
         } else {
             if len > lim.file {
@@ -369,7 +380,7 @@ fn read_pdf(
     lim: &Limits,
     deadline: Instant,
 ) -> Result<Vec<String>, String> {
-    let mut c = Command::new("pdfinfo");
+    let mut c = crate::platform::process::command("pdfinfo");
     c.arg(file);
     let info = run(c, None, stop, deadline, 1 << 20, lim.mem)?;
     let info = String::from_utf8_lossy(&info).into_owned();
@@ -389,7 +400,7 @@ fn read_pdf(
     let mut budget = lim.text;
     let mut grab = |f: u32, l: u32| -> Result<String, String> {
         let (f, l) = (f.to_string(), l.to_string());
-        let mut c = Command::new("pdftotext");
+        let mut c = crate::platform::process::command("pdftotext");
         c.args(["-layout", "-f", &f, "-l", &l]).arg(file).arg("-");
         let out = run(c, None, stop, deadline, budget, lim.mem)?;
         budget -= out.len();
@@ -424,8 +435,7 @@ fn read_pdf(
 /// A PDF read without poppler, with the same refusals and limits. The parsing runs in a child
 /// process (this program's hidden `read-pdf` verb) with the same address-space cap poppler gets,
 /// so a crafted file can crash only the child; `stop` and the deadline kill it.
-// shortcut: the cap is RLIMIT_AS, which only exists on Unix; the Windows branch adds a Job memory
-// limit where it builds this command
+// the cap is RLIMIT_AS on Unix and a Job memory limit on Windows, both set in `run`
 fn read_pdf_rust(
     bytes: Vec<u8>,
     stop: &AtomicBool,
@@ -434,7 +444,7 @@ fn read_pdf_rust(
     deadline: Instant,
 ) -> Result<Vec<String>, String> {
     let me = std::env::current_exe().map_err(|_| CANT_READ.to_string())?;
-    let mut cmd = Command::new(me);
+    let mut cmd = crate::platform::process::command(me);
     // The extra arguments let a test binary answer too (it runs its `pdf_child` test); the real
     // program looks only at the first.
     cmd.args(["read-pdf", "--exact", "pdf_child", "--nocapture"])
@@ -475,17 +485,22 @@ fn result_line(out: &str) -> Option<&str> {
 /// The `read-pdf` child: the PDF on stdin, one line `WILCO-PDF {json}` on stdout, then exit.
 pub fn pdf_child() -> ! {
     use std::io::Write;
-    use std::os::fd::FromRawFd;
     // The answer goes out on a private copy of stdout; fd 1 then points at stderr, so nothing
     // the parsing libraries print can look like an answer.
     // SAFETY: dup and dup2 on the standard descriptors; the copy is owned by the File.
+    #[cfg(unix)]
     let mut answer = unsafe {
+        use std::os::fd::FromRawFd;
         let fd = libc::dup(1);
         if fd < 0 || libc::dup2(2, 1) < 0 {
             std::process::exit(1);
         }
         std::fs::File::from_raw_fd(fd)
     };
+    // shortcut: on Windows the answer shares stdout with the libraries' prints; the parent takes the
+    // last marked line, so only a print that mimics the mark could confuse it. Upgrade with a handle dup.
+    #[cfg(not(unix))]
+    let mut answer = std::io::stdout();
     let mut bytes = Vec::new();
     let _ = std::io::stdin().lock().read_to_end(&mut bytes);
     let (pages, text) = std::env::var(CHILD_ENV)
@@ -608,7 +623,6 @@ fn run(
     cap: usize,
     mem: u64,
 ) -> Result<Vec<u8>, String> {
-    use std::os::unix::process::CommandExt;
     if stop.load(Ordering::SeqCst) {
         return Err(STOPPED.into());
     }
@@ -623,7 +637,9 @@ fn run(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
     // SAFETY: setrlimit is async-signal-safe; a crafted file cannot make poppler eat all memory
+    #[cfg(unix)]
     unsafe {
+        use std::os::unix::process::CommandExt;
         cmd.pre_exec(move || {
             let l = libc::rlimit {
                 rlim_cur: mem,
@@ -637,6 +653,21 @@ fn run(
     }
     // a missing tool never gets here: PDFs only go to poppler when it is on PATH
     let mut child = crate::router::spawn_tied(&mut cmd).map_err(|_| CANT_READ.to_string())?;
+    // the same bound on Windows: a job that holds the child's memory, gone with it.
+    // shortcut: the child runs unbounded until it is added, a moment after it starts; upgrade to a
+    // suspended start if that moment matters.
+    #[cfg(windows)]
+    let _job = {
+        let job = crate::platform::job::Job::new(true, Some(mem), None);
+        match job.and_then(|j| j.add(&child).map(|_| j)) {
+            Ok(j) => j,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CANT_READ.into());
+            }
+        }
+    };
     if let Some(bytes) = input {
         let mut si = child.stdin.take().expect("piped");
         // a child that dies early closes the pipe: the exit status says what happened
@@ -877,6 +908,7 @@ mod tests {
         assert_eq!(result_line("nothing here"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_reader_that_crashes_is_a_broken_pdf() {
         let mut c = Command::new("sh");
@@ -892,6 +924,7 @@ mod tests {
         assert_eq!(got.unwrap_err(), BROKEN_PDF);
     }
 
+    #[cfg(unix)]
     #[test]
     fn poppler_needs_both_tools() {
         use std::os::unix::fs::PermissionsExt;
@@ -1129,6 +1162,7 @@ mod tests {
     fn far() -> Instant {
         Instant::now() + Duration::from_secs(60)
     }
+    #[cfg(unix)]
     fn sh(
         c: &str,
         stop: &AtomicBool,
@@ -1172,12 +1206,14 @@ mod tests {
         assert_eq!(e.as_deref(), Some(CANT_READ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_chatty_tool_is_killed() {
         let r = sh("yes", &AtomicBool::new(false), far(), 1000, 3 << 30);
         assert_eq!(r.err().as_deref(), Some(TOO_MUCH));
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_from_another_thread_ends_a_running_tool() {
         let stop = std::sync::Arc::new(AtomicBool::new(false));
@@ -1192,6 +1228,7 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(5));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_tool_past_the_deadline_is_killed() {
         let t = Instant::now();
@@ -1232,6 +1269,7 @@ mod tests {
         assert_eq!(r.err().as_deref(), Some(TOO_LONG));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_memory_limit_reaches_the_tool() {
         let r = sh("ulimit -v", &AtomicBool::new(false), far(), 100, 1 << 30).unwrap();
@@ -1287,6 +1325,7 @@ mod tests {
         assert_eq!(rd(&p, &l).err().as_deref(), Some(TOO_BIG));
     }
 
+    #[cfg(unix)]
     #[test]
     fn not_ordinary_files_fail_plainly_and_fast() {
         let t = Instant::now();

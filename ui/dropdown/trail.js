@@ -26,6 +26,11 @@ const DID = {
   monitor: n => `did ${n} ${n === 1 ? 'thing' : 'things'} on the computer`,
   compass: n => `did ${n} ${n === 1 ? 'thing' : 'things'} in the browser`,
 };
+// the person's one approval switch, as wilco-core's Approvals::label says it (a Rust test keeps them the same)
+export const APPROVALS = { risky: 'Ask for risky', all: 'Approve all' };
+// how a card reads the switch and flips it, set once by the panel: `now()` and `flip()` give the setting
+let sw = null;
+export function useSwitch(s) { sw = s; }
 // Enter this soon after the approval got the focus, or after another key, was meant for something else
 export const ARM = 500;
 /** A click on `b` counts only when its press began on it ARM ms after `since()` (when its box appeared
@@ -181,6 +186,20 @@ export function makeTrail(ol, pill, records = null) {
       say(a, true);
     });
     acts.append(yes, no);
+    // the one switch for all of Wilco, a tap away on a card it can spare (not an always card, nor
+    // one for an app outside Wilco, on the person's own screen or for the internet, which ask
+    // whatever it says): it counts from the next step
+    if (sw && !a.always && !['outside', 'screen', 'network'].includes(a.group)) {
+      const chip = el('button', 'chip-sw');
+      chip.type = 'button';
+      const show = v => {
+        chip.textContent = APPROVALS[v] ?? APPROVALS.risky;
+        chip.setAttribute('aria-pressed', String(v === 'all'));
+      };
+      sw.now().then(show, () => {});
+      chip.addEventListener('click', () => sw.flip().then(show, () => {}));
+      acts.append(chip);
+    }
     box.append(acts);
     return box;
   }
@@ -261,7 +280,7 @@ export function makeTrail(ol, pill, records = null) {
     const always = group === 'always', label = typeof yes === 'string' && yes ? yes : 'Do it';
     // a card answered before the step ran stays in view above one that comes while it runs
     if (s.ask?.done) (s.asked ||= []).push(s.ask);
-    s.ask = t.asked = { id: key, what, typed, note, rule, picture, always, yes: label, answer, s, at: Date.now(), shown: Date.now(), moved: 0 };
+    s.ask = t.asked = { id: key, what, typed, note, rule, picture, group, always, yes: label, answer, s, at: Date.now(), shown: Date.now(), moved: 0 };
     watching = () => moved(t.asked);
     paint();
     // in view, but the keys stay where they are: Enter answers only once the person moved to it (click or Tab)

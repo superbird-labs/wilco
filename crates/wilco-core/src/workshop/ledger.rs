@@ -1,14 +1,16 @@
 //! The job record, the person's edits during a job, and Commit.
+use crate::config::Approvals as Mode;
+#[cfg(test)]
+use crate::platform::process::HeldStart;
 use crate::workshop::event::{Changed, Summary};
 use crate::workshop::git::{self, git_raw};
-use crate::workshop::paths::{Mode, Project};
+use crate::workshop::paths::Project;
 use crate::workshop::snapshot::{self, Mine, Restored, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -25,9 +27,6 @@ pub struct JobRecord {
     pub commands: Vec<CommandRecord>,
     pub asked: u32,
     pub ended: Option<End>,
-    /// How the job had ended before its Undo: a Redo puts that back.
-    #[serde(default)]
-    pub undone_from: Option<End>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -40,13 +39,7 @@ pub struct CommandRecord {
     pub tests: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(tag = "state", rename_all = "lowercase")]
-pub enum End {
-    Kept,
-    Undone,
-    Committed { hash: String, message: String },
-}
+pub use super::event::End;
 
 const RUNNERS: [&str; 14] = [
     "cargo test",
@@ -66,6 +59,7 @@ const RUNNERS: [&str; 14] = [
 ];
 const LFS: &str = "This project keeps files in Git LFS, which Wilco's git does not run, so they would be committed whole. Commit in your own terminal.";
 const OUTSIDE: &str = "That path is outside the project.";
+pub const ALREADY_UNDONE: &str = "This job is already undone.";
 /// Files a summary carries at most.
 const SUMMARY_FILES: usize = 2000;
 
@@ -78,21 +72,12 @@ fn now() -> u64 {
 
 /// `YYYYMMDD-HHMMSS-<4 hex>`, local time.
 pub fn new_job_id() -> String {
-    let t = now() as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let tm = crate::platform::fs::local_time(now() as i64);
     let mut r = [0u8; 2];
     let _ = getrandom::fill(&mut r);
     format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}-{:02x}{:02x}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec,
-        r[0],
-        r[1]
+        tm.year, tm.month, tm.day, tm.hour, tm.min, tm.sec, r[0], r[1]
     )
 }
 
@@ -139,15 +124,8 @@ pub fn differing(before: &[u8], after: &[u8]) -> Option<(u32, u32)> {
     Some((first as u32, (b.len() - suf).max(first) as u32))
 }
 
-/// Records the person's save of `rel` during the job. A file saved again
-/// keeps its first base (what it was before the person touched it).
-pub fn person_edit(
-    p: &Project,
-    rec: &mut JobRecord,
-    rel: &str,
-    before: Option<&[u8]>,
-    after: &[u8],
-) {
+/// Records the person's save of `rel` during the job.
+pub fn person_edit(rec: &mut JobRecord, rel: &str, before: Option<&[u8]>, after: &[u8]) {
     let lines = differing(before.unwrap_or_default(), after);
     let at = now();
     if let Some(m) = rec.mine.iter_mut().find(|m| m.path == rel) {
@@ -158,15 +136,8 @@ pub fn person_edit(
         };
         return;
     }
-    let base = before.and_then(|b| {
-        match git_raw(&p.root, &["hash-object", "-w", "--stdin"], &[], Some(b)) {
-            Ok((0, out, _)) => Some(String::from_utf8_lossy(&out).trim().to_string()),
-            _ => None,
-        }
-    });
     rec.mine.push(Mine {
         path: rel.into(),
-        base,
         at,
         lines,
     });
@@ -311,9 +282,7 @@ pub fn summary(p: &Project, rec: &JobRecord, ms: u64, steps: usize) -> Result<Su
         tests: model().filter_map(|c| c.tests.clone()).next_back(),
         files,
         more_files,
-        moved: git::head(root) != rec.before.head
-            || git::branch(root) != rec.before.branch
-            || git::heads(root) != rec.before.heads,
+        moved: git::head(root) != rec.before.head || git::branch(root) != rec.before.branch,
         ms,
         steps,
     })
@@ -356,33 +325,17 @@ pub fn diff_since(
     Ok((text(&with(&["diff", "--stat"]))?, text(&with(&["diff"]))?))
 }
 
-/// True: the job is undone and only Redo is offered. False: Undo is. A
-/// restore that failed leaves this as it was, so the same button tries again
-/// (and a refused git switch in the job is covered by its Undo).
-pub fn offers_redo(p: &Project, rec: &JobRecord) -> bool {
-    snapshot::job_dir(p, &rec.id).join("undone").exists()
-}
-
 pub fn undo_line(p: &Project, rec: &JobRecord) -> String {
-    snapshot::undo_line(p, &rec.id, &rec.model)
+    snapshot::undo_line(p, &rec.before, &rec.model)
 }
 
 /// Undo; on an error the record is unchanged and the error is the line to show.
-pub fn undo(p: &Project, rec: &mut JobRecord, keep_mine: bool) -> Result<Restored, String> {
-    let r = snapshot::undo(p, &rec.id, &rec.mine, keep_mine)?;
-    rec.undone_from = rec.ended.replace(End::Undone);
-    Ok(r)
-}
-
-/// Refused unless the job is undone and nothing changed since the Undo.
-pub fn redo_check(p: &Project, rec: &JobRecord) -> Result<(), String> {
-    snapshot::redo_check(p, &rec.id)
-}
-
-/// Redo; on an error the record is unchanged and the error is the line to show.
-pub fn redo(p: &Project, rec: &mut JobRecord) -> Result<Restored, String> {
-    let r = snapshot::redo(p, &rec.id)?;
-    rec.ended = Some(rec.undone_from.take().unwrap_or(End::Kept));
+pub fn undo(p: &Project, rec: &mut JobRecord) -> Result<Restored, String> {
+    if rec.ended == Some(End::Undone) {
+        return Err(ALREADY_UNDONE.into());
+    }
+    let r = snapshot::undo(p, &rec.before)?;
+    rec.ended = Some(End::Undone);
     Ok(r)
 }
 
@@ -460,18 +413,31 @@ fn entry(root: &Path, rel: &str) -> io::Result<Option<Entry>> {
     }
     // shortcut: parents are checked, then opened by path; only the person's
     // own shell could swap one in between (no job runs during Commit)
-    let f = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&at)?;
+    #[cfg(unix)]
+    let f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&at)?
+    };
+    #[cfg(windows)]
+    let f = crate::platform::fs::open_no_follow(&at)?;
     let m = f.metadata()?;
     if !m.is_file() {
         return Err(io::Error::other(format!("{rel} is not a file")));
     }
-    let mode = match m.permissions().mode() & 0o100 {
-        0 => "100644",
-        _ => "100755",
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        match m.permissions().mode() & 0o100 {
+            0 => "100644",
+            _ => "100755",
+        }
     };
+    // Windows keeps no run bit: the mode git already has stays (see commit)
+    #[cfg(windows)]
+    let mode = "100644";
     Ok(Some(Entry::File(mode, f)))
 }
 
@@ -517,7 +483,15 @@ pub fn commit(p: &Project, paths: &[String], message: &str) -> Result<String, St
         let hashed = |e: Entry| match e {
             Entry::Link(target) => Ok(("120000", run(&hash, &env, Some(&target))?)),
             Entry::File(mode, f) => match git::git_from(root, &hash, &env, f)? {
-                (0, out, _) => Ok((mode, String::from_utf8_lossy(&out).trim().to_string())),
+                (0, out, _) => {
+                    // Windows has no run bit: a file git knows as runnable stays so
+                    #[cfg(windows)]
+                    let mode = match run(&["ls-files", "--stage", "--", rel], &env, None)? {
+                        known if known.starts_with("100755 ") => "100755",
+                        _ => mode,
+                    };
+                    Ok((mode, String::from_utf8_lossy(&out).trim().to_string()))
+                }
                 (_, _, err) => Err(git::last_line(&hash, &err)),
             },
         };
@@ -559,7 +533,8 @@ mod tests {
     use super::*;
     use crate::workshop::git::test_home;
     use crate::workshop::paths::open;
-    use std::os::unix::fs::symlink;
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink, PermissionsExt};
     use std::process::Command;
 
     /// Git as a person would run it, for fixtures and checks: no global config.
@@ -579,7 +554,7 @@ mod tests {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let mut child = c.spawn().unwrap();
+        let mut child = c.spawn_held().unwrap();
         {
             use std::io::Write;
             let mut stdin = child.stdin.take().unwrap();
@@ -639,13 +614,12 @@ mod tests {
             mode: Mode::Risky,
             model: "Qwen3.6".into(),
             started: 1_766_000_000,
-            before: snapshot::take(p, job, "before", false).unwrap(),
+            before: snapshot::take(p, job, "before").unwrap(),
             tool_wrote: BTreeMap::new(),
             mine: vec![],
             commands: vec![],
             asked: 0,
             ended: None,
-            undone_from: None,
         }
     }
 
@@ -705,6 +679,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn commit_on_an_unborn_branch() {
         let t = tempfile::tempdir().unwrap();
@@ -728,6 +703,7 @@ mod tests {
         assert_eq!(plain(&p.root, &["status", "--porcelain"]), "?? later.txt\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn commit_never_runs_hooks() {
         let t = tempfile::tempdir().unwrap();
@@ -809,6 +785,7 @@ mod tests {
         assert_eq!(plain(&p.root, &["rev-list", "--count", "HEAD"]), "3\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn commit_refuses_paths_outside_and_never_reads_through_links() {
         let t = tempfile::tempdir().unwrap();
@@ -846,7 +823,6 @@ mod tests {
         let was = read(&p, "README.md");
         put(&p, "README.md", "linia invoices\n");
         person_edit(
-            &p,
             &mut rec,
             "README.md",
             Some(was.as_bytes()),
@@ -855,7 +831,6 @@ mod tests {
         let was = read(&p, "src/a.rs");
         put(&p, "src/a.rs", "fn a() {}\nfn b() {}\nfn d() {}\n");
         person_edit(
-            &p,
             &mut rec,
             "src/a.rs",
             Some(was.as_bytes()),
@@ -890,38 +865,32 @@ mod tests {
     }
 
     #[test]
-    fn person_edit_records_lines_and_base() {
+    fn person_edit_records_lines() {
         let t = tempfile::tempdir().unwrap();
         let p = repo(&t);
         let mut rec = record(&p, "j-mine");
-        let first = b"a\nb\nc\nd\n";
-        person_edit(&p, &mut rec, "notes.txt", Some(first), b"a\nB\nc\nd\n");
-        let blob = plain_in(&p.root, &["hash-object", "--stdin"], Some(first));
+        person_edit(
+            &mut rec,
+            "notes.txt",
+            Some(b"a\nb\nc\nd\n"),
+            b"a\nB\nc\nd\n",
+        );
         assert_eq!(rec.mine.len(), 1);
         assert_eq!(rec.mine[0].path, "notes.txt");
-        assert_eq!(rec.mine[0].base.as_deref(), Some(blob.trim()));
         assert_eq!(rec.mine[0].lines, Some((2, 2)));
-        assert_eq!(
-            plain(&p.root, &["cat-file", "blob", blob.trim()]).as_bytes(),
-            first
-        );
-        // a second edit keeps the first base and widens the lines
+        // a second edit widens the lines
         person_edit(
-            &p,
             &mut rec,
             "notes.txt",
             Some(b"a\nB\nc\nd\n"),
             b"a\nB\nc\nD\n",
         );
         assert_eq!(rec.mine.len(), 1);
-        assert_eq!(rec.mine[0].base.as_deref(), Some(blob.trim()));
         assert_eq!(rec.mine[0].lines, Some((2, 4)));
-        // a new file has no base; a removed line is marked where it was
-        person_edit(&p, &mut rec, "new.txt", None, b"x\ny\n");
-        assert_eq!(rec.mine[1].base, None);
+        // a new file; a removed line is marked where it was
+        person_edit(&mut rec, "new.txt", None, b"x\ny\n");
         assert_eq!(rec.mine[1].lines, Some((1, 2)));
         person_edit(
-            &p,
             &mut rec,
             "cut.txt",
             Some(b"1\n2\n3\n4\n5\n"),
@@ -1044,7 +1013,7 @@ mod tests {
         let mut rec = record(&p, "j-round");
         rec.tool_wrote.insert("src/a.rs".into(), Some("abc".into()));
         rec.tool_wrote.insert("src/gone.rs".into(), None);
-        person_edit(&p, &mut rec, "README.md", Some(b"invoices\n"), b"x\n");
+        person_edit(&mut rec, "README.md", Some(b"invoices\n"), b"x\n");
         rec.commands.push(CommandRecord {
             who: "model".into(),
             command: "cargo test".into(),
@@ -1070,88 +1039,38 @@ mod tests {
         assert!(JobRecord::load(&p, "../j-round").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn one_undo_then_only_redo_and_a_failed_undo_can_be_tried_again() {
+    fn one_undo_per_job_and_a_failed_undo_can_be_tried_again() {
         let t = tempfile::tempdir().unwrap();
         let p = repo(&t);
         let mut rec = record(&p, "j-undo");
-        assert!(!offers_redo(&p, &rec));
         assert!(undo_line(&p, &rec).contains("before Qwen3.6 started"));
         put(&p, "README.md", "invoices, the job's\n");
         fs::remove_file(p.root.join("src/a.rs")).unwrap();
         // a.rs can't be written back: the restore fails after README.md went back
         let src = p.root.join("src");
         fs::set_permissions(&src, fs::Permissions::from_mode(0o555)).unwrap();
-        let failed = undo(&p, &mut rec, false);
+        let failed = undo(&p, &mut rec);
         fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(failed.is_err());
         assert_eq!(rec.ended, None);
-        assert!(!offers_redo(&p, &rec), "Undo stays offered to try again");
-        undo(&p, &mut rec, false).unwrap();
+        undo(&p, &mut rec).unwrap();
         assert_eq!(rec.ended, Some(End::Undone));
-        assert!(offers_redo(&p, &rec));
         assert_eq!(read(&p, "README.md"), "invoices\n");
         assert_eq!(read(&p, "src/a.rs"), "fn a() {}\n");
-        assert!(undo(&p, &mut rec, false).is_err());
+        assert_eq!(undo(&p, &mut rec).unwrap_err(), ALREADY_UNDONE);
         // the job's version survived the failed try
-        redo(&p, &mut rec).unwrap();
-        assert_eq!(rec.ended, Some(End::Kept));
-        assert!(!offers_redo(&p, &rec));
-        assert_eq!(read(&p, "README.md"), "invoices, the job's\n");
-        assert!(!p.root.join("src/a.rs").exists());
+        let kept = plain(&p.root, &["show", "refs/wilco/after/j-undo/tree:README.md"]);
+        assert_eq!(kept, "invoices, the job's\n");
     }
 
     #[test]
-    fn undo_is_offered_after_a_refused_switch() {
+    fn commit_refuses_nothing_new() {
         let t = tempfile::tempdir().unwrap();
         let p = repo(&t);
-        let start = git::head(&p.root).unwrap();
-        plain(
-            &p.root,
-            &[
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("160000,{start},vendor/lib"),
-            ],
-        );
-        plain(&p.root, &["commit", "-qm", "lib"]);
-        let with_lib = git::head(&p.root).unwrap();
-        plain(&p.root, &["rm", "-q", "--cached", "vendor/lib"]);
-        put(&p, ".gitignore", "vendor/\n");
-        plain(&p.root, &["add", ".gitignore"]);
-        plain(&p.root, &["commit", "-qm", "no lib"]);
-        fs::create_dir_all(p.root.join("vendor/lib")).unwrap();
-        plain(&p.root.join("vendor/lib"), &["init", "-q"]);
-        let mut rec = record(&p, "j-switch");
-        assert!(git::git(&p.root, &["switch", "-q", "-c", "side", &with_lib]).is_err());
-        assert!(!offers_redo(&p, &rec));
-        undo(&p, &mut rec, false).unwrap();
-        assert_eq!(read(&p, ".gitignore"), "vendor/\n");
-        assert_eq!(git::branch(&p.root).as_deref(), Some("main"));
-        assert!(offers_redo(&p, &rec));
-    }
-
-    #[test]
-    fn redo_after_a_commit_brings_the_commit_back_and_commit_refuses_nothing_new() {
-        let t = tempfile::tempdir().unwrap();
-        let p = repo(&t);
-        let mut rec = record(&p, "j-commit");
         put(&p, "src/a.rs", "fn a() { 1 }\n");
-        let hash = commit(&p, &["src/a.rs".into()], "Fix a").unwrap();
-        rec.ended = Some(End::Committed {
-            hash: hash.clone(),
-            message: "Fix a".into(),
-        });
-        undo(&p, &mut rec, false).unwrap();
-        redo(&p, &mut rec).unwrap();
-        assert_eq!(
-            rec.ended,
-            Some(End::Committed {
-                hash,
-                message: "Fix a".into()
-            })
-        );
+        commit(&p, &["src/a.rs".into()], "Fix a").unwrap();
         let head = git::head(&p.root);
         assert_eq!(
             commit(&p, &["src/a.rs".into()], "Fix a again").unwrap_err(),

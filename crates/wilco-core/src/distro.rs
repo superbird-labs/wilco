@@ -35,27 +35,63 @@ pub fn install_cmd(os_release: &str, program: &str) -> Option<String> {
     })
 }
 
-/// The install command for this computer, from /etc/os-release or /usr/lib/os-release.
+/// The install command for this computer: Homebrew's on a Mac, else from /etc/os-release or
+/// /usr/lib/os-release.
 pub fn install(program: &str) -> Option<String> {
+    // a Mac has no package manager of its own: Homebrew is the usual one
+    if cfg!(target_os = "macos") {
+        return Some(format!("brew install {program}"));
+    }
     let text = std::fs::read_to_string("/etc/os-release")
         .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
         .ok()?;
     install_cmd(&text, program)
 }
 
-/// An executable file of that name in some `PATH` directory.
+/// An executable file of that name in some `PATH` directory (on Windows, with one of
+/// `PATHEXT`'s endings).
 pub fn on_path(program: &str) -> bool {
     on_path_in(program, &std::env::var_os("PATH").unwrap_or_default())
 }
 
 pub(crate) fn on_path_in(program: &str, path: &OsStr) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(path).any(|d| {
-        Path::new(&d)
-            .join(program)
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    let pathext = cfg!(windows)
+        .then(|| std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into()));
+    let names = names_of(program, pathext.as_deref());
+    std::env::split_paths(path).any(|d| names.iter().any(|n| runs(&d.join(n))))
+}
+
+/// The file names `program` may have: itself, or on Windows (`pathext` given) itself with each
+/// ending, unless it already has one.
+fn names_of(program: &str, pathext: Option<&str>) -> Vec<String> {
+    let Some(exts) = pathext else {
+        return vec![program.into()];
+    };
+    let exts: Vec<&str> = exts.split(';').filter(|e| !e.is_empty()).collect();
+    let lower = program.to_ascii_lowercase();
+    if exts
+        .iter()
+        .any(|e| lower.ends_with(&e.to_ascii_lowercase()))
+    {
+        return vec![program.into()];
+    }
+    exts.iter().map(|e| format!("{program}{e}")).collect()
+}
+
+fn runs(p: &Path) -> bool {
+    let Ok(m) = p.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        m.is_file() && m.permissions().mode() & 0o111 != 0
+    }
+    // no run bit on Windows: the ending says it
+    #[cfg(windows)]
+    {
+        m.is_file()
+    }
 }
 
 #[cfg(test)]
@@ -103,6 +139,17 @@ mod tests {
         assert_eq!(install_cmd("ID=gentoo\n", "chromium"), None);
     }
 
+    #[test]
+    fn on_windows_a_program_is_looked_for_with_each_pathext_ending() {
+        assert_eq!(names_of("pdftotext", None), ["pdftotext"]);
+        assert_eq!(
+            names_of("pdftotext", Some(".COM;.EXE;;.CMD")),
+            ["pdftotext.COM", "pdftotext.EXE", "pdftotext.CMD"]
+        );
+        assert_eq!(names_of("git.exe", Some(".COM;.EXE")), ["git.exe"]);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_program_is_on_the_path_only_when_it_is_an_executable_file() {
         use std::os::unix::fs::PermissionsExt;

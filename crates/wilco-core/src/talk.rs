@@ -1,6 +1,9 @@
 //! Talk: a spoken turn. The microphone ends by itself once you have spoken
 //! and gone quiet, and an answer is said sentence by sentence while it is
 //! still being written, with the marks of its formatting left unsaid.
+// used on some OSes, or only by tests on some
+#[allow(unused_imports)]
+use crate::platform::process::HeldStart;
 use std::path::Path;
 
 /// What the microphone has heard so far.
@@ -1180,6 +1183,7 @@ mod tests {
         assert!(said(&["  \n\n"]).is_empty());
     }
 
+    #[cfg(unix)]
     /// A gateway that streams `pieces` 150 ms apart as a chat answer, and keeps the question.
     fn fake_model(pieces: &'static [&'static str]) -> (u16, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
@@ -1224,6 +1228,7 @@ mod tests {
         (port, rx)
     }
 
+    #[cfg(unix)]
     /// A speech model that hears `words` in anything.
     fn fake_ears(words: &'static str) -> u16 {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -1239,6 +1244,7 @@ mod tests {
         port
     }
 
+    #[cfg(unix)]
     fn script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join(name);
@@ -1247,6 +1253,7 @@ mod tests {
         p
     }
 
+    #[cfg(unix)]
     fn nanos() -> u128 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1254,6 +1261,7 @@ mod tests {
             .as_nanos()
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_room_that_never_goes_quiet_ends_the_turn_at_the_longest() {
         let d = tempfile::tempdir().unwrap();
@@ -1289,6 +1297,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_voice_that_never_ends_still_closes_the_microphone_at_the_longest() {
         let d = tempfile::tempdir().unwrap();
@@ -1323,12 +1332,13 @@ mod tests {
         assert_eq!(keep, Ok(Err("Nothing was heard.".to_string())));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_spoken_turn_is_heard_answered_and_said_while_the_answer_is_still_written() {
         use std::sync::atomic::AtomicBool;
         if std::process::Command::new("ffmpeg")
             .arg("-version")
-            .output()
+            .output_held()
             .is_err()
         {
             return eprintln!("skipped: no ffmpeg");

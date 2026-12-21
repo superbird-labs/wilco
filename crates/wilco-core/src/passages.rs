@@ -351,7 +351,7 @@ impl Tool for ReadPages {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     /// Runs `f` with the Rust PDF reader and, where poppler is installed, with poppler too.
     fn both(f: impl Fn(bool)) {
@@ -361,7 +361,8 @@ mod tests {
         }
     }
     fn lease(poppler: bool) -> Doc {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/docs/three-pages.pdf");
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/docs/three-pages.pdf");
         let mut d = docs::read_using(
             &p,
             &AtomicBool::new(false),

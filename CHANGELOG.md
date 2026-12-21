@@ -5,7 +5,10 @@ All notable changes to Wilco are listed here. The format follows [Keep a Changel
 ## Unreleased
 
 ### Added
-
+- Installers for macOS and Windows.
+  - macOS (Apple silicon, macOS 14 or later): a `.dmg` with Wilco in the menu bar and no Dock icon. It asks for the microphone, and for Screen Recording and Accessibility only for Your screen.
+  - Windows 10 and 11 (x64): an `.msi` and a setup `.exe`.
+  - CI builds both on every push. They are signed (and notarized on the Mac) once the signing keys are added; until then they are built unsigned, and the job says so.
 - Browse: `/browse` and a task, and the crew drives its own Chromium-family browser with a fresh profile, behind a network fence. It reads pages as text, asks before sending anything or going to a new site, and hands you the browser with Take over. Saved logins are sealed with your desktop keyring; you sign in yourself and Wilco never sees what you type. Downloads ask first and land in Downloads/Wilco; uploads take only files you pick. With no browser installed, it offers to get one, and asks first.
 - Other apps can drive Browse with `wilco browse <verb> --as <app>` or `wilco browse mcp`; every action they ask for gets its own card.
 - The Library: a portrait card per model with its own name, face and line ("Make it yours"), 119 faces to pick from, and Add a model from Hugging Face, ModelScope, a link or a file on this computer, with a fit check before anything is fetched.

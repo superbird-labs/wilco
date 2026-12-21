@@ -210,7 +210,7 @@ fn voice(
             // the voice kept running; llama-tts makes each sentence if it cannot start
             let resident = voices::resident(&server, &voice).ok();
             let _ = on.send(Said::Speaking { own: false });
-            let tts = server.with_file_name("llama-tts");
+            let tts = server.with_file_name(wilco_core::engines::bin("llama-tts"));
             let at = resident.as_ref().map(|r| (r.port, r.key.clone()));
             // a spoken answer's sentences and their words, in the order they are said, for
             // where the voice is (a reading or a sample tells nothing of it)
@@ -229,6 +229,9 @@ fn voice(
             });
             let mut told = 0;
             // through the echo canceller while a spoken conversation lasts, so a cut-in is the person's
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let target: Option<String> = None;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let target = answer
                 .then(|| {
                     app.state::<Shared>()
@@ -345,7 +348,10 @@ pub fn realtime(
         let stop = playing;
         let _ = on.send(Said::Speaking { own: true });
         let s = app.state::<Shared>();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let target = s.echo.lock().unwrap().get().map(|e| e.sink.clone());
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let target: Option<String> = None;
         let said = speak::play(
             sounds_rx,
             &speak::player(),

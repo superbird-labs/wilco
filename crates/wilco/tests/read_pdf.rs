@@ -1,7 +1,9 @@
 //! The real binary as the PDF reader, under the address-space cap `docs` gives it.
+#![cfg(unix)]
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use wilco_core::platform::process::HeldStart;
 
 #[test]
 fn the_wilco_binary_reads_a_pdf_under_the_cap() {
@@ -29,7 +31,7 @@ fn the_wilco_binary_reads_a_pdf_under_the_cap() {
             Ok(())
         });
     }
-    let mut child = c.spawn().unwrap();
+    let mut child = c.spawn_held().unwrap();
     child.stdin.take().unwrap().write_all(&pdf).unwrap();
     let o = child.wait_with_output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout);

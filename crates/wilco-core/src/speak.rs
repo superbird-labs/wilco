@@ -1,8 +1,8 @@
 //! Speak: words to sound on the processor, with llama.cpp's own `llama-tts`
 //! and the Kokoro voice (Apache-2.0).
 use crate::hub::{self, Fit, HubFile, Pick};
+use crate::platform::process::HeldStart;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -127,7 +127,7 @@ pub fn synthesize_until(
             out.display()
         ));
     }
-    let mut ran = Command::new(tts)
+    let mut ran = crate::platform::process::command(tts)
         .arg("-m")
         .arg(&voice.model)
         .arg("-mm")
@@ -140,7 +140,7 @@ pub fn synthesize_until(
         .env("CUDA_VISIBLE_DEVICES", "")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
-        .spawn()
+        .spawn_held()
         .map_err(|e| format!("Could not start the voice engine: {e}"))?;
     // read what it says as it goes, so a talkative engine never blocks on a full pipe
     let mut err = ran.stderr.take().expect("piped");
@@ -184,7 +184,13 @@ pub fn player() -> PathBuf {
 }
 
 fn player_from(set: Option<std::ffi::OsString>) -> PathBuf {
-    set.map_or_else(|| PathBuf::from("pw-play"), PathBuf::from)
+    // Wilco's own `wilco play` where there is no PipeWire
+    let here = if cfg!(target_os = "linux") {
+        PathBuf::from("pw-play")
+    } else {
+        crate::platform::helper_exe().unwrap_or_else(|| PathBuf::from("wilco"))
+    };
+    set.map_or(here, PathBuf::from)
 }
 
 /// Says `text` through `player` (pw-play), making the next sentence while one plays;
@@ -375,14 +381,15 @@ pub fn play(
                 }
             };
             let Some(first) = first else { continue };
-            let began = std::time::Instant::now();
-            let mut shown = usize::MAX;
-            let mut playing = Command::new(player)
+            let mut shown = None;
+            let mut playing = crate::sound::self_command(player, "play")
                 .args(target.iter().flat_map(|t| ["--target", t]))
                 .arg("-")
                 .stdin(std::process::Stdio::piped())
-                .spawn()
+                .spawn_held()
                 .map_err(|e| format!("Could not play the sound: {e}"))?;
+            // timed from when the player runs: starting one can take a while on a busy Mac
+            let began = std::time::Instant::now();
             let mut input = playing.stdin.take().expect("piped");
             // the sound given to the player so far, for its loudness
             let given = Arc::new(Mutex::new(first.clone()));
@@ -420,11 +427,12 @@ pub fn play(
                 // shortcut: timed from the start of the player, not its real clock; close
                 // enough for a line on the page, ask the player for its position if it drifts
                 let at = (began.elapsed().as_millis() / LEVEL_MS) as usize;
-                if at != shown {
-                    shown = at;
+                if shown != Some(at) {
                     let l = levels(&given.lock().unwrap());
+                    let loud = loudest_since(&l, shown, at);
+                    shown = Some(at);
                     level(Playing {
-                        level: l.get(at).copied().unwrap_or(0.0),
+                        level: loud,
                         sentence,
                         at_ms: began.elapsed().as_millis() as u64,
                         of_ms: l.len() as u64 * LEVEL_MS as u64,
@@ -463,6 +471,16 @@ pub fn wav_head(rate: u32, len: u32) -> Vec<u8> {
     w.extend_from_slice(b"data");
     w.extend_from_slice(&len.to_le_bytes());
     w
+}
+
+/// The loudest of `l` after slot `shown` up to slot `at`: a level shown late (a slow clock, a
+/// player slow to start) still shows what it skipped.
+fn loudest_since(l: &[f32], shown: Option<usize>, at: usize) -> f32 {
+    let from = shown.map_or(0, |s| s + 1);
+    l.iter()
+        .take(at + 1)
+        .skip(from)
+        .fold(0.0, |a: f32, &b| a.max(b))
 }
 
 /// How loud each 50 ms of a 16-bit WAV is, 0 to 1, on the microphone's scale;
@@ -542,6 +560,7 @@ mod tests {
         assert!(levels(b"not a wav").is_empty());
     }
 
+    #[cfg(unix)]
     fn fake(dir: &Path, name: &str, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join(name);
@@ -550,6 +569,7 @@ mod tests {
         p
     }
 
+    #[cfg(unix)]
     /// Writes the words it was given into the `-o` file, and its arguments into `args`.
     fn fake_tts(dir: &Path) -> PathBuf {
         let args = dir.join("args");
@@ -565,6 +585,7 @@ printf '%s|' "$t" > "$o""#,
         )
     }
 
+    #[cfg(unix)]
     fn voice(d: &Path) -> Voice {
         Voice {
             model: d.join("k.gguf"),
@@ -573,6 +594,7 @@ printf '%s|' "$t" > "$o""#,
         }
     }
 
+    #[cfg(unix)]
     /// A resident voice server: says each sentence as `RIFF<words>|`, in two pieces
     /// `gap` apart, and keeps what it was asked. `status` other than 200 refuses.
     fn fake_server(status: u16, gap: u64) -> (u16, Arc<Mutex<Vec<serde_json::Value>>>) {
@@ -581,6 +603,7 @@ printf '%s|' "$t" > "$o""#,
         })
     }
 
+    #[cfg(unix)]
     /// `fake_server`, sending what `parts` makes of the words, the last piece `gap` late.
     fn fake_server_saying(
         status: u16,
@@ -632,11 +655,14 @@ printf '%s|' "$t" > "$o""#,
         });
         (port, got)
     }
+    #[cfg(unix)]
     use std::sync::{Arc, Mutex};
 
+    #[cfg(unix)]
     const THREE: &str =
         "The first sentence is right here. The second one comes after it. And a third.";
 
+    #[cfg(unix)]
     #[test]
     fn a_resident_voice_says_each_sentence_streamed_into_the_player() {
         let d = tempfile::tempdir().unwrap();
@@ -681,6 +707,7 @@ printf '%s|' "$t" > "$o""#,
         assert!(!d.path().join("args").exists(), "llama-tts was never run");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_first_sound_plays_before_the_sentence_is_finished() {
         let d = tempfile::tempdir().unwrap();
@@ -718,6 +745,7 @@ printf '%s|' "$t" > "$o""#,
         assert_eq!(h.join().unwrap(), Err("Stopped.".to_string()));
     }
 
+    #[cfg(unix)]
     /// Says THREE through `port` into a player that keeps what it hears; gives up after 8 s.
     fn heard_from(port: u16) -> String {
         let d = tempfile::tempdir().unwrap();
@@ -748,6 +776,7 @@ printf '%s|' "$t" > "$o""#,
         std::fs::read_to_string(&log).unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_resident_voice_gives_its_loudness_while_it_plays() {
         let d = tempfile::tempdir().unwrap();
@@ -800,6 +829,7 @@ printf '%s|' "$t" > "$o""#,
         assert!(heard.iter().any(|l| *l > 0.8), "{heard:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_voice_server_that_stalls_ends_the_sentence_and_llama_tts_says_the_rest() {
         let (port, got) = fake_server(200, 60_000);
@@ -814,6 +844,7 @@ printf '%s|' "$t" > "$o""#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_voice_server_that_answers_nothing_hands_the_sentence_to_llama_tts() {
         let (port, _) = fake_server_saying(200, 0, |_| vec![]);
@@ -823,6 +854,7 @@ printf '%s|' "$t" > "$o""#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_voice_server_that_fails_hands_over_to_llama_tts() {
         let d = tempfile::tempdir().unwrap();
@@ -885,6 +917,7 @@ printf '%s|' "$t" > "$o""#,
         assert!(sentences("  \n ").is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn synthesize_runs_the_voice_on_the_processor() {
         let d = tempfile::tempdir().unwrap();
@@ -902,6 +935,7 @@ printf '%s|' "$t" > "$o""#,
         assert_eq!(args, want);
     }
 
+    #[cfg(unix)]
     #[test]
     fn synthesize_never_replaces_a_file() {
         let d = tempfile::tempdir().unwrap();
@@ -912,6 +946,7 @@ printf '%s|' "$t" > "$o""#,
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "keep");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failing_engine_says_why_and_leaves_no_file() {
         let d = tempfile::tempdir().unwrap();
@@ -930,6 +965,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         assert!(!out.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn speak_plays_every_sentence_in_order() {
         let d = tempfile::tempdir().unwrap();
@@ -954,6 +990,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_cuts_the_sentence_off_and_says_no_more() {
         let d = tempfile::tempdir().unwrap();
@@ -991,6 +1028,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_while_a_sentence_is_being_made_stops_at_once() {
         let d = tempfile::tempdir().unwrap();
@@ -1019,6 +1057,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn sentences_still_coming_are_said_as_they_come() {
         let d = tempfile::tempdir().unwrap();
@@ -1054,6 +1093,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "First.|Second.|");
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_while_waiting_for_the_next_sentence_stops_at_once() {
         let d = tempfile::tempdir().unwrap();
@@ -1082,6 +1122,19 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
     }
 
     #[test]
+    fn a_level_shown_late_is_the_loudest_since_the_last_one() {
+        let l = [0.0, 0.1, 0.9, 0.2, 0.0];
+        assert_eq!(loudest_since(&l, None, 0), 0.0);
+        // a slow clock skipped the loud 50 ms: it is still shown
+        assert_eq!(loudest_since(&l, Some(0), 3), 0.9);
+        assert_eq!(loudest_since(&l, Some(3), 4), 0.0);
+        // a player started late: its first level covers all it missed
+        assert_eq!(loudest_since(&l, None, 6), 0.9);
+        assert_eq!(loudest_since(&l, Some(5), 6), 0.0, "past the end is quiet");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn the_player_can_be_a_stand_in() {
         assert_eq!(player_from(None), PathBuf::from("pw-play"));
         assert_eq!(
@@ -1090,6 +1143,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stopped_before_anything_was_said_is_not_said() {
         let d = tempfile::tempdir().unwrap();
@@ -1105,6 +1159,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         assert_eq!(r, Err("Stopped.".to_string()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn speak_without_a_player_says_so() {
         let d = tempfile::tempdir().unwrap();

@@ -1,5 +1,5 @@
 // Browse in the panel: the crew's browser tray. Where it is (text only), the login it holds, the
-// newest picture, the person's switch, Take over / Give back and Stop; a page's dialog and a request
+// newest picture, Take over / Give back and Stop; a page's dialog and a request
 // the browser holds while no step asks, both answered here by the person. Before a job: the login
 // it starts with and Add a login; while the person signs in on the desk, Save this login and Cancel.
 // Everything the browser or a page says is untrusted: text only; a picture only as a PNG or JPEG data URL.
@@ -9,7 +9,6 @@ import { closeTray, openTray, refit } from './trays.js';
 import { pressed } from './trail.js';
 
 const PICTURE = /^data:image\/(png|jpeg);base64,/;
-const MODES = [['everything', 'Ask for everything'], ['risky', 'Ask for risky']];
 // what refreshes the tray: a step ended, a card came, the job ended
 const AFTER = new Set(['StepDone', 'StepFailed', 'Approve', 'Done', 'Failed']);
 
@@ -19,7 +18,7 @@ export function setupBrowse({ invoke, tell, onStop, Channel, onGot = () => {} })
   // when the dialog's and the held card's boxes appeared and last moved, for their buttons' click guard
   const spots = new Map();
   const box = el('div', 'browse'), address = el('p', 'address'), login = el('span', 'login'), seen = el('img', 'seen');
-  const why = el('p', 'why'), dialog = el('div', 'dialog'), held = el('div', 'held'), mode = el('div', 'mode');
+  const why = el('p', 'why'), dialog = el('div', 'dialog'), held = el('div', 'held');
   const take = el('button', 'act take'), stop = el('button', 'act stop'), acts = el('div', 'acts');
   const where = el('div', 'where');
   // the saved logins: the pick for the next job, Add a login and its form; signing in; what they said
@@ -32,22 +31,10 @@ export function setupBrowse({ invoke, tell, onStop, Channel, onGot = () => {} })
   stop.append(ic('stop', 'act-stop'), el('span', '', 'Stop'));
   seen.alt = 'The page as the crew last saw it';
   seen.addEventListener('click', () => seen.classList.toggle('big'));
-  const modes = MODES.map(([id, label]) => {
-    const b = el('button', 'act', label);
-    b.type = 'button';
-    b.addEventListener('click', () => {
-      if (v?.mode === id) return;
-      act(invoke('browse_mode', { mode: id }));
-    });
-    mode.append(b);
-    return [id, b];
-  });
-  mode.setAttribute('role', 'group');
-  mode.setAttribute('aria-label', 'What the crew asks before');
   where.append(address, login);
   acts.append(take, stop);
   // the controls first, so a card coming in never slides under the pointer above them; the picture last
-  box.append(where, why, acts, mode, logins, signing, said, dialog, held, seen);
+  box.append(where, why, acts, logins, signing, said, dialog, held, seen);
   // a scroll or resize moves the cards as it happens (typing into a prompt scrolls the tray): noted then,
   // so a click well after it counts
   const note = () => { moved(dialog); moved(held); };
@@ -176,7 +163,6 @@ export function setupBrowse({ invoke, tell, onStop, Channel, onGot = () => {} })
     const pic = typeof v.picture === 'string' && PICTURE.test(v.picture);
     if (pic) seen.src = v.picture;
     seen.hidden = !pic;
-    for (const [id, b] of modes) b.setAttribute('aria-pressed', String(v.mode === id));
     // the person's own take over, or the page's pause (which leaves the page guarded until Take over)
     const mine = v.taken && !v.paused;
     take.replaceChildren(ic(mine ? 'undo' : 'hand'), el('span', '', mine ? 'Give back' : 'Take over'));
