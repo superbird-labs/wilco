@@ -311,7 +311,8 @@ fn main() -> ExitCode {
             }
         }
         match c {
-            Cmd::App => app::run(false),
+            Cmd::App => app::launch(),
+            Cmd::Background => app::run(false),
             Cmd::Toggle => app::run(true),
             Cmd::Open(view) => app::open(sheets::checked_view(view.as_deref())?),
             Cmd::Talk => app::run_talk(),

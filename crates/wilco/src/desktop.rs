@@ -60,7 +60,7 @@ fn xdg_autostart_file(root: &Path) -> PathBuf {
 
 fn xdg_entry(exec: &str) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=Wilco\nExec={exec}\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=Wilco\nExec={exec} --background\nX-GNOME-Autostart-enabled=true\n"
     )
 }
 
@@ -383,10 +383,12 @@ mod tests {
         // GNOME has no bar: starting Wilco from the launcher must show something
         let d = include_str!("../../../packaging/wilco.desktop");
         let main = d.lines().find(|l| l.starts_with("Exec=")).unwrap();
-        assert_eq!(main, "Exec=wilco toggle");
+        // not `wilco toggle`: the AppImage's AppRun appends its own arguments to the Exec line
+        // (`--version` would start the app), so the plain command opens the panel in window mode
+        assert_eq!(main, "Exec=wilco");
         assert_eq!(
             xdg_entry("wilco").lines().find(|l| l.starts_with("Exec=")),
-            Some("Exec=wilco")
+            Some("Exec=wilco --background")
         );
     }
     use std::cell::Cell;
@@ -409,7 +411,7 @@ mod tests {
     }
 
     const DESKTOP: &str =
-        "[Desktop Entry]\nType=Application\nName=Wilco\nExec=wilco\nX-GNOME-Autostart-enabled=true\n";
+        "[Desktop Entry]\nType=Application\nName=Wilco\nExec=wilco --background\nX-GNOME-Autostart-enabled=true\n";
 
     fn on(root: &Path) -> Result<(), String> {
         set_xdg_autostart(root, true, "wilco")

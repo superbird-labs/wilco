@@ -795,6 +795,12 @@ pub(crate) fn quit(app: &AppHandle) {
     app.exit(0);
 }
 
+/// A plain `wilco`: with no bar to click (window mode) the panel opens, else it waits in the bar.
+pub fn launch() {
+    let open = wilco_core::shell::detect() == wilco_core::shell::Shell::Window;
+    run_with(open, None)
+}
+
 pub fn run(open: bool) {
     run_with(open, None)
 }

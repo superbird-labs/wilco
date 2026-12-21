@@ -3,6 +3,8 @@
 #[derive(Debug, PartialEq, Eq)]
 pub enum Cmd {
     App,
+    /// Started with the computer: the panel stays closed whatever the shell
+    Background,
     Toggle,
     /// Open the full app with every sheet, on the view named.
     Open(Option<String>),
@@ -83,6 +85,7 @@ pub fn parse<S: AsRef<std::ffi::OsStr>>(raw: &[S]) -> Result<Cmd, String> {
         .collect();
     match args.get(1).map(String::as_str) {
         None => Ok(Cmd::App),
+        Some("--background") if args.len() == 2 => Ok(Cmd::Background),
         Some("toggle") => Ok(Cmd::Toggle),
         Some("open") => match &args[2..] {
             [] => Ok(Cmd::Open(None)),
@@ -182,6 +185,12 @@ mod tests {
     fn no_command_starts_the_app() {
         assert_eq!(parse(&args(&[])), Ok(Cmd::App));
     }
+    #[test]
+    fn background_is_only_the_whole_command() {
+        assert_eq!(parse(&args(&["--background"])), Ok(Cmd::Background));
+        assert!(parse(&args(&["--background", "x"])).is_err());
+    }
+
     #[test]
     fn toggle_and_the_slice_1_commands() {
         assert_eq!(parse(&args(&["toggle"])), Ok(Cmd::Toggle));

@@ -76,3 +76,24 @@ fn serve_with_no_models_points_to_wilco_get_talk() {
     assert!(!o.status.success(), "{t}");
     assert!(t.contains("wilco get talk"), "{t}");
 }
+
+#[test]
+fn commands_that_open_no_window_never_start_gtk_without_a_display() {
+    let h = tempfile::tempdir().unwrap();
+    for args in [
+        &["--version"][..],
+        &["machine"],
+        &["models"],
+        &["key"],
+        &["connect"],
+        &["browse"],
+        &["quit"],
+        &["get", "talk"],
+    ] {
+        let t = said(&wilco(h.path(), args));
+        assert!(
+            !t.contains("panicked") && !t.contains("Failed to initialize"),
+            "{args:?}: {t}"
+        );
+    }
+}
