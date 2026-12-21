@@ -131,7 +131,7 @@ fn refused() -> bool {
 
 fn is_pasta_refusal(e: &str) -> bool {
     use wilco_core::workshop::net::{APPARMOR_STOPS_PASTA, TOO_OLD};
-    e == TOO_OLD || e == APPARMOR_STOPS_PASTA
+    e == TOO_OLD || e.starts_with(APPARMOR_STOPS_PASTA)
 }
 
 /// The internet-mode tests skip where pasta is too old to fence a job in (and say why); a missing
@@ -1586,4 +1586,18 @@ fn shell_works_with_the_internet_on() {
     );
     s.close();
     assert!(!active(&u));
+}
+
+/// Run by the package CI with a stand-in second profile on /usr/bin/bwrap loaded: the check must
+/// say so, naming the file.
+#[test]
+fn a_second_profile_is_named() {
+    if std::env::var_os("WILCO_TEST_RIVAL").is_none() {
+        return;
+    }
+    let why = sandbox::missing().expect("bwrap should be refused with a second profile");
+    assert!(
+        why.contains("Another AppArmor profile") && why.contains("dummy-bwrap"),
+        "{why}"
+    );
 }

@@ -72,12 +72,50 @@ fn pasta_starts() -> Result<(), String> {
     Ok(())
 }
 
+/// The AppArmor profile files (not wilco's own) that attach to `prog` (`/usr/bin/bwrap`): a second
+/// profile on one path can leave the program refused even though wilco's own allows it.
+pub fn other_profiles(dir: &std::path::Path, prog: &str) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut found: Vec<String> = rd
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            !n.starts_with("wilco-")
+                && !n.contains(".dpkg-")
+                && !n.ends_with('~')
+                && !n.ends_with(".bak")
+                && std::fs::read_to_string(e.path()).is_ok_and(|t| {
+                    t.lines()
+                        .filter(|l| !l.trim_start().starts_with('#'))
+                        .any(|l| l.contains(prog))
+                })
+        })
+        .map(|e| e.path().display().to_string())
+        .collect();
+    found.sort();
+    found
+}
+
+/// `msg` plus, when another profile covers `prog`, which file it is and where the fix is.
+pub fn name_other_profiles(msg: &str, prog: &str) -> String {
+    let files = other_profiles(std::path::Path::new("/etc/apparmor.d"), prog);
+    if files.is_empty() {
+        return msg.into();
+    }
+    format!(
+        "{msg} Another AppArmor profile also covers {prog}: {}. Two profiles on one path can refuse it; the README's Troubleshooting says what to remove.",
+        files.join(", ")
+    )
+}
+
 fn probe_result(ok: bool, stderr: &str) -> Result<(), String> {
     if ok {
         return Ok(());
     }
     if stderr.contains("uid_map") || stderr.contains("clone: Operation not permitted") {
-        return Err(APPARMOR_STOPS_PASTA.into());
+        return Err(name_other_profiles(APPARMOR_STOPS_PASTA, "/usr/bin/pasta"));
     }
     Err(format!("pasta did not start: {}", stderr.trim()))
 }
@@ -271,7 +309,7 @@ impl NoiseFilter {
         }
         self.held.extend_from_slice(data);
         let noise = PASTA_NOISE.as_bytes();
-        if noise.starts_with(&self.held) {
+        if self.held.len() < noise.len() && noise.starts_with(&self.held) {
             return vec![]; // maybe the line, so far
         }
         self.done = true;
@@ -443,6 +481,25 @@ mod tests {
     }
 
     #[test]
+    fn another_profile_on_the_path_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let w = |n: &str, t: &str| std::fs::write(d.path().join(n), t).unwrap();
+        w(
+            "bwrap-userns-restrict",
+            "profile x /usr/bin/bwrap flags=(unconfined) {\n}\n",
+        );
+        w("wilco-bwrap", "profile wilco-bwrap /usr/bin/bwrap {\n}\n");
+        w("old", "# /usr/bin/bwrap in a comment\n");
+        w("usr.bin.bwrap.dpkg-old", "profile y /usr/bin/bwrap {\n}\n");
+        w("other", "profile z /usr/bin/pasta {\n}\n");
+        let got = other_profiles(d.path(), "/usr/bin/bwrap");
+        assert_eq!(got.len(), 1);
+        assert!(got[0].ends_with("bwrap-userns-restrict"));
+        assert_eq!(other_profiles(d.path(), "/usr/bin/pasta").len(), 1);
+        assert!(other_profiles(&d.path().join("none"), "/usr/bin/bwrap").is_empty());
+    }
+
+    #[test]
     fn pastas_start_up_line_is_taken_off_the_front_of_the_output_only() {
         let run = |parts: &[&[u8]]| {
             let mut f = NoiseFilter::new(true);
@@ -451,6 +508,9 @@ mod tests {
             out
         };
         let line = PASTA_NOISE.as_bytes();
+        // the whole line alone, with the job's own output on another stream: it is gone at once
+        let mut whole = NoiseFilter::new(true);
+        assert!(whole.feed(line).is_empty() && whole.end().is_empty());
         assert_eq!(
             run(&[b"Couldn't get any nameserver address\nhi\n"]),
             b"hi\n"

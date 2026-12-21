@@ -286,7 +286,7 @@ The address answers `/v1/chat/completions`, `/v1/messages` (streaming, pictures 
   sudo apparmor_parser -r /etc/apparmor.d/wilco-pasta
   ```
 
-  For bubblewrap, the same with `bwrap` for `pasta` in the names and `/usr/bin/bwrap` for the path. Jobs without the internet work either way. What these profiles loosen: each is `unconfined` apart from allowing user namespaces, and only for `/usr/bin/bwrap` and `/usr/bin/pasta`, for everyone on this computer. If the distribution later ships its own profile for one of those paths and the Workshop then says its sandbox is stopped, unload and remove Wilco's profile for it (`sudo apparmor_parser -R /etc/apparmor.d/wilco-bwrap && sudo rm /etc/apparmor.d/wilco-bwrap`, the same for `wilco-pasta`).
+  For bubblewrap, the same with `bwrap` for `pasta` in the names and `/usr/bin/bwrap` for the path. Jobs without the internet work either way. What these profiles loosen: each is `unconfined` apart from allowing user namespaces, and only for `/usr/bin/bwrap` and `/usr/bin/pasta`, for everyone on this computer. If another profile also covers `/usr/bin/bwrap` or `/usr/bin/pasta` (a distribution's own, say Ubuntu's `bwrap-userns-restrict` in some releases), the two on one path make AppArmor refuse the program for ordinary users, even though each allows user namespaces (tested on Ubuntu 24.04: bwrap fails with `Couldn't write to /proc/self/uid_map`). The Workshop then says so and names the other profile's file. Remove ours with `sudo apparmor_parser -R /etc/apparmor.d/wilco-bwrap && sudo rm /etc/apparmor.d/wilco-bwrap` (the same for `wilco-pasta`); the other profile's own rules then apply, and if it does not allow user namespaces, add `userns,` to its local file.
 
 ## Building and testing
 

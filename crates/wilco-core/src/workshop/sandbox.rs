@@ -724,7 +724,8 @@ fn userns_refusal(stderr: &str, apparmor_restricts: bool) -> Option<&'static str
 
 /// A `missing()` answer that is the kernel or AppArmor refusing, not a missing program.
 pub fn userns_refused(why: &str) -> bool {
-    why == NO_USERNS || why == NO_USERNS_APPARMOR
+    // the AppArmor line may carry the names of other profiles after it
+    why == NO_USERNS || why.starts_with(NO_USERNS_APPARMOR)
 }
 
 pub fn missing() -> Option<String> {
@@ -753,9 +754,13 @@ pub fn missing() -> Option<String> {
                 fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
                     .is_ok_and(|v| v.trim() == "1");
             return Some(
-                userns_refusal(&String::from_utf8_lossy(&o.stderr), restricts)
-                    .unwrap_or(NO_BWRAP)
-                    .into(),
+                match userns_refusal(&String::from_utf8_lossy(&o.stderr), restricts) {
+                    Some(m) if m == NO_USERNS_APPARMOR => {
+                        crate::workshop::net::name_other_profiles(m, "/usr/bin/bwrap")
+                    }
+                    Some(m) => m.into(),
+                    None => NO_BWRAP.into(),
+                },
             );
         }
         Err(_) => return Some(NO_BWRAP.into()),

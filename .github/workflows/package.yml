@@ -94,17 +94,21 @@ jobs:
           sudo setpriv --reuid=65534 --regid=65534 --clear-groups bwrap --unshare-all --ro-bind / / true
           wilco --version
           dpkg -s wilco | grep -E '^(Architecture|Version|Depends):'
-      - name: A distro-style second profile on the bwrap path does not break bwrap
+      - name: A second profile on the bwrap path is named by the product, then removed
         run: |
-          # I4: Ubuntu may ship its own profile for /usr/bin/bwrap; load a stand-in after ours, then run bwrap as an ordinary user
+          # I4 (confirmed): a second profile on /usr/bin/bwrap makes bwrap fail for an ordinary user
+          cleanup() {
+            sudo apparmor_parser -R /etc/apparmor.d/dummy-bwrap 2>/dev/null || true
+            sudo rm -f /etc/apparmor.d/dummy-bwrap
+          }
+          trap cleanup EXIT
           printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile dummy-bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/dummy-bwrap >/dev/null
-          sudo apparmor_parser -r /etc/apparmor.d/dummy-bwrap || echo "second profile refused to load"
-          sudo setpriv --reuid=65534 --regid=65534 --clear-groups bwrap --unshare-all --ro-bind / / true && echo "I4: bwrap works with two profiles on one path"
-          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile dummy-pasta /usr/bin/pasta{,.avx2} flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/dummy-pasta >/dev/null
-          sudo apparmor_parser -r /etc/apparmor.d/dummy-pasta || echo "second profile refused to load"
-          sudo setpriv --reuid=65534 --regid=65534 --clear-groups pasta --quiet -4 -- true && echo "I4: pasta works with two profiles on one path"
-          sudo apparmor_parser -R /etc/apparmor.d/dummy-bwrap /etc/apparmor.d/dummy-pasta || true
-          sudo rm -f /etc/apparmor.d/dummy-bwrap /etc/apparmor.d/dummy-pasta
+          sudo apparmor_parser -r /etc/apparmor.d/dummy-bwrap
+          sudo setpriv --reuid=65534 --regid=65534 --clear-groups bwrap --unshare-all --ro-bind / / true || echo "I4: bwrap fails with two profiles on one path"
+          WILCO_TEST_RIVAL=1 cargo test -p wilco-core --test workshop_sandbox --locked a_second_profile_is_named -- --nocapture
+          cleanup
+          trap - EXIT
+          sudo setpriv --reuid=65534 --regid=65534 --clear-groups bwrap --unshare-all --ro-bind / / true
       - name: The sandbox runs instead of skipping
         if: matrix.arch == 'amd64'
         run: WILCO_REQUIRE_SANDBOX=1 cargo test -p wilco-core --test workshop_sandbox --locked
