@@ -612,6 +612,12 @@ fn extract(bytes: &[u8], max_pages: u32, max_text: usize) -> Result<Vec<String>,
     Ok(pages)
 }
 
+/// Whether `run` bounds the helper's memory. macOS refuses RLIMIT_AS (and RLIMIT_DATA) at spawn
+/// with EINVAL, as the workshop found, so there only the deadline and the output cap hold it.
+/// shortcut: a memory bomb on a Mac runs until the deadline; cap it inside the reader if that matters
+#[cfg(any(unix, test))]
+const MEM_CAPPED: bool = !cfg!(target_os = "macos");
+
 /// Runs a helper program (poppler's tools, or this program as the PDF reader), feeding it `input`
 /// if given and killing it when `stop` is raised, at `deadline`, or when it
 /// prints more than `cap` bytes. `mem` bounds its address space. Returns its output.
@@ -638,18 +644,20 @@ fn run(
     .stderr(Stdio::piped());
     // SAFETY: setrlimit is async-signal-safe; a crafted file cannot make poppler eat all memory
     #[cfg(unix)]
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(move || {
-            let l = libc::rlimit {
-                rlim_cur: mem,
-                rlim_max: mem,
-            };
-            if libc::setrlimit(libc::RLIMIT_AS, &l) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
+    if MEM_CAPPED {
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(move || {
+                let l = libc::rlimit {
+                    rlim_cur: mem,
+                    rlim_max: mem,
+                };
+                if libc::setrlimit(libc::RLIMIT_AS, &l) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     // a missing tool never gets here: PDFs only go to poppler when it is on PATH
     let mut child = crate::router::spawn_tied(&mut cmd).map_err(|_| CANT_READ.to_string())?;
@@ -846,6 +854,8 @@ mod tests {
     }
 
     /// pdf_child is how a test binary answers `read_pdf_rust`: see `pdf_child_if_asked`.
+    /// Not on a Mac: there is no memory cap there to refuse the bomb (see MEM_CAPPED).
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_decompression_bomb_is_refused_and_we_live() {
         use std::io::Write;
@@ -1269,7 +1279,15 @@ mod tests {
         assert_eq!(r.err().as_deref(), Some(TOO_LONG));
     }
 
-    #[cfg(unix)]
+    #[test]
+    fn the_memory_cap_is_set_only_where_the_os_takes_it() {
+        assert_eq!(MEM_CAPPED, cfg!(any(target_os = "linux", windows)));
+        // a helper with a cap still starts: on a Mac the cap must not reach the spawn
+        #[cfg(unix)]
+        assert!(sh("true", &AtomicBool::new(false), far(), 100, 1 << 30).is_ok());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn the_memory_limit_reaches_the_tool() {
         let r = sh("ulimit -v", &AtomicBool::new(false), far(), 100, 1 << 30).unwrap();

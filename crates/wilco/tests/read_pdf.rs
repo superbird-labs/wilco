@@ -1,6 +1,7 @@
 //! The real binary as the PDF reader, under the address-space cap `docs` gives it.
 #![cfg(unix)]
 use std::io::Write;
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use wilco_core::platform::process::HeldStart;
@@ -18,7 +19,9 @@ fn the_wilco_binary_reads_a_pdf_under_the_cap() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: setrlimit is async-signal-safe
+    // SAFETY: setrlimit is async-signal-safe. Not on a Mac: it refuses the limit at spawn, and
+    // docs::run sets none there
+    #[cfg(not(target_os = "macos"))]
     unsafe {
         c.pre_exec(|| {
             let l = libc::rlimit {
