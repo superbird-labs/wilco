@@ -3,5 +3,5 @@
   "private": true,
   "type": "module",
   "scripts": { "test": "node --preserve-symlinks --test --test-concurrency=1 guess.spec.mjs look.spec.mjs dropdown.spec.mjs app.spec.mjs workshop.spec.mjs" },
-  "devDependencies": { "playwright-core": "1.66.0" }
+  "devDependencies": { "playwright-core": "1.66.1" }
 }
